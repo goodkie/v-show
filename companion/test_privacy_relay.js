@@ -72,7 +72,7 @@ async function testRelay() {
     controlPort: TEST_CONTROL_PORT,
     proxyPort: TEST_PROXY_PORT,
     enableContinuousHealthMonitor: false,
-    allowedExtensionId: 'abcdefghijklmnopabcdefghijklmnop'
+    allowedExtensionId: 'ldlijlaccfeelfdhgnjbibniocefckjj'
   });
 
   // Deterministic mock verification so unit test runs offline and reliably

@@ -31,6 +31,7 @@ Module._load = function (request, parent, isMain) {
 const {
   PrivacyRelayService,
   XPIDER_SUITE_ALLOWED_EXTENSION_IDS,
+  TEST_ONLY_ALLOW_UNAPPROVED_IDS,
   parseStrictExtensionId,
   normalizeAllowedExtensionIds,
   resolveAllowedExtensionIds,
@@ -148,16 +149,50 @@ async function runAll() {
     assert.throws(() => normalizeAllowedExtensionIds([]), /INVALID_ALLOWED_EXTENSION_IDS/);
   });
 
-  await runCase('S4: resolveAllowedExtensionIds default mode authorizes exact 4 suite IDs; singular override remains backward-compatible', () => {
+  await runCase('S4: resolveAllowedExtensionIds enforces strict 4-approved-ID membership in production (rejects unapproved discovered/env/options)', () => {
+    const UNAPPROVED_SYNTAX_VALID_ID = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+    // Default with approved discoveredId -> exact 4 suite IDs
     const def = resolveAllowedExtensionIds({}, {}, AUTOFORM_ID);
     assert.deepEqual([...def], SUITE_IDS);
 
-    const single = resolveAllowedExtensionIds({ allowedExtensionId: 'abcdefghijklmnopabcdefghijklmnop' }, {}, AUTOFORM_ID);
-    assert.deepEqual([...single], ['abcdefghijklmnopabcdefghijklmnop']);
+    // Default with UNAPPROVED syntactically valid discoveredId -> NEVER appended, stays exact 4 suite IDs
+    const defWithRogueDiscovered = resolveAllowedExtensionIds({}, {}, UNAPPROVED_SYNTAX_VALID_ID);
+    assert.deepEqual([...defWithRogueDiscovered], SUITE_IDS);
+    assert.equal(defWithRogueDiscovered.includes(UNAPPROVED_SYNTAX_VALID_ID), false);
 
-    const explicitMulti = resolveAllowedExtensionIds({ allowedExtensionIds: [GMAPS_ID, BING_ID] }, {}, AUTOFORM_ID);
-    assert.deepEqual([...explicitMulti], [GMAPS_ID, BING_ID]);
+    // Strict subset of approved 4 IDs -> allowed
+    const subsetSingle = resolveAllowedExtensionIds({ allowedExtensionId: AUTOFORM_ID }, {}, AUTOFORM_ID);
+    assert.deepEqual([...subsetSingle], [AUTOFORM_ID]);
+    const subsetMulti = resolveAllowedExtensionIds({ allowedExtensionIds: [GMAPS_ID, BING_ID] }, {}, AUTOFORM_ID);
+    assert.deepEqual([...subsetMulti], [GMAPS_ID, BING_ID]);
+    const envSubset = resolveAllowedExtensionIds({}, { XPIDER_ALLOWED_EXT_IDS: `${AUTOFORM_ID},${LOCAL_ID}` }, AUTOFORM_ID);
+    assert.deepEqual([...envSubset], [AUTOFORM_ID, LOCAL_ID]);
 
+    // Production rejection: unapproved syntactically valid 32-char ID MUST THROW across options & env
+    assert.throws(() => resolveAllowedExtensionIds({ allowedExtensionId: UNAPPROVED_SYNTAX_VALID_ID }, {}, AUTOFORM_ID), /UNAPPROVED_EXTENSION_ID/);
+    assert.throws(() => resolveAllowedExtensionIds({ allowedExtensionIds: [AUTOFORM_ID, UNAPPROVED_SYNTAX_VALID_ID] }, {}, AUTOFORM_ID), /UNAPPROVED_EXTENSION_ID/);
+    assert.throws(() => resolveAllowedExtensionIds({}, { XPIDER_ALLOWED_EXT_ID: UNAPPROVED_SYNTAX_VALID_ID }, AUTOFORM_ID), /UNAPPROVED_EXTENSION_ID/);
+    assert.throws(() => resolveAllowedExtensionIds({}, { XPIDER_ALLOWED_EXT_IDS: `${AUTOFORM_ID},${UNAPPROVED_SYNTAX_VALID_ID}` }, AUTOFORM_ID), /UNAPPROVED_EXTENSION_ID/);
+
+    // Spoofing string property name (JSON/config injection attempt) MUST STILL THROW
+    assert.throws(() => resolveAllowedExtensionIds({
+      allowedExtensionId: UNAPPROVED_SYNTAX_VALID_ID,
+      XPIDER_TEST_ONLY_ALLOW_UNAPPROVED_EXTENSION_IDS: true,
+      testOnlyAllowUnapprovedIds: true
+    }, {}, AUTOFORM_ID), /UNAPPROVED_EXTENSION_ID/);
+
+    // Non-serializable private Symbol allows programmatic unit-test injection on options ONLY (never on env)
+    const testSymAllowed = resolveAllowedExtensionIds({
+      allowedExtensionId: UNAPPROVED_SYNTAX_VALID_ID,
+      [TEST_ONLY_ALLOW_UNAPPROVED_IDS]: true
+    }, {}, AUTOFORM_ID);
+    assert.deepEqual([...testSymAllowed], [UNAPPROVED_SYNTAX_VALID_ID]);
+    assert.throws(() => resolveAllowedExtensionIds({
+      [TEST_ONLY_ALLOW_UNAPPROVED_IDS]: true
+    }, { XPIDER_ALLOWED_EXT_ID: UNAPPROVED_SYNTAX_VALID_ID }, AUTOFORM_ID), /UNAPPROVED_EXTENSION_ID/);
+
+    // Wildcards & web origins still rejected
     assert.throws(() => resolveAllowedExtensionIds({ allowedExtensionIds: ['*'] }, {}, AUTOFORM_ID), /INVALID_ALLOWED_EXTENSION_ID/);
     assert.throws(() => resolveAllowedExtensionIds({}, { XPIDER_ALLOWED_EXT_IDS: `${AUTOFORM_ID},https://evil.example` }, AUTOFORM_ID), /INVALID_ALLOWED_EXTENSION_ID/);
   });

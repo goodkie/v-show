@@ -1,4 +1,4 @@
-﻿/**
+/**
  * privacy-relay-service.js
  * 
  * XPIDER Companion Privacy Relay Service (Issue #6 R6.9G.10.2)
@@ -51,8 +51,10 @@ const TOKEN_FILE = path.join(__dirname, '.control_token');
 // [Defect V4 Invariant] Exposed RC3.6 control token hash - strictly revoked and rotated if detected
 const EXPOSED_RC3_6_TOKEN_SHA256 = '597a70b99c11c7f4d13a075204ac240bb08a7a1d6c08c78268328e0bb59daeda';
 
-// [XPIDER_PRIVACY_GATEWAY_SUITE PHASE-1A]
-// Single auditable source of truth for the four fixed XPIDER extension IDs permitted for loopback HTTP CORS.
+// [XPIDER_PRIVACY_GATEWAY_SUITE PHASE-1A HARDENED]
+// Single auditable source of truth for the four Owner-approved XPIDER extension IDs permitted for loopback HTTP CORS.
+// Production configuration may ONLY authorize this exact 4-ID set or a strict subset of it; any unapproved ID
+// (even syntactically valid [a-p]{32}) from discovery, env, or options is strictly rejected.
 // Native Messaging allowed_origins remains a separate security boundary; matched CORS Origin NEVER grants auth.
 const EXTENSION_ID_PATTERN = /^[a-p]{32}$/;
 const XPIDER_SUITE_ALLOWED_EXTENSION_IDS = Object.freeze([
@@ -61,6 +63,9 @@ const XPIDER_SUITE_ALLOWED_EXTENSION_IDS = Object.freeze([
   'pklbchfpmnlhiboaalfccngnlginjcfb', // XPIDER Bing Maps Business Finder
   'jaapjbjgkmmghkacgpebbjjhhknopaop'  // XPIDER Local Business Data Crawler Pro
 ]);
+const APPROVED_SUITE_EXTENSION_ID_SET = new Set(XPIDER_SUITE_ALLOWED_EXTENSION_IDS);
+// Non-serializable private Symbol: impossible to inject via JSON config, CLI args, or process.env in production.
+const TEST_ONLY_ALLOW_UNAPPROVED_IDS = Symbol('XPIDER_TEST_ONLY_ALLOW_UNAPPROVED_EXTENSION_IDS');
 const CORS_ALLOWED_REQUEST_HEADERS = Object.freeze(['content-type', 'authorization']);
 const CORS_ALLOWED_HEADERS_HEADER = 'Content-Type, Authorization';
 const CORS_DELETE_ENABLED_PATHS = new Set(['/decodo/api-key']);
@@ -72,7 +77,7 @@ function parseStrictExtensionId(rawId) {
   return trimmed;
 }
 
-function normalizeAllowedExtensionIds(rawInput, { allowEmpty = false } = {}) {
+function normalizeAllowedExtensionIds(rawInput, { allowEmpty = false, enforceApprovedSuite = true } = {}) {
   const items = Array.isArray(rawInput)
     ? rawInput
     : (typeof rawInput === 'string' ? rawInput.split(',') : null);
@@ -93,6 +98,9 @@ function normalizeAllowedExtensionIds(rawInput, { allowEmpty = false } = {}) {
     if (!valid) {
       throw new Error(`INVALID_ALLOWED_EXTENSION_ID: "${trimmed}" rejected (wildcards, web origins, and malformed IDs are forbidden)`);
     }
+    if (enforceApprovedSuite && !APPROVED_SUITE_EXTENSION_ID_SET.has(valid)) {
+      throw new Error(`UNAPPROVED_EXTENSION_ID: "${valid}" is not in the 4-extension Owner-approved XPIDER suite allowlist`);
+    }
     if (!seen.has(valid)) {
       seen.add(valid);
       deduped.push(valid);
@@ -105,31 +113,37 @@ function normalizeAllowedExtensionIds(rawInput, { allowEmpty = false } = {}) {
 }
 
 function resolveAllowedExtensionIds(options = {}, env = process.env, discoveredId = null) {
-  // 1. Explicit multi-ID override (strictly validated; zero wildcards)
+  const allowUnapprovedForTest = Boolean(options && options[TEST_ONLY_ALLOW_UNAPPROVED_IDS] === true);
+  const enforceApprovedSuite = !allowUnapprovedForTest;
+
+  // 1. Explicit multi-ID override (strict subset of 4 approved IDs in production)
   if (options && options.allowedExtensionIds !== undefined && options.allowedExtensionIds !== null) {
-    return normalizeAllowedExtensionIds(options.allowedExtensionIds);
+    return normalizeAllowedExtensionIds(options.allowedExtensionIds, { enforceApprovedSuite });
   }
-  // 2. Explicit single-ID override (backward compatible with legacy AutoForm callers/tests)
+  // 2. Explicit single-ID override (must be one of the 4 approved IDs in production)
   if (options && options.allowedExtensionId !== undefined && options.allowedExtensionId !== null) {
-    const base = normalizeAllowedExtensionIds([options.allowedExtensionId]);
+    const base = normalizeAllowedExtensionIds([options.allowedExtensionId], { enforceApprovedSuite });
     if (options.includeSuiteExtensionIds === true) {
-      return normalizeAllowedExtensionIds([...base, ...XPIDER_SUITE_ALLOWED_EXTENSION_IDS]);
+      return normalizeAllowedExtensionIds([...base, ...XPIDER_SUITE_ALLOWED_EXTENSION_IDS], { enforceApprovedSuite });
     }
     return base;
   }
-  // 3. Explicit environment override (strictly validated; zero wildcards)
+  // 3. Explicit environment override: NEVER allows unapproved IDs (even if test symbol were passed on options)
   if (env && typeof env.XPIDER_ALLOWED_EXT_IDS === 'string' && env.XPIDER_ALLOWED_EXT_IDS.trim()) {
-    return normalizeAllowedExtensionIds(env.XPIDER_ALLOWED_EXT_IDS);
+    return normalizeAllowedExtensionIds(env.XPIDER_ALLOWED_EXT_IDS, { enforceApprovedSuite: true });
   }
   if (env && typeof env.XPIDER_ALLOWED_EXT_ID === 'string' && env.XPIDER_ALLOWED_EXT_ID.trim()) {
-    return normalizeAllowedExtensionIds([env.XPIDER_ALLOWED_EXT_ID]);
+    return normalizeAllowedExtensionIds([env.XPIDER_ALLOWED_EXT_ID], { enforceApprovedSuite: true });
   }
-  // 4. Default production allowlist: discovered primary ID (if valid) + audited 4-extension fixed suite IDs
-  const defaultIds = [];
-  const validDiscovered = parseStrictExtensionId(discoveredId);
-  if (validDiscovered) defaultIds.push(validDiscovered);
-  defaultIds.push(...XPIDER_SUITE_ALLOWED_EXTENSION_IDS);
-  return normalizeAllowedExtensionIds(defaultIds);
+  // 4. Default production allowlist: strictly the 4 Owner-approved suite IDs ONLY.
+  //    If discoveredId is present and NOT one of the 4 approved IDs, log misconfiguration and NEVER broaden auth.
+  if (discoveredId !== null && discoveredId !== undefined && String(discoveredId).trim() !== '') {
+    const validDiscovered = parseStrictExtensionId(String(discoveredId));
+    if (!validDiscovered || !APPROVED_SUITE_EXTENSION_ID_SET.has(validDiscovered)) {
+      console.warn(`[PRIVACY_RELAY_ALLOWLIST_REJECT] Ignored unapproved discoveredId="${String(discoveredId)}" (production allows only the 4 approved XPIDER IDs)`);
+    }
+  }
+  return XPIDER_SUITE_ALLOWED_EXTENSION_IDS;
 }
 
 function getAllowedCorsMethodsForPath(pathname) {
@@ -4537,6 +4551,7 @@ module.exports = {
   PROXY_PORT,
   COMPANION_BUILD_ID,
   XPIDER_SUITE_ALLOWED_EXTENSION_IDS,
+  TEST_ONLY_ALLOW_UNAPPROVED_IDS,
   parseStrictExtensionId,
   normalizeAllowedExtensionIds,
   resolveAllowedExtensionIds,
