@@ -1,8 +1,8 @@
 {
   "schema": "IVCS_SCHEDULE_1",
   "project": "XPIDER_PRIVACY_GATEWAY_SUITE",
-  "revision": 1,
-  "updated_at": "2026-12-02T05:23:00Z",
+  "revision": 2,
+  "updated_at": "2026-12-02T05:40:36.962Z",
   "tasks": [
     {
       "id": "PG-20261201-01",
@@ -11,14 +11,14 @@
       "details": "Antigravity: 4 extension local paths and Companion actual path/repo/branch/commit, manifest IDs, hashes, security-token.json SHA only, Native Messaging and IVCS data-import status. No source mutations.",
       "owner": "Antigravity",
       "priority": "P0",
-      "status": "PLANNED",
+      "status": "IN_PROGRESS",
       "dev_progress": 0,
       "verify_progress": 0,
-      "verification": "NOT_TESTED",
+      "verification": "DEV_INVENTORY_REPORTED",
       "weight": 5,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7335917057",
-      "note": "2026-12-01 owner-authorized independent workspace. Source handoff is developer-reported; no direct source or PC verification yet. Owner did not set a deadline; schedule dates intentionally unassigned. Local IVCS import UNKNOWN.",
-      "updated_at": "2026-12-02T05:23:00Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336118638",
+      "note": "Antigravity Phase-0 local 5-component inventory and SHA/manifest discrepancies reported in Issue #20. Four original local extension contents and running Companion state not independently accessible. GMaps/Bing/LocalBusiness not git-tracked per developer; LocalBusiness 1.2.60/missing downloads is a developer observation, not independent code provenance. Local IVCS Manager NOT_APPLIED. Keep in progress.",
+      "updated_at": "2026-12-02T05:40:36.962Z"
     },
     {
       "id": "PG-20261201-02",
@@ -27,14 +27,14 @@
       "details": "Trace privacy-relay-service.js exact paths, Origin/CORS HTTP POST/DELETE, allowedExtensionId, Native Messaging allowed_origins and tokens; include authorized/unauthorized negative tests. No wildcard allow or credential bypass.",
       "owner": "ChatGPT",
       "priority": "P0",
-      "status": "PLANNED",
+      "status": "IN_PROGRESS",
       "dev_progress": 0,
       "verify_progress": 0,
-      "verification": "NOT_TESTED",
+      "verification": "REMOTE_SOURCE_VERIFIED_PARTIAL",
       "weight": 5,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7335917057",
-      "note": "ChatGPT controls architecture, source review and gate; Antigravity executes local source extraction/testing, returns evidence here. Developer snapshot suggests a critical risk; not source-verified.",
-      "updated_at": "2026-12-02T05:23:00Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336175331",
+      "note": "ChatGPT independently fetched GitHub d537381eb9b2786f64918cc175bd1b8dfa61353c companion/privacy-relay-service.js:147,1810-1828,1904-1934 and endpoints 2189/2269/2448: single-ID Origin filter, 403 nonmatching extensions, GET/POST/OPTIONS missing DELETE, bearer auth after CORS. Antigravity isolated 14-case runtime results DEV_REPORTED only; runtime not independently reproduced. Phase-0 source-only CONDITIONAL PASS; Phase-1A isolated candidate only.",
+      "updated_at": "2026-12-02T05:40:36.962Z"
     },
     {
       "id": "PG-20261201-03",
@@ -43,14 +43,14 @@
       "details": "Audit 2+ extensions simultaneously: controlled_by_other_extensions, watchdog reclaim, RESTORE_PRIVACY_SETTINGS, app exit, single-authority lease/coordinator, no direct fallback.",
       "owner": "Both",
       "priority": "P0",
-      "status": "PLANNED",
+      "status": "IN_PROGRESS",
       "dev_progress": 0,
       "verify_progress": 0,
-      "verification": "NOT_TESTED",
+      "verification": "REMOTE_SOURCE_RISK_VERIFIED",
       "weight": 5,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7335917057",
-      "note": "No profile/OS proxy changes without explicit approval; isolate proposed fixes from existing AutoForm Issue #6.",
-      "updated_at": "2026-12-02T05:23:00Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336175331",
+      "note": "ChatGPT independently inspected GitHub d537381e extension/modules/privacy-gateway.js:537-561/2141-2162 (proxy host/port match without levelOfControl ownership), 2258-2296 (optimistic readiness/clear), 3018-3063 (not_controllable only). Multi-extension direct leakage remains UNTESTED risk, not proven E2E; no Phase-1B implementation authorization yet.",
+      "updated_at": "2026-12-02T05:40:36.962Z"
     },
     {
       "id": "PG-20261201-04",
@@ -59,14 +59,14 @@
       "details": "After Phase-0 ChatGPT gate, minimal isolated patches for auth/ownership and 401/403/407/502/offline false-VERIFIED cases; Decodo Residential ON/OFF and quota UNKNOWN handling; preserve MV3/IDs/tokens.",
       "owner": "Antigravity",
       "priority": "P0",
-      "status": "PLANNED",
+      "status": "IN_PROGRESS",
       "dev_progress": 0,
       "verify_progress": 0,
-      "verification": "NOT_TESTED",
+      "verification": "PHASE1A_AUTHORIZED_NOT_TESTED",
       "weight": 5,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/20",
-      "note": "NOT AUTHORIZED to implement until Phase-0 audit and specific ChatGPT Phase-1 directive. No live protected egress proof yet; RELEASE HOLD.",
-      "updated_at": "2026-12-02T05:23:00Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336175331",
+      "note": "ChatGPT Phase-1A authorization: isolated clean-worktree Companion fixed 4-ID CORS + DELETE preflight + synthetic auth negative tests only. No production mutation, no live Chrome E2E, no auto-release. Proxy/manifest phases remain unauthorized, candidate receipt pending; RELEASE HOLD.",
+      "updated_at": "2026-12-02T05:40:36.962Z"
     },
     {
       "id": "PG-20261201-05",
