@@ -1,8 +1,8 @@
 {
   "schema": "IVCS_SCHEDULE_1",
   "project": "XPIDER_PRIVACY_GATEWAY_SUITE",
-  "revision": 2,
-  "updated_at": "2026-12-02T05:40:36.962Z",
+  "revision": 3,
+  "updated_at": "2026-12-02T05:52:01.208Z",
   "tasks": [
     {
       "id": "PG-20261201-01",
@@ -62,11 +62,11 @@
       "status": "IN_PROGRESS",
       "dev_progress": 0,
       "verify_progress": 0,
-      "verification": "PHASE1A_AUTHORIZED_NOT_TESTED",
+      "verification": "PHASE1A_SOURCE_VERIFIED_CANDIDATE_FAST_TRACK_ORDERED",
       "weight": 5,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336175331",
-      "note": "ChatGPT Phase-1A authorization: isolated clean-worktree Companion fixed 4-ID CORS + DELETE preflight + synthetic auth negative tests only. No production mutation, no live Chrome E2E, no auto-release. Proxy/manifest phases remain unauthorized, candidate receipt pending; RELEASE HOLD.",
-      "updated_at": "2026-12-02T05:40:36.962Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336374769",
+      "note": "Owner requests 60-minute safe release-candidate target (from Antigravity ACK), not a guaranteed completion time. Phase-1A commit 7201021b3513b03d0d7bbbeee71c146da9aaee1e independently fetched, source changes confirmed for four-ID CORS + DELETE; developer reports 37 local tests (not independent runtime). Phase1B/1C source work and isolated packaging authorized via fast-track Issue #20 directive, with fail-closed constraints, no deployed/prod mutation, no unverified GA. Remaining technical risk: unapproved discovered/env extension IDs may be accepted in 1A and require hardening. Release HOLD until new receipts, browser/egress evidence and Owner UAT.",
+      "updated_at": "2026-12-02T05:52:01.208Z"
     },
     {
       "id": "PG-20261201-05",
@@ -78,11 +78,11 @@
       "status": "PLANNED",
       "dev_progress": 0,
       "verify_progress": 0,
-      "verification": "NOT_TESTED",
+      "verification": "60_MIN_TARGET_E2E_NOT_TESTED",
       "weight": 4,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/20",
-      "note": "Node VM/PowerShell AST reports do not substitute for browser E2E or owner's actual device. No real user data or release claims.",
-      "updated_at": "2026-12-02T05:23:00Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336374769",
+      "note": "Urgent target for disposable Chrome/Edge smoke, synthetic 401/403/407/502, proxy conflict safety. Actual protection/DO/Decodo egress, DNS/IPv6/WebRTC and owner PC remain NOT_TESTED. Antigravity may execute on isolated profile; results must be evidenced. Do not call release PASS.",
+      "updated_at": "2026-12-02T05:52:01.208Z"
     },
     {
       "id": "PG-20261201-06",
@@ -96,9 +96,9 @@
       "verify_progress": 0,
       "verification": "NOT_TESTED",
       "weight": 4,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/20",
-      "note": "OWNER E2E NOT_TESTED, RELEASE HOLD. Never alter existing XPIDER_FORM_SENDER schedule/project or IVCS Manager application code via Antigravity.",
-      "updated_at": "2026-12-02T05:23:00Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336374769",
+      "note": "Owner requests one-hour completion. Target is maximum verified standalone candidates with SHA and rollback. Final release remains HOLD pending independent code/security audit, actual egress/browser proof, and user acceptance; do not overwrite installed apps or imply target is guaranteed.",
+      "updated_at": "2026-12-02T05:52:01.208Z"
     }
   ]
 }
