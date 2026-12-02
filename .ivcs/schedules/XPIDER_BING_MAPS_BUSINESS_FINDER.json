@@ -1,8 +1,8 @@
 {
   "schema": "IVCS_SCHEDULE_1",
   "project": "XPIDER_BING_MAPS_BUSINESS_FINDER",
-  "revision": 1,
-  "updated_at": "2026-12-02T05:30:18.089Z",
+  "revision": 2,
+  "updated_at": "2026-12-02T05:55:35.489Z",
   "tasks": [
     {
       "id": "BM-20261201-01",
@@ -11,14 +11,16 @@
       "details": "Antigravity가 보고된 E:\\vivpr\\ai\\XPIDER_BingMapsBusinessFinder_Dev_v1.1.60\\extension 경로의 실제 존재 및 manifest 버전/ID, 고정 key 유래 ID, security-token.json SHA만, 소스 Git remote/branch/HEAD, 빌드 경로/무결성, 활성 Chrome/Electron 경로, rollback 가능성을 읽기 전용 확인. 소스/OS 미변경.",
       "owner": "Antigravity",
       "priority": "P0",
-      "status": "PLANNED",
+      "status": "IN_PROGRESS",
       "dev_progress": 0,
       "verify_progress": 0,
-      "verification": "NOT_TESTED",
+      "verification": "HOLD",
       "weight": 5,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/21",
-      "note": "Developer handoff only; exact source Git repo, local file state and live build unverified. PHASE-0 read only. No deadlines assigned by Owner. Local IVCS import UNKNOWN.",
-      "updated_at": "2026-12-02T05:30:18.089Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/21#issuecomment-7336435294",
+      "note": "Developer handoff only; exact source Git repo, local file state and live build unverified. PHASE-0 read only. No deadlines assigned by Owner. Local IVCS import UNKNOWN.\n[60-MINUTE OWNER TARGET] Timebox only; no independent source verification, no release approval. DEV receipt 12 PASS / 5 FAIL / 3 NOT_TESTED. Scope: isolated defensive candidate, synthetic fixtures only. Source handoff still blocked; local IVCS import unconfirmed.",
+      "updated_at": "2026-12-02T05:55:35.489Z",
+      "start_at": "2026-12-02T05:55:35.489Z",
+      "due_at": "2026-12-02T06:05:35.489Z"
     },
     {
       "id": "BM-20261201-02",
@@ -32,9 +34,11 @@
       "verify_progress": 0,
       "verification": "NOT_TESTED",
       "weight": 5,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/21",
-      "note": "Blocked on evidence/preceding ChatGPT gate; no simulated success, no unauthorized cross-project work.",
-      "updated_at": "2026-12-02T05:30:18.089Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/21#issuecomment-7336435294",
+      "note": "Blocked on evidence/preceding ChatGPT gate; no simulated success, no unauthorized cross-project work.\n[60-MINUTE OWNER TARGET] Timebox only; no independent source verification, no release approval. DEV receipt 12 PASS / 5 FAIL / 3 NOT_TESTED. Scope: isolated defensive candidate, synthetic fixtures only. Source handoff still blocked; local IVCS import unconfirmed.",
+      "updated_at": "2026-12-02T05:55:35.489Z",
+      "start_at": "2026-12-02T05:55:35.489Z",
+      "due_at": "2026-12-02T06:25:35.489Z"
     },
     {
       "id": "BM-20261201-03",
@@ -48,9 +52,11 @@
       "verify_progress": 0,
       "verification": "NOT_TESTED",
       "weight": 4,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/21",
-      "note": "Blocked on evidence/preceding ChatGPT gate; no simulated success, no unauthorized cross-project work.",
-      "updated_at": "2026-12-02T05:30:18.089Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/21#issuecomment-7336435294",
+      "note": "Blocked on evidence/preceding ChatGPT gate; no simulated success, no unauthorized cross-project work.\n[60-MINUTE OWNER TARGET] Timebox only; no independent source verification, no release approval. DEV receipt 12 PASS / 5 FAIL / 3 NOT_TESTED. Scope: isolated defensive candidate, synthetic fixtures only. Source handoff still blocked; local IVCS import unconfirmed.",
+      "updated_at": "2026-12-02T05:55:35.489Z",
+      "start_at": "2026-12-02T06:05:35.489Z",
+      "due_at": "2026-12-02T06:25:35.489Z"
     },
     {
       "id": "BM-20261201-04",
@@ -64,9 +70,11 @@
       "verify_progress": 0,
       "verification": "NOT_TESTED",
       "weight": 5,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/21",
-      "note": "Blocked on evidence/preceding ChatGPT gate; no simulated success, no unauthorized cross-project work.",
-      "updated_at": "2026-12-02T05:30:18.089Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/21#issuecomment-7336435294",
+      "note": "Blocked on evidence/preceding ChatGPT gate; no simulated success, no unauthorized cross-project work.\n[60-MINUTE OWNER TARGET] Timebox only; no independent source verification, no release approval. DEV receipt 12 PASS / 5 FAIL / 3 NOT_TESTED. Scope: isolated defensive candidate, synthetic fixtures only. Source handoff still blocked; local IVCS import unconfirmed.",
+      "updated_at": "2026-12-02T05:55:35.489Z",
+      "start_at": "2026-12-02T06:05:35.489Z",
+      "due_at": "2026-12-02T06:40:35.489Z"
     },
     {
       "id": "BM-20261201-05",
@@ -80,9 +88,11 @@
       "verify_progress": 0,
       "verification": "NOT_TESTED",
       "weight": 5,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/21",
-      "note": "Blocked on evidence/preceding ChatGPT gate; no simulated success, no unauthorized cross-project work.",
-      "updated_at": "2026-12-02T05:30:18.089Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/21#issuecomment-7336435294",
+      "note": "Blocked on evidence/preceding ChatGPT gate; no simulated success, no unauthorized cross-project work.\n[60-MINUTE OWNER TARGET] Timebox only; no independent source verification, no release approval. DEV receipt 12 PASS / 5 FAIL / 3 NOT_TESTED. Scope: isolated defensive candidate, synthetic fixtures only. Source handoff still blocked; local IVCS import unconfirmed.",
+      "updated_at": "2026-12-02T05:55:35.489Z",
+      "start_at": "2026-12-02T06:25:35.489Z",
+      "due_at": "2026-12-02T06:50:35.489Z"
     },
     {
       "id": "BM-20261201-06",
@@ -96,9 +106,11 @@
       "verify_progress": 0,
       "verification": "NOT_TESTED",
       "weight": 4,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/21",
-      "note": "IVCS remote schedule presence is not proof of local IVCS Manager import. Existing XPIDER_FORM_SENDER and XPIDER_PRIVACY_GATEWAY_SUITE remain untouched. Owner acceptance not verified. RELEASE HOLD.",
-      "updated_at": "2026-12-02T05:30:18.089Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/21#issuecomment-7336435294",
+      "note": "IVCS remote schedule presence is not proof of local IVCS Manager import. Existing XPIDER_FORM_SENDER and XPIDER_PRIVACY_GATEWAY_SUITE remain untouched. Owner acceptance not verified. RELEASE HOLD.\n[60-MINUTE OWNER TARGET] Timebox only; no independent source verification, no release approval. DEV receipt 12 PASS / 5 FAIL / 3 NOT_TESTED. Scope: isolated defensive candidate, synthetic fixtures only. Source handoff still blocked; local IVCS import unconfirmed.",
+      "updated_at": "2026-12-02T05:55:35.489Z",
+      "start_at": "2026-12-02T06:50:35.489Z",
+      "due_at": "2026-12-02T06:55:35.489Z"
     }
   ]
 }
