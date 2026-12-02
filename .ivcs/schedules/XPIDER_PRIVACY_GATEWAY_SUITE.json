@@ -1,8 +1,8 @@
 {
   "schema": "IVCS_SCHEDULE_1",
   "project": "XPIDER_PRIVACY_GATEWAY_SUITE",
-  "revision": 3,
-  "updated_at": "2026-12-02T05:52:01.208Z",
+  "revision": 4,
+  "updated_at": "2026-12-02T06:14:29.110Z",
   "tasks": [
     {
       "id": "PG-20261201-01",
@@ -62,11 +62,11 @@
       "status": "IN_PROGRESS",
       "dev_progress": 0,
       "verify_progress": 0,
-      "verification": "PHASE1A_SOURCE_VERIFIED_CANDIDATE_FAST_TRACK_ORDERED",
+      "verification": "REMOTE_SOURCE_EXISTS_DEV_TEST_REPORTED_UNSIGNED_CANDIDATES",
       "weight": 5,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336374769",
-      "note": "Owner requests 60-minute safe release-candidate target (from Antigravity ACK), not a guaranteed completion time. Phase-1A commit 7201021b3513b03d0d7bbbeee71c146da9aaee1e independently fetched, source changes confirmed for four-ID CORS + DELETE; developer reports 37 local tests (not independent runtime). Phase1B/1C source work and isolated packaging authorized via fast-track Issue #20 directive, with fail-closed constraints, no deployed/prod mutation, no unverified GA. Remaining technical risk: unapproved discovered/env extension IDs may be accepted in 1A and require hardening. Release HOLD until new receipts, browser/egress evidence and Owner UAT.",
-      "updated_at": "2026-12-02T05:52:01.208Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336735440",
+      "note": "Antigravity 60-min sprint receipt claims 5 local-only UNSIGNED CANDIDATE ZIPs and Node tests 37/37+17/17, complete HEAD e35722ade409d5c33d3cdccbee41d5da09389ee4. ChatGPT fetched commits cef4d483, 961ebf5b, b69ea1ef, e35722ad, inspected Companion four-ID strict membership, gateway and candidates manifests; local ZIP bytes / Chrome runtime not independently verified. Candidate remains release HOLD. Security review flagged web_accessible_resources security-token.json matches <all_urls> in Bing and Local manifests and three extensions' secure lock crash/uninstall path. UAT staging preflight instructed; no production install.",
+      "updated_at": "2026-12-02T06:14:29.110Z"
     },
     {
       "id": "PG-20261201-05",
@@ -75,14 +75,14 @@
       "details": "Clean disposable browser profiles: 401 onboarding, consented registrar, live exit verification, Residential ON/OFF, two-extension collision, forced 407/502 fail-closed; validate GMaps/Bing/LocalBusiness pipeline with no live form submission.",
       "owner": "Both",
       "priority": "P1",
-      "status": "PLANNED",
+      "status": "IN_PROGRESS",
       "dev_progress": 0,
       "verify_progress": 0,
-      "verification": "60_MIN_TARGET_E2E_NOT_TESTED",
+      "verification": "OWNER_UAT_KIT_ORDERED_NOT_READY",
       "weight": 4,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336374769",
-      "note": "Urgent target for disposable Chrome/Edge smoke, synthetic 401/403/407/502, proxy conflict safety. Actual protection/DO/Decodo egress, DNS/IPv6/WebRTC and owner PC remain NOT_TESTED. Antigravity may execute on isolated profile; results must be evidenced. Do not call release PASS.",
-      "updated_at": "2026-12-02T05:52:01.208Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336787789",
+      "note": "Owner asked to personally run early device UAT and record bugs. ChatGPT created 30-case Excel UAT checklist + Bug Log (user chat download). Antigravity ordered to perform P0 secret WAR exposure/browser lock review, verify package hashes/manifest IDs, prepare isolated one-click Owner UAT kit, commit Korean instructions and CSV bug template, then explicitly report OWNER-UAT-READY with proof. Live protected egress, DNS/IPv6/WebRTC and owner test remain NOT_RUN; old deployed Companion and native messaging must not be modified without owner approval. UI-only safe preflight until gate.",
+      "updated_at": "2026-12-02T06:14:29.110Z"
     },
     {
       "id": "PG-20261201-06",
@@ -94,11 +94,11 @@
       "status": "PLANNED",
       "dev_progress": 0,
       "verify_progress": 0,
-      "verification": "NOT_TESTED",
+      "verification": "RELEASE_HOLD_OWNER_UAT_PENDING",
       "weight": 4,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336374769",
-      "note": "Owner requests one-hour completion. Target is maximum verified standalone candidates with SHA and rollback. Final release remains HOLD pending independent code/security audit, actual egress/browser proof, and user acceptance; do not overwrite installed apps or imply target is guaranteed.",
-      "updated_at": "2026-12-02T05:52:01.208Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336787789",
+      "note": "Candidate ZIPs only reported on Owner PC local disk; not downloadable from GitHub nor authorized production builds. No owner UAT, no real protected egress evidence, no install approval. Owner can record bugs in independent test profile after Antigravity readiness proof; production release HOLD.",
+      "updated_at": "2026-12-02T06:14:29.110Z"
     }
   ]
 }
