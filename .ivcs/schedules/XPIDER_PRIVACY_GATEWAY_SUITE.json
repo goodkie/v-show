@@ -1,8 +1,8 @@
 {
   "schema": "IVCS_SCHEDULE_1",
   "project": "XPIDER_PRIVACY_GATEWAY_SUITE",
-  "revision": 6,
-  "updated_at": "2026-12-02T07:47:31.302Z",
+  "revision": 7,
+  "updated_at": "2026-12-02T08:32:35.727Z",
   "tasks": [
     {
       "id": "PG-20261201-01",
@@ -78,10 +78,10 @@
       "status": "IN_PROGRESS",
       "dev_progress": 0,
       "verify_progress": 0,
-      "verification": "LAUNCHER_SOURCE_VERIFIED_REVISE",
+      "verification": "NEW_LAUNCHER_FIX_SOURCE_VERIFIED_OWNER_UAT_BLOCKED",
       "weight": 4,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7338611495",
-      "note": "One-click local UAT folder E:/vivpr/ai/XPIDER_PRIVACY_GATEWAY_SUITE_OWNER_UAT_20261202 reportedly contains START_OWNER_UAT.cmd, CLEANUP_OWNER_UAT.cmd, UAT_README_KO.md and BUG_REPORT_TEMPLATE.csv. Safe UI-only cases may be considered after launcher code is independently reviewed. Launcher not in GitHub candidate branch; ChatGPT ordered sanitized exact scripts committed for source audit before Owner executes. Real protected egress test and Companion deployment BLOCKED. Bug list Excel already delivered separately.\n2026-12-02T07:47:31.302Z Independent source audit of 5c234d1d: launcher and static test committed; lexical-only path guard, deletion before collision check, stale live-port snapshot and no enforced live isolation. Behavioral tests and Owner execution not verified. REVISE/HOLD.",
+      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7339591101",
+      "note": "One-click local UAT folder E:/vivpr/ai/XPIDER_PRIVACY_GATEWAY_SUITE_OWNER_UAT_20261202 reportedly contains START_OWNER_UAT.cmd, CLEANUP_OWNER_UAT.cmd, UAT_README_KO.md and BUG_REPORT_TEMPLATE.csv. Safe UI-only cases may be considered after launcher code is independently reviewed. Launcher not in GitHub candidate branch; ChatGPT ordered sanitized exact scripts committed for source audit before Owner executes. Real protected egress test and Companion deployment BLOCKED. Bug list Excel already delivered separately.\n2026-12-02T07:47:31.302Z Independent source audit of 5c234d1d: launcher and static test committed; lexical-only path guard, deletion before collision check, stale live-port snapshot and no enforced live isolation. Behavioral tests and Owner execution not verified. REVISE/HOLD.\n2026-12-02T08:32:35.727Z Independently fetched commit a8e5e979: source now contains reparse point guards, exclusive lock, nonce session ownership, ZIP entry prevalidation, CFT binary pin, no bypass/fallback; Windows 14/14 is developer-reported, not independent runtime proof. Launcher L473-484 hard-blocks all extension launches exit43 COMPANION_ISOLATION_NOT_PROVEN. Await safe isolated topology or inert UI fixture.",
       "updated_at": "2026-12-02T07:47:31.302Z"
     },
     {
@@ -94,10 +94,10 @@
       "status": "PLANNED",
       "dev_progress": 0,
       "verify_progress": 0,
-      "verification": "RELEASE_HOLD_LAUNCHER_REVISE",
+      "verification": "RELEASE_HOLD_OWNER_UAT_BLOCKED_REAL_EGRESS_UNKNOWN",
       "weight": 4,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7338611495",
-      "note": "New UAT-ready report is developer evidence only. No independent audited launcher, Owner UAT, live Companion multi-origin E2E or real egress evidence. No production deployment authorized; release HOLD.\n2026-12-02T07:47:31.302Z Independent source audit of 5c234d1d: launcher and static test committed; lexical-only path guard, deletion before collision check, stale live-port snapshot and no enforced live isolation. Behavioral tests and Owner execution not verified. REVISE/HOLD.",
+      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7339591101",
+      "note": "New UAT-ready report is developer evidence only. No independent audited launcher, Owner UAT, live Companion multi-origin E2E or real egress evidence. No production deployment authorized; release HOLD.\n2026-12-02T07:47:31.302Z Independent source audit of 5c234d1d: launcher and static test committed; lexical-only path guard, deletion before collision check, stale live-port snapshot and no enforced live isolation. Behavioral tests and Owner execution not verified. REVISE/HOLD.\n2026-12-02T08:32:35.727Z Fresh source confirmed every extension UI launch is intentionally blocked with exit43 pending proven isolated Companion/Native Messaging sandbox; Owner UAT not runnable in current launcher; release/real protected egress still HOLD.",
       "updated_at": "2026-12-02T07:47:31.302Z"
     }
   ]
