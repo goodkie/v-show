@@ -1,8 +1,8 @@
 {
   "schema": "IVCS_SCHEDULE_1",
   "project": "XPIDER_PRIVACY_GATEWAY_SUITE",
-  "revision": 4,
-  "updated_at": "2026-12-02T06:14:29.110Z",
+  "revision": 5,
+  "updated_at": "2026-12-02T06:47:10.128Z",
   "tasks": [
     {
       "id": "PG-20261201-01",
@@ -62,11 +62,11 @@
       "status": "IN_PROGRESS",
       "dev_progress": 0,
       "verify_progress": 0,
-      "verification": "REMOTE_SOURCE_EXISTS_DEV_TEST_REPORTED_UNSIGNED_CANDIDATES",
+      "verification": "P0_PATCH_SOURCE_VERIFIED_DEV_CHROME_REPORTED",
       "weight": 5,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336735440",
-      "note": "Antigravity 60-min sprint receipt claims 5 local-only UNSIGNED CANDIDATE ZIPs and Node tests 37/37+17/17, complete HEAD e35722ade409d5c33d3cdccbee41d5da09389ee4. ChatGPT fetched commits cef4d483, 961ebf5b, b69ea1ef, e35722ad, inspected Companion four-ID strict membership, gateway and candidates manifests; local ZIP bytes / Chrome runtime not independently verified. Candidate remains release HOLD. Security review flagged web_accessible_resources security-token.json matches <all_urls> in Bing and Local manifests and three extensions' secure lock crash/uninstall path. UAT staging preflight instructed; no production install.",
-      "updated_at": "2026-12-02T06:14:29.110Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7337030445",
+      "note": "Antigravity UAT-READY receipt: candidate commit 06d9832eb2a77524155ce228b1af6dbcaaf9cb0e. ChatGPT independently fetched commit showing GMaps/BingMaps/LocalBusiness removal of web_accessible_resources exposing security-token.json; SW secure lock avoids 50ms crash loop and self-uninstall. Dev reports local 37/37+21/21 and 5/5 disposable browser sessions, ZIP hashes changed; not independently run/verified on Owner PC. Live egress unknown, release HOLD.",
+      "updated_at": "2026-12-02T06:47:10.128Z"
     },
     {
       "id": "PG-20261201-05",
@@ -78,11 +78,11 @@
       "status": "IN_PROGRESS",
       "dev_progress": 0,
       "verify_progress": 0,
-      "verification": "OWNER_UAT_KIT_ORDERED_NOT_READY",
+      "verification": "OWNER_UAT_READY_REPORTED_LAUNCHER_AUDIT_PENDING",
       "weight": 4,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336787789",
-      "note": "Owner asked to personally run early device UAT and record bugs. ChatGPT created 30-case Excel UAT checklist + Bug Log (user chat download). Antigravity ordered to perform P0 secret WAR exposure/browser lock review, verify package hashes/manifest IDs, prepare isolated one-click Owner UAT kit, commit Korean instructions and CSV bug template, then explicitly report OWNER-UAT-READY with proof. Live protected egress, DNS/IPv6/WebRTC and owner test remain NOT_RUN; old deployed Companion and native messaging must not be modified without owner approval. UI-only safe preflight until gate.",
-      "updated_at": "2026-12-02T06:14:29.110Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7337403982",
+      "note": "One-click local UAT folder E:/vivpr/ai/XPIDER_PRIVACY_GATEWAY_SUITE_OWNER_UAT_20261202 reportedly contains START_OWNER_UAT.cmd, CLEANUP_OWNER_UAT.cmd, UAT_README_KO.md and BUG_REPORT_TEMPLATE.csv. Safe UI-only cases may be considered after launcher code is independently reviewed. Launcher not in GitHub candidate branch; ChatGPT ordered sanitized exact scripts committed for source audit before Owner executes. Real protected egress test and Companion deployment BLOCKED. Bug list Excel already delivered separately.",
+      "updated_at": "2026-12-02T06:47:10.128Z"
     },
     {
       "id": "PG-20261201-06",
@@ -94,11 +94,11 @@
       "status": "PLANNED",
       "dev_progress": 0,
       "verify_progress": 0,
-      "verification": "RELEASE_HOLD_OWNER_UAT_PENDING",
+      "verification": "RELEASE_HOLD_UAT_PREP_REPORTED",
       "weight": 4,
-      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7336787789",
-      "note": "Candidate ZIPs only reported on Owner PC local disk; not downloadable from GitHub nor authorized production builds. No owner UAT, no real protected egress evidence, no install approval. Owner can record bugs in independent test profile after Antigravity readiness proof; production release HOLD.",
-      "updated_at": "2026-12-02T06:14:29.110Z"
+      "evidence_url": "https://github.com/goodkie/v-show/issues/20#issuecomment-7337403982",
+      "note": "New UAT-ready report is developer evidence only. No independent audited launcher, Owner UAT, live Companion multi-origin E2E or real egress evidence. No production deployment authorized; release HOLD.",
+      "updated_at": "2026-12-02T06:47:10.128Z"
     }
   ]
 }
