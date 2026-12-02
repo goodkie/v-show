@@ -1,0 +1,842 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GMaps Business Finder</title>
+  <link rel="stylesheet" href="sidepanel.css">
+  <link rel="icon" type="image/png" href="icon.png">
+  <script src="i18n.js"></script>
+</head>
+<body>
+  <div class="app-container">
+    <!-- Navigation Banner (Shown when not on Google Maps) -->
+    <div id="navScreen" class="nav-banner hidden">
+      <div class="nav-banner-content">
+        <div class="nav-banner-text">
+          <h2 data-i18n="nav_title">Ready to Find Businesses?</h2>
+          <p data-i18n="nav_desc">Please navigate to Google Maps to start fetching leads.</p>
+        </div>
+        <button id="goToMapsBtn" class="btn btn-blue btn-small" data-i18n="nav_btn">Go to Google Maps</button>
+      </div>
+    </div>
+
+    <!-- Maps Loading Dim Overlay -->
+    <div id="mapsLoadingOverlay" style="
+      display:none; position:fixed; inset:0; z-index:99999;
+      background:rgba(0,0,0,0.82); backdrop-filter:blur(4px);
+      flex-direction:column; align-items:center; justify-content:center;
+      color:#fff; font-family:monospace; gap:18px; text-align:center;
+    ">
+      <div style="font-size:38px; animation:spin 1.2s linear infinite;">🗺️</div>
+      <div style="font-size:16px; font-weight:bold; letter-spacing:1px;" id="mapsLoadingMsg">Opening Google Maps...</div>
+      <div style="font-size:12px; color:#aaa;">Please wait while the map loads</div>
+      <style>@keyframes spin { to { transform:rotate(360deg); } }</style>
+    </div>
+
+
+    <!-- [P0 Actionable Privacy Block Modal] -->
+    <div id="privacy-block-modal-overlay" class="modal-overlay hidden" style="display: none;">
+      <div class="privacy-modal-card" style="max-width: 440px; text-align: left; padding: 18px; border: 1px solid rgba(248, 113, 113, 0.5); box-shadow: 0 10px 25px rgba(0,0,0,0.6);">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
+          <h2 style="color: #f87171; font-size: 13px; font-weight: 700; margin: 0; display: flex; align-items: center; gap: 6px;">
+            🛡️ PRIVACY GATE BLOCKED START
+          </h2>
+          <span id="privacy-block-badge" style="font-size: 9px; font-weight: 700; padding: 2px 6px; border-radius: 4px; background: rgba(248, 113, 113, 0.2); color: #f87171; border: 1px solid #f87171; font-family: monospace;">STRICT FAIL-CLOSED</span>
+        </div>
+        <div style="background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 10px; margin-bottom: 12px;">
+          <div style="font-size: 11px; font-weight: 600; color: #38bdf8; margin-bottom: 4px;">Extraction is ready, but Privacy Gate blocked network start:</div>
+          <p id="privacy-block-modal-msg" style="font-size: 11px; line-height: 1.4; color: #cbd5e1; margin: 0 0 6px 0;"></p>
+          <div id="privacy-block-reason-code" style="font-size: 10px; color: #fca5a5; font-family: monospace;"></div>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 8px; width: 100%;">
+          <button type="button" id="privacy-block-action-register-bat" style="display: none; background: linear-gradient(135deg, #10b981, #059669); color: #fff; font-weight: 700; font-size: 11px; padding: 9px 12px; text-align: left; border-radius: 6px; cursor: pointer; border: none;">
+            🔑 Companion 권한 등록 파일 받기 (.bat 1회 실행)
+          </button>
+          <button type="button" id="privacy-block-action-setup-egress" style="background: linear-gradient(135deg, #0284c7, #0369a1); color: #fff; font-weight: 700; font-size: 11px; padding: 9px 12px; text-align: left; border-radius: 6px; cursor: pointer; border: none; display: flex; align-items: center; justify-content: space-between;">
+            <span>🚀 SET UP PRIVATE EGRESS (ULTRA ECONOMY ~$6/mo)</span>
+            <span style="font-size: 9px; background: rgba(255,255,255,0.25); padding: 2px 6px; border-radius: 4px;">RECOMMENDED</span>
+          </button>
+          <button type="button" id="privacy-block-action-override" style="background: linear-gradient(135deg, #f59e0b, #d97706); color: #000; font-weight: 700; font-size: 11px; padding: 8px 12px; text-align: left; border-radius: 6px; cursor: pointer; border: none;">
+            ⚡ START WITHOUT PRIVACY THIS RUN (Direct Mode, Current Run Only)
+          </button>
+          <button type="button" id="privacy-block-action-retry" style="background: rgba(56, 189, 248, 0.15); border: 1px solid #38bdf8; color: #38bdf8; font-size: 11px; padding: 8px 12px; text-align: left; border-radius: 6px; cursor: pointer;">
+            🔄 RETRY PRIVACY PREFLIGHT
+          </button>
+          <button type="button" id="privacy-block-action-settings" style="background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.2); color: #cbd5e1; font-size: 11px; padding: 8px 12px; text-align: left; border-radius: 6px; cursor: pointer;">
+            ⚙️ OPEN PRIVACY SETTINGS
+          </button>
+          <button type="button" id="privacy-block-action-cancel" style="background: rgba(255, 255, 255, 0.05); color: #94a3b8; font-size: 11px; padding: 6px 12px; text-align: center; border-radius: 6px; cursor: pointer; border: none;">
+            ✕ Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- [R6.9G.10.3] One-Click Private Egress Provisioning Modal -->
+    <div id="private-egress-modal-overlay" class="modal-overlay hidden" style="display: none;">
+      <div class="privacy-modal-card" style="max-width: 460px; text-align: left; padding: 18px; border: 1px solid rgba(56, 189, 248, 0.4); box-shadow: 0 10px 30px rgba(0,0,0,0.65); max-height: 92vh; overflow-y: auto;">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
+          <h2 style="color: #38bdf8; font-size: 13px; font-weight: 700; margin: 0; display: flex; align-items: center; gap: 6px;">
+            🛡️ PRIVATE EGRESS SETUP (DIGITALOCEAN)
+          </h2>
+          <span style="font-size: 9px; font-weight: 700; padding: 2px 6px; border-radius: 4px; background: rgba(56, 189, 248, 0.2); color: #38bdf8; border: 1px solid #38bdf8; font-family: monospace;">FAIL-CLOSED TLS</span>
+        </div>
+
+        <div id="wizard-build-parity-card" style="background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 6px; padding: 6px 10px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; font-size: 9px; font-family: monospace;">
+          <div>
+            <span style="color: #94a3b8;">Extension: </span>
+            <span id="wizard-ext-build-id" style="color: #38bdf8; font-weight: 700;">v1.1.62</span>
+          </div>
+          <div>
+            <span style="color: #94a3b8;">Companion: </span>
+            <span id="wizard-companion-build-id" style="color: #4ade80; font-weight: 700;">Checking...</span>
+          </div>
+        </div>
+
+        <div id="wizard-recovery-banner" style="display: none; background: rgba(239, 68, 68, 0.15); border: 2px solid #ef4444; border-radius: 6px; padding: 10px 12px; margin-bottom: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <span style="font-size: 11px; font-weight: 800; color: #f87171;">⚠️ UNRECOVERED TRANSACTION DETECTED</span>
+            <span id="wizard-recovery-badge" style="font-size: 9px; font-weight: 700; padding: 2px 6px; border-radius: 4px; background: rgba(239, 68, 68, 0.3); color: #fca5a5; font-family: monospace;">RECOVERY REQUIRED</span>
+          </div>
+          <p style="font-size: 10px; color: #cbd5e1; line-height: 1.4; margin: 0 0 6px 0;">
+            A previous provisioning transaction was interrupted or failed rollback. Clean up exact cloud resources before new provisioning:
+          </p>
+          <div id="wizard-recovery-details" style="font-family: monospace; font-size: 10px; color: #fca5a5; background: rgba(0,0,0,0.3); padding: 6px; border-radius: 4px; margin-bottom: 8px; line-height: 1.4;"></div>
+          <button type="button" id="wizard-recovery-cleanup-btn" style="width: 100%; background: linear-gradient(135deg, #ef4444, #dc2626); color: #fff; font-weight: 700; font-size: 11px; padding: 7px 10px; border-radius: 4px; border: none; cursor: pointer;">
+            🗑️ RECOVER / CLEAN UP EXACT RESOURCES
+          </button>
+        </div>
+
+        <div id="wizard-active-banner" style="display: none; background: rgba(34, 197, 94, 0.12); border: 1px solid #22c55e; border-radius: 6px; padding: 10px 12px; margin-bottom: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <span id="wizard-active-banner-title" style="font-size: 11px; font-weight: 800; color: #4ade80;">🟢 ACTIVE PRIVATE EGRESS NODE EXISTS</span>
+            <span id="wizard-active-banner-badge" style="font-size: 9px; font-weight: 700; padding: 2px 6px; border-radius: 4px; background: rgba(34, 197, 94, 0.25); color: #4ade80; font-family: monospace;">ACTIVE NODE</span>
+          </div>
+          <div id="wizard-active-details" style="font-family: monospace; font-size: 10px; color: #86efac; background: rgba(0,0,0,0.3); padding: 6px; border-radius: 4px; margin-bottom: 8px; line-height: 1.4;"></div>
+          <div id="wizard-active-live-indicator" style="font-family: monospace; font-size: 10px; padding: 6px; border-radius: 4px; margin-bottom: 8px; line-height: 1.4; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.1);">
+            Live Status: Checking...
+          </div>
+          <div style="display: flex; gap: 6px;">
+            <button type="button" id="wizard-active-keep-btn" style="flex: 1; font-size: 10px; padding: 6px 8px; border-radius: 4px; cursor: pointer; background: rgba(255,255,255,0.08); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.2);">✓ Keep</button>
+            <button type="button" id="wizard-active-repair-btn" style="flex: 1; font-size: 10px; padding: 6px 8px; border-radius: 4px; cursor: pointer; background: #0284c7; color: #fff; border: none; font-weight: 700;">🛠️ Repair</button>
+            <button type="button" id="wizard-active-destroy-btn" style="flex: 1; font-size: 10px; padding: 6px 8px; border-radius: 4px; cursor: pointer; background: rgba(239, 68, 68, 0.2); border: 1px solid #ef4444; color: #fca5a5; font-weight: 700;">🗑️ Destroy</button>
+          </div>
+        </div>
+
+        <div id="wizard-plan-card" style="background: linear-gradient(135deg, rgba(15, 23, 42, 0.9), rgba(30, 41, 59, 0.9)); border: 1px solid #0284c7; border-radius: 6px; padding: 12px; margin-bottom: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <span style="font-size: 10px; font-weight: 700; color: #38bdf8; background: rgba(56, 189, 248, 0.15); padding: 2px 6px; border-radius: 4px;">ULTRA ECONOMY — RECOMMENDED</span>
+            <span id="wizard-plan-price" style="font-size: 12px; font-weight: 700; color: #4ade80;">~$6 / month</span>
+          </div>
+          <div style="font-size: 11px; font-weight: 600; color: #f8fafc; margin-bottom: 2px;">1 Dedicated Private Egress Server (NYC3)</div>
+          <div style="font-size: 10px; color: #94a3b8; line-height: 1.3;">Basic 1 vCPU / 1 GiB RAM • Authenticated TLS Proxy • Cloud Firewall • Strict Fail-Closed • Pinned CA</div>
+        </div>
+
+        <div id="wizard-input-container">
+          <div style="margin-bottom: 10px;">
+            <label for="wizard-do-token" style="font-size: 10px; font-weight: 700; color: #cbd5e1; display: block; margin-bottom: 4px;">
+              DIGITALOCEAN API TOKEN <span style="font-weight: 400; color: #94a3b8;">(memory-only, never persisted)</span>
+            </label>
+            <input type="password" id="wizard-do-token" class="privacy-input" placeholder="Paste DigitalOcean token (dop_v1_...)" autocomplete="off">
+          </div>
+
+          <button type="button" id="wizard-verify-btn" style="width: 100%; background: linear-gradient(135deg, #0284c7, #0369a1); color: #fff; font-weight: 700; font-size: 11px; padding: 9px 12px; border-radius: 6px; cursor: pointer; border: none; margin-bottom: 10px;">
+            🔍 STEP A: VERIFY PLAN & PRICE (Zero Cloud Creation)
+          </button>
+
+          <div id="wizard-step-b-container" style="opacity: 0.5; pointer-events: none; border-top: 1px dashed rgba(255,255,255,0.12); padding-top: 10px; margin-bottom: 10px;">
+            <div style="display: flex; align-items: flex-start; gap: 6px; margin-bottom: 10px;">
+              <input type="checkbox" id="wizard-auth-check" style="margin-top: 2px; cursor: pointer;" disabled>
+              <label for="wizard-auth-check" id="wizard-auth-label" style="font-size: 10px; color: #cbd5e1; cursor: pointer; line-height: 1.3;">
+                I authorize creating 1 DigitalOcean server (~$6/mo) and firewall. Nothing is created until confirmed.
+              </label>
+            </div>
+            <button type="button" id="wizard-create-btn" style="width: 100%; background: linear-gradient(135deg, #0ea5e9, #0284c7); color: #fff; font-weight: 700; font-size: 11px; padding: 10px 14px; border-radius: 6px; cursor: pointer; border: none;" disabled>
+              ⚡ STEP B: CREATE PRIVATE EGRESS — $6.00/MO
+            </button>
+          </div>
+
+          <div style="border-top: 1px solid rgba(255,255,255,0.08); padding-top: 8px;">
+            <button type="button" id="wizard-toggle-advanced-btn" style="background: none; border: none; color: #38bdf8; font-size: 10px; cursor: pointer; padding: 0; text-decoration: underline;">
+              ⚙️ Advanced Options (Upgrade Ladder, Teardown, Telemetry)
+            </button>
+            <div id="wizard-advanced-pane" style="display: none; margin-top: 8px; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.06); border-radius: 4px; padding: 8px;">
+              <div style="margin-bottom: 6px;">
+                <span style="font-size: 9px; color: #94a3b8; display: block; margin-bottom: 2px;">Plan Selection:</span>
+                <select id="wizard-tier-select" class="privacy-select">
+                  <option value="ULTRA_ECONOMY" selected>Tier 1: Ultra Economy — 1 vCPU / 1 GiB (~$6/mo)</option>
+                  <option value="ECONOMY">Tier 2: Economy — 1 vCPU / 2 GiB (~$12/mo)</option>
+                  <option value="PERFORMANCE">Tier 3: Performance — 2 vCPU / 4 GiB (~$24/mo)</option>
+                  <option value="HA_DUAL">Tier 4: High Availability Dual — 2 Nodes (~$12/mo)</option>
+                </select>
+              </div>
+              <div style="margin-bottom: 8px;">
+                <span style="font-size: 9px; color: #94a3b8; display: block; margin-bottom: 2px;">Primary Region:</span>
+                <select id="wizard-region-select" class="privacy-select">
+                  <option value="nyc3" selected>New York (NYC3)</option>
+                  <option value="tor1">Toronto (TOR1)</option>
+                  <option value="sfo3">San Francisco (SFO3)</option>
+                  <option value="fra1">Frankfurt (FRA1)</option>
+                  <option value="sgp1">Singapore (SGP1)</option>
+                </select>
+              </div>
+              <div style="border-top: 1px dashed rgba(255,255,255,0.1); padding-top: 6px; display: flex; justify-content: space-between; align-items: center;">
+                <span style="font-size: 9px; color: #f87171;">Teardown:</span>
+                <button type="button" id="wizard-destroy-btn" style="background: rgba(239, 68, 68, 0.2); border: 1px solid #ef4444; color: #fca5a5; font-size: 9px; padding: 3px 8px; border-radius: 4px; cursor: pointer; font-weight: 600;">
+                  🗑️ Destroy Private Egress
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="wizard-progress-hud" style="display: none; background: #070d19; border: 1px solid #1e293b; border-radius: 6px; padding: 12px; margin-top: 10px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+            <span id="wizard-progress-title" style="font-size: 11px; font-weight: 700; color: #38bdf8;">1/8 VPS CONNECTION</span>
+            <span id="wizard-progress-percent" style="font-size: 10px; font-family: monospace; color: #4ade80;">12%</span>
+          </div>
+          <div style="width: 100%; height: 6px; background: #1e293b; border-radius: 3px; overflow: hidden; margin-bottom: 8px;">
+            <div id="wizard-progress-bar" style="width: 12%; height: 100%; background: linear-gradient(90deg, #38bdf8, #4ade80); transition: width 0.3s ease;"></div>
+          </div>
+          <div id="wizard-stage-list" style="display: flex; flex-direction: column; gap: 4px; font-size: 9px; font-family: monospace;"></div>
+          <div id="wizard-live-status-container" style="display: none; margin-top: 10px; padding: 8px 10px; border-radius: 4px; border: 1px solid #1e293b; background: rgba(15, 23, 42, 0.75); font-family: monospace; font-size: 10px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+              <span id="wizard-live-status-badge" style="font-weight: 700; padding: 2px 6px; border-radius: 3px; font-size: 9px; background: rgba(56, 189, 248, 0.2); color: #38bdf8; border: 1px solid #38bdf8;">LIVE STATUS: CHECKING...</span>
+              <span id="wizard-live-health-age" style="color: #94a3b8; font-size: 9px;">Age: — / TTL: —</span>
+            </div>
+            <div id="wizard-live-status-details" style="color: #cbd5e1; font-size: 9px; line-height: 1.4;">Connecting to live companion relay monitor...</div>
+          </div>
+        </div>
+
+        <div style="display: flex; justify-content: flex-end; margin-top: 10px;">
+          <button type="button" id="wizard-close-btn" style="background: rgba(255, 255, 255, 0.08); color: #cbd5e1; font-size: 11px; padding: 6px 14px; border-radius: 6px; cursor: pointer; border: none;">
+            ✕ Close
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings Overlay -->
+    <div id="settingsScreen" class="overlay hidden">
+      <div class="settings-content settings-content-wide">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <h2 data-i18n="settings_title" style="margin: 0;">Settings</h2>
+          <button id="closeSettingsTopBtn" type="button" style="background: none; border: none; color: #94a3b8; font-size: 20px; cursor: pointer; line-height: 1;">&times;</button>
+        </div>
+
+        <div class="settings-group">
+          <label data-i18n="lang_label">Language</label>
+          <select id="langSelect">
+            <option value="en">English</option>
+            <option value="ko">한국어</option>
+            <option value="ja">日本語</option>
+            <option value="zh_cn">简体中文</option>
+            <option value="es">Español</option>
+            <option value="fr">Français</option>
+            <option value="de">Deutsch</option>
+            <option value="it">Italiano</option>
+            <option value="pt">Português</option>
+            <option value="ru">Русский</option>
+            <option value="vi">Tiếng Việt</option>
+            <option value="hi">हिन्दी</option>
+          </select>
+        </div>
+
+        <!-- [XPIDER Privacy Gateway & Residential IP — Simple Primary Controls] -->
+        <div class="settings-group privacy-section-box" id="privacy-gateway-group">
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <span style="color: #38bdf8; font-weight: 700; font-size: 13px;">🛡️ 보안 &amp; 레지던셜 IP</span>
+            <label class="privacy-switch" style="margin: 0;">
+              <input type="checkbox" id="privacy-gateway-toggle" checked>
+              <span class="privacy-slider"></span>
+            </label>
+          </div>
+          <p class="privacy-subtip">구글맵 수집 시 실제 IP 노출과 WebRTC 누출을 차단합니다.</p>
+
+          <div style="margin-top: 6px;">
+            <span style="font-size: 10px; color: #94a3b8; display: block; margin-bottom: 3px;">연결 방식</span>
+            <select id="privacy-transport-mode-select" class="privacy-select">
+              <option value="PRIVACY_RELAY" selected>Privacy Relay — 자동 보호 릴레이 (권장)</option>
+              <option value="SOCKS5">직접 프록시 — SOCKS5</option>
+              <option value="HTTPS_PROXY">직접 프록시 — HTTPS</option>
+              <option value="EXTERNAL_VPN_MONITOR">외부 VPN (모니터 전용)</option>
+              <option value="DIRECT">사용 안 함 (직접 연결)</option>
+            </select>
+          </div>
+
+          <!-- Quick Primary Action Buttons (Always Easy to Find!) -->
+          <div style="display: flex; gap: 6px; margin-top: 8px;">
+            <button type="button" id="priv-relay-register-bat-btn" style="flex: 1; padding: 8px 8px; font-size: 11px; background: linear-gradient(135deg, #10b981, #059669); color: #fff; border: none; border-radius: 6px; cursor: pointer; font-weight: 700; white-space: nowrap;">🔑 1클릭 연결 파일 (.bat)</button>
+            <button type="button" id="priv-run-preflight-btn" style="padding: 8px 10px; font-size: 11px; background: #1e293b; color: #38bdf8; border: 1px solid #38bdf8; border-radius: 6px; cursor: pointer; font-weight: 600; white-space: nowrap;">🔄 상태 확인</button>
+          </div>
+
+          <!-- HTTP 401 Auth Guidance Box (Shown only when auth needed) -->
+          <div id="priv-relay-auth-hint" style="display: none; margin-top: 6px; padding: 8px; font-size: 9.5px; background: rgba(245, 158, 11, 0.14); border: 1px solid #f59e0b; border-radius: 6px; color: #fde68a; line-height: 1.4;">
+            <div style="font-weight: 700; color: #fbbf24; margin-bottom: 4px;">🔑 최초 1회 연결이 필요합니다</div>
+            <div style="margin-bottom: 6px; color: #e2e8f0; font-size: 9.5px;">
+              위 <b>[🔑 1클릭 연결 파일 (.bat)]</b>을 눌러 받은 파일을 <b>더블클릭 1회</b> 실행한 뒤 <b>[🔄 상태 확인]</b>을 누르세요.
+            </div>
+            <div style="display: flex; gap: 4px; margin-bottom: 5px;">
+              <button type="button" id="priv-relay-download-registrar-btn" style="flex: 1; padding: 5px 8px; font-size: 9.5px; font-weight: 700; background: linear-gradient(135deg, #10b981, #059669); color: #fff; border: none; border-radius: 4px; cursor: pointer; white-space: nowrap;">⬇️ 연결 파일 받기 (.bat)</button>
+              <button type="button" id="priv-relay-copy-ps-btn" style="padding: 5px 6px; font-size: 9px; background: #1e293b; color: #38bdf8; border: 1px solid #38bdf8; border-radius: 4px; cursor: pointer; white-space: nowrap;">📋 명령 복사</button>
+            </div>
+            <div id="priv-relay-registrar-feedback" style="display: none; font-size: 8.5px; color: #86efac; margin-bottom: 4px;"></div>
+            <div style="display: flex; gap: 4px; align-items: center;">
+              <code id="priv-relay-ext-origin" style="flex: 1; font-size: 8.5px; background: rgba(15, 23, 42, 0.9); padding: 3px 5px; border-radius: 3px; color: #38bdf8; word-break: break-all;">chrome-extension://cpfhndadffgodcbbckeanecgmcflelji/</code>
+              <button type="button" id="priv-relay-copy-origin-btn" style="padding: 3px 6px; font-size: 8.5px; background: #0284c7; color: #fff; border: none; border-radius: 3px; cursor: pointer; white-space: nowrap; flex-shrink: 0;">Origin 복사</button>
+            </div>
+          </div>
+
+          <!-- External VPN Monitor (Shown only when External VPN selected) -->
+          <div id="privacy-system-vpn-fields" style="display: none; margin-top: 8px; background: rgba(15, 23, 42, 0.7); padding: 8px; border-radius: 6px; border: 1px solid #334155;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 4px; flex-wrap: wrap;">
+              <span style="font-size: 10px; color: #38bdf8; font-weight: 700;">🌐 EXTERNAL VPN MONITOR</span>
+              <span id="privacy-vpn-status-badge" style="font-size: 9px; font-weight: 700; padding: 2px 5px; border-radius: 4px; background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid #ef4444;">NOT CONFIRMED</span>
+            </div>
+            <p class="privacy-subtip" style="margin-bottom: 6px;">External VPN is monitor-only. For Strict Fail-Closed runs, Privacy Relay or Managed Proxy is required.</p>
+            <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
+              <input type="checkbox" id="privacy-vpn-confirm-checkbox" style="cursor: pointer;">
+              <label for="privacy-vpn-confirm-checkbox" style="font-size: 10px; color: #e2e8f0; cursor: pointer;">I confirm my external VPN is connected</label>
+            </div>
+            <div style="display: flex; gap: 6px;">
+              <button type="button" id="privacy-vpn-verify-btn" style="flex: 1; padding: 5px 8px; font-size: 10px; background: #0284c7; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: 600;">Verify External VPN</button>
+              <button type="button" id="privacy-vpn-revoke-btn" style="padding: 5px 8px; font-size: 10px; background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid #ef4444; border-radius: 4px; cursor: pointer;">Revoke</button>
+            </div>
+          </div>
+
+          <!-- Managed Proxy Configuration (Shown only when SOCKS5 / HTTPS selected) -->
+          <div id="privacy-proxy-config-fields" style="display: none; margin-top: 8px; background: rgba(15, 23, 42, 0.65); padding: 8px; border-radius: 6px; border: 1px solid #334155;">
+            <div style="display: flex; gap: 6px; margin-bottom: 6px;">
+              <div style="flex: 2;">
+                <span style="font-size: 9px; color: #94a3b8; display: block;">Proxy Host</span>
+                <input type="text" id="privacy-proxy-host" class="privacy-input" placeholder="127.0.0.1 or proxy.example.com">
+              </div>
+              <div style="flex: 1;">
+                <span style="font-size: 9px; color: #94a3b8; display: block;">Port</span>
+                <input type="number" id="privacy-proxy-port" class="privacy-input" placeholder="1080">
+              </div>
+            </div>
+            <div style="display: flex; gap: 6px; margin-bottom: 6px;">
+              <div style="flex: 1;">
+                <span style="font-size: 9px; color: #94a3b8; display: block;">Username (opt)</span>
+                <input type="text" id="privacy-proxy-user" class="privacy-input" placeholder="User">
+              </div>
+              <div style="flex: 1;">
+                <span style="font-size: 9px; color: #94a3b8; display: block;">Password (opt)</span>
+                <input type="password" id="privacy-proxy-pass" class="privacy-input" placeholder="••••••••">
+              </div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <input type="checkbox" id="privacy-proxy-remember-pass">
+              <label for="privacy-proxy-remember-pass" style="font-size: 10px; color: #94a3b8; cursor: pointer;">Remember password in local browser storage</label>
+            </div>
+          </div>
+
+          <!-- Collapsible Advanced Settings (Collapsed by default for clean, simple UX!) -->
+          <details id="privacy-advanced-details" style="margin-top: 10px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 8px;">
+            <summary style="cursor: pointer; font-size: 11px; font-weight: 600; color: #94a3b8; user-select: none;">⚙️ 고급 보안 설정 및 진단 (전문가용 펼치기)</summary>
+            <div style="margin-top: 8px; display: flex; flex-direction: column; gap: 6px;">
+              <div style="display: flex; justify-content: space-between; align-items: center;">
+                <span style="font-size: 10.5px; color: #f87171; font-weight: 600;">Fail-Closed Kill Switch</span>
+                <label class="privacy-switch" style="margin: 0;">
+                  <input type="checkbox" id="privacy-fail-closed-toggle" checked>
+                  <span class="privacy-slider"></span>
+                </label>
+              </div>
+              <p class="privacy-subtip" style="color: #fca5a5;">보호 연결 실패 시 수집 시작을 자동 차단합니다.</p>
+
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 4px;">
+                <span style="font-size: 10.5px; color: #38bdf8; font-weight: 600;">수집 종료 후에도 릴레이 유지</span>
+                <label class="privacy-switch" style="margin: 0;">
+                  <input type="checkbox" id="privacy-keep-relay-enforced-toggle" checked>
+                  <span class="privacy-slider"></span>
+                </label>
+              </div>
+
+          <!-- Privacy Relay Companion Configuration -->
+          <div id="privacy-relay-config-fields" style="display: block; margin-top: 6px; background: rgba(15, 23, 42, 0.7); padding: 8px; border-radius: 6px; border: 1px solid #334155;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <span style="font-size: 11px; color: #38bdf8; font-weight: 700;">🔄 PRIVACY RELAY COMPANION</span>
+              <span id="priv-relay-daemon-badge" style="font-size: 9px; font-weight: 700; padding: 2px 6px; border-radius: 4px; background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid #ef4444;">OFFLINE</span>
+            </div>
+            <div style="display: flex; gap: 6px; margin-bottom: 6px;">
+              <div style="flex: 1;">
+                <span style="font-size: 9px; color: #94a3b8; display: block;">Rotation Mode</span>
+                <select id="privacy-relay-mode-select" class="privacy-select">
+                  <option value="FIXED">FIXED (Sticky Node)</option>
+                  <option value="MANUAL">MANUAL (Owner Trigger)</option>
+                  <option value="CAMPAIGN_BOUNDARY">RUN BOUNDARY</option>
+                  <option value="HEALTH_FAILOVER">HEALTH FAILOVER</option>
+                </select>
+              </div>
+              <div style="flex: 1; min-width: 0;">
+                <span style="font-size: 9px; color: #94a3b8; display: block;">Active Node ID</span>
+                <div id="priv-relay-active-node-display" style="height: 26px; line-height: 24px; padding: 0 6px; background: #0b132b; border: 1px solid #334155; border-radius: 4px; font-size: 10px; font-family: monospace; color: #e2e8f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">—</div>
+              </div>
+            </div>
+            <div style="font-size: 10px; font-family: monospace; color: #94a3b8; margin-bottom: 6px;">
+              Fingerprint: <span id="priv-relay-fingerprint-display" style="color: #38bdf8;">Offline</span>
+            </div>
+            <div style="display: flex; gap: 4px; margin-bottom: 6px; flex-wrap: wrap;">
+              <button type="button" id="priv-relay-rotate-btn" style="flex: 1; padding: 5px 6px; font-size: 10px; background: #0284c7; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: 600; white-space: nowrap;">🔄 Rotate</button>
+              <button type="button" id="priv-relay-repair-btn" style="padding: 5px 6px; font-size: 10px; background: #1e293b; color: #38bdf8; border: 1px solid #38bdf8; border-radius: 4px; cursor: pointer; white-space: nowrap;">⚡ Repair</button>
+              <button type="button" id="priv-relay-diag-toggle-btn" style="padding: 5px 6px; font-size: 10px; background: #0f172a; color: #94a3b8; border: 1px solid #475569; border-radius: 4px; cursor: pointer; white-space: nowrap;" title="Toggle Diagnostics">🔍 Diag</button>
+            </div>
+
+            <div id="priv-relay-diagnostics-box" style="display: none; margin-bottom: 6px; padding: 6px 8px; font-size: 9.5px; background: rgba(7, 13, 25, 0.95); border: 1px solid #38bdf8; border-radius: 4px; font-family: monospace;">
+              <div style="font-weight: 700; color: #38bdf8; margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center;">
+                <span>🔍 COMPANION DIAGNOSTICS</span>
+                <button type="button" id="priv-relay-diag-refresh-btn" style="background: none; border: none; color: #38bdf8; font-size: 9px; cursor: pointer; text-decoration: underline;">Refresh</button>
+              </div>
+              <div style="color: #94a3b8; margin-bottom: 2px;">Native Host: <span id="priv-diag-native-host" style="color: #cbd5e1; word-break: break-all;">—</span></div>
+              <div style="color: #94a3b8; margin-bottom: 2px;">Companion Build: <span id="priv-diag-companion-build" style="color: #cbd5e1;">—</span></div>
+              <div style="color: #94a3b8; margin-bottom: 2px;">Port 18989 Health: <span id="priv-diag-port-health" style="color: #cbd5e1;">—</span></div>
+              <div style="color: #94a3b8; margin-bottom: 2px;">Auth Token: <span id="priv-diag-auth-token" style="color: #cbd5e1;">—</span></div>
+              <div style="color: #94a3b8; margin-bottom: 2px;">Pool Config: <span id="priv-diag-pool-state" style="color: #cbd5e1;">—</span></div>
+              <div style="color: #94a3b8;">Status / Fault: <span id="priv-diag-failure-reason" style="color: #f87171; font-weight: 700;">—</span></div>
+            </div>
+
+            <!-- Owner Egress Node Pool Management -->
+            <div style="margin-top: 8px; border-top: 1px solid #334155; padding-top: 8px;">
+              <div style="margin-bottom: 6px; display: flex; gap: 5px;">
+                <button type="button" id="priv-relay-open-wizard-btn" style="flex: 1; padding: 6px 6px; font-size: 10px; font-weight: 700; background: linear-gradient(135deg, #0ea5e9, #0284c7); color: #fff; border: none; border-radius: 4px; cursor: pointer;">🚀 Setup Wizard (~$6/mo)</button>
+                <button type="button" id="priv-relay-repair-egress-btn" style="flex: 1; padding: 6px 6px; font-size: 10px; font-weight: 700; background: #0f172a; color: #38bdf8; border: 1px solid #38bdf8; border-radius: 4px; cursor: pointer;">🛠️ Repair Egress</button>
+              </div>
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                <span style="font-size: 10px; color: #38bdf8; font-weight: 700;">🌐 EGRESS NODES (<span id="priv-relay-node-count">0</span>)</span>
+                <div style="display: flex; align-items: center; gap: 4px;">
+                  <span id="priv-telemetry-badge" style="font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 4px; background: rgba(74, 222, 128, 0.15); color: #4ade80; border: 1px solid #4ade80; display: none;">VPS: GOOD</span>
+                  <button type="button" id="priv-relay-toggle-add-btn" style="background: rgba(56, 189, 248, 0.15); border: 1px solid #38bdf8; color: #38bdf8; font-size: 9px; padding: 2px 6px; border-radius: 4px; cursor: pointer; font-weight: 600;">➕ Add Node</button>
+                </div>
+              </div>
+              <div id="priv-relay-node-list-container" style="max-height: 84px; overflow-y: auto; background: #0b132b; border: 1px solid #1e293b; border-radius: 4px; padding: 4px; margin-bottom: 6px; font-size: 10px; font-family: monospace;">
+                <div id="priv-relay-empty-nodes-msg" style="color: #64748b; text-align: center; padding: 6px;">No egress nodes configured.</div>
+              </div>
+
+              <div id="priv-relay-add-form" style="display: none; background: rgba(15, 23, 42, 0.9); border: 1px solid #0284c7; border-radius: 6px; padding: 8px; margin-top: 4px;">
+                <div style="font-size: 10px; font-weight: 700; color: #38bdf8; margin-bottom: 4px;">➕ CONFIGURE EGRESS PROXY NODE</div>
+                <div style="display: flex; gap: 4px; margin-bottom: 4px;">
+                  <div style="flex: 1;">
+                    <span style="font-size: 9px; color: #94a3b8; display: block;">Type</span>
+                    <select id="priv-node-type" class="privacy-select">
+                      <option value="HTTP_PROXY" selected>HTTP_PROXY</option>
+                      <option value="HTTPS_PROXY">HTTPS_PROXY</option>
+                    </select>
+                  </div>
+                  <div style="flex: 1;">
+                    <span style="font-size: 9px; color: #94a3b8; display: block;">Name (opt)</span>
+                    <input type="text" id="priv-node-name" class="privacy-input" placeholder="US-Node-1">
+                  </div>
+                </div>
+                <div style="display: flex; gap: 4px; margin-bottom: 4px;">
+                  <div style="flex: 2;">
+                    <span style="font-size: 9px; color: #94a3b8; display: block;">Host / IP</span>
+                    <input type="text" id="priv-node-host" class="privacy-input" placeholder="proxy.example.com">
+                  </div>
+                  <div style="flex: 1;">
+                    <span style="font-size: 9px; color: #94a3b8; display: block;">Port</span>
+                    <input type="number" id="priv-node-port" class="privacy-input" placeholder="8080">
+                  </div>
+                </div>
+                <div style="display: flex; gap: 4px; margin-bottom: 4px;">
+                  <div style="flex: 1;">
+                    <span style="font-size: 9px; color: #94a3b8; display: block;">Username</span>
+                    <input type="text" id="priv-node-user" class="privacy-input" placeholder="Username">
+                  </div>
+                  <div style="flex: 1;">
+                    <span style="font-size: 9px; color: #94a3b8; display: block;">Password (DPAPI)</span>
+                    <input type="password" id="priv-node-pass" class="privacy-input" placeholder="••••••••">
+                  </div>
+                </div>
+                <div style="display: flex; gap: 4px; margin-bottom: 4px;">
+                  <div style="flex: 1;">
+                    <span style="font-size: 9px; color: #94a3b8; display: block;">Transport Binding</span>
+                    <select id="priv-node-transport-binding" class="privacy-select">
+                      <option value="" selected>None (Standard)</option>
+                      <option value="OPAL_WG">OPAL_WG (WireGuard)</option>
+                      <option value="OPAL_OVPN">OPAL_OVPN (OpenVPN)</option>
+                    </select>
+                  </div>
+                  <div style="flex: 1;">
+                    <span style="font-size: 9px; color: #94a3b8; display: block;">Identity Group</span>
+                    <input type="text" id="priv-node-identity-group" class="privacy-input" placeholder="VPS-PRIMARY-1">
+                  </div>
+                </div>
+                <div style="font-size: 8.5px; color: #64748b; margin-bottom: 6px;">🔒 Passwords are encrypted with Windows DPAPI on Companion.</div>
+                <div id="priv-node-status-msg" style="display: none; font-size: 9px; margin-bottom: 6px; padding: 3px 6px; border-radius: 3px;"></div>
+                <div style="display: flex; gap: 4px;">
+                  <button type="button" id="priv-node-save-btn" style="flex: 1; padding: 4px 6px; font-size: 10px; background: #0284c7; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: 600;">💾 Save Node</button>
+                  <button type="button" id="priv-node-cancel-btn" style="padding: 4px 8px; font-size: 10px; background: #334155; color: #cbd5e1; border: none; border-radius: 4px; cursor: pointer;">Cancel</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Privacy Preflight Status Card -->
+          <div id="privacy-status-card" style="background: rgba(15, 23, 42, 0.75); border: 1px solid #334155; border-radius: 6px; padding: 8px; margin-top: 8px; font-family: monospace; font-size: 10px;">
+            <div style="font-weight: 700; color: #38bdf8; margin-bottom: 6px; font-size: 11px;">🛡️ PRIVACY STATUS CARD</div>
+            <div style="display: flex; flex-direction: column; gap: 3px;">
+              <div>PRIVACY GATEWAY: <span id="priv-card-enabled" style="font-weight: 600; color: #94a3b8;">INITIALIZING...</span></div>
+              <div>TRANSPORT: <span id="priv-card-transport" style="font-weight: 600; color: #94a3b8;">INITIALIZING...</span></div>
+              <div>FAIL-CLOSED: <span id="priv-card-fail-closed" style="font-weight: 600; color: #f87171;">ON</span></div>
+              <div>WEBRTC GUARD: <span id="priv-card-webrtc" style="font-weight: 600; color: #4ade80;">PASS</span></div>
+              <div>DIRECT FALLBACK: <span id="priv-card-fallback" style="font-weight: 600; color: #4ade80;">BLOCKED</span></div>
+              <div>EGRESS CHECK: <span id="priv-card-egress" style="font-weight: 600; color: #94a3b8;">INITIALIZING...</span></div>
+              <div>DNS PRIVACY: <span id="priv-card-dns" style="font-weight: 600; color: #94a3b8;">UNKNOWN</span></div>
+              <div>IPV6: <span id="priv-card-ipv6" style="font-weight: 600; color: #94a3b8;">UNKNOWN</span></div>
+              <div>LAST CHECK: <span id="priv-card-last-check" style="color: #94a3b8;">Never</span></div>
+            </div>
+          </div>
+
+          <!-- Live Egress IP Monitor & Decodo Residential Control Card -->
+          <div id="egress-ip-table-card" style="background: rgba(15, 23, 42, 0.75); border: 1px solid #334155; border-radius: 6px; padding: 8px; margin-top: 8px; font-family: monospace; font-size: 10px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px;">
+              <div style="font-weight: 700; color: #38bdf8; font-size: 10.5px; white-space: nowrap;">🌐 LIVE EGRESS IP MONITOR</div>
+              <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
+                <button id="egress-table-toggle-ip-btn" type="button" style="padding: 2px 6px; font-size: 9px; background: #334155; color: #cbd5e1; border: none; border-radius: 3px; cursor: pointer; white-space: nowrap;">👁️ Show Exact</button>
+                <button id="egress-table-refresh-btn" type="button" style="padding: 2px 6px; font-size: 9px; background: #0284c7; color: white; border: none; border-radius: 3px; cursor: pointer; white-space: nowrap;">🔄 Check IP</button>
+              </div>
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 5px;">
+              <div style="padding: 5px 6px; background: rgba(30, 41, 59, 0.5); border-radius: 4px; border: 1px solid rgba(255,255,255,0.05);">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px; flex-wrap: wrap;">
+                  <span style="font-weight: 700; color: #e2e8f0;">1. BROWSER EXIT IP:</span>
+                  <span id="row-browser-status" style="font-weight: 700; color: #94a3b8; font-size: 9.5px;">UNKNOWN</span>
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 1px; margin-top: 3px;">
+                  <span id="row-browser-ip" style="color: #38bdf8; font-weight: 600;">...</span>
+                  <span id="row-browser-source" style="color: #64748b; font-size: 8.5px; word-break: break-all;">source: NONE</span>
+                </div>
+              </div>
+
+              <!-- Row 2: DECODO RESIDENTIAL EXIT IP + Independent ON/OFF & Real Traffic Balance -->
+              <div style="padding: 6px; background: rgba(30, 41, 59, 0.55); border-radius: 4px; border: 1px solid rgba(167,139,250,0.3);">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px; flex-wrap: wrap;">
+                  <span style="font-weight: 700; color: #e2e8f0;">2. DECODO RESIDENTIAL IP:</span>
+                  <span id="row-decodo-status" style="font-weight: 700; color: #94a3b8; font-size: 9.5px;">NOT_CONFIGURED</span>
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 1px; margin-top: 3px;">
+                  <span id="row-decodo-ip" style="color: #a78bfa; font-weight: 600;">...</span>
+                  <span id="row-decodo-source" style="color: #64748b; font-size: 8.5px; word-break: break-all;">source: UPSTREAM_PROBE</span>
+                </div>
+                <div id="residential-proxy-control-box" style="margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(148,163,184,0.25);">
+                  <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap;">
+                    <label style="display: flex; align-items: center; gap: 5px; cursor: pointer; font-weight: 700; color: #f8fafc; font-size: 10px;">
+                      <input type="checkbox" id="residential-proxy-toggle" style="cursor: pointer;" />
+                      <span>Residential Proxies (Decodo): <span id="residential-toggle-onoff-text">OFF</span></span>
+                    </label>
+                    <span id="residential-proxy-state-badge" style="font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 3px; background: rgba(148,163,184,0.15); color: #94a3b8;">CHECKING</span>
+                  </div>
+                  <div id="residential-toggle-explain" style="margin-top: 3px; font-size: 9px; color: #94a3b8; line-height: 1.3; font-family: system-ui, sans-serif;">
+                    ON: Decodo 주거용 프록시 경유(인증·출구 IP·누출 검증 필수, 407 시 차단) · OFF: Decodo 비활성화(자격증명 보존) 및 검증된 DigitalOcean 보호 릴레이만 사용(직접 연결 불가).
+                  </div>
+                  <div style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; font-size: 8.5px;">
+                    <span id="res-status-local-relay" style="padding: 1px 4px; border-radius: 3px; background: rgba(15,23,42,0.7); color: #94a3b8;">LOCAL RELAY: CHECKING</span>
+                    <span id="res-status-protected-egress" style="padding: 1px 4px; border-radius: 3px; background: rgba(15,23,42,0.7); color: #94a3b8;">PROTECTED EGRESS: CHECKING</span>
+                  </div>
+                  <div id="residential-toggle-feedback" style="display: none; margin-top: 4px; padding: 4px 6px; border-radius: 3px; font-size: 9px; font-family: system-ui, sans-serif; line-height: 1.3;"></div>
+                </div>
+
+                <!-- Real Decodo Remaining Traffic (Read-Only Official API) -->
+                <div id="decodo-usage-card" style="margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(148,163,184,0.25);">
+                  <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px; flex-wrap: wrap;">
+                    <span style="font-weight: 700; color: #cbd5e1; font-size: 9.5px; white-space: nowrap;">📊 DECODO TRAFFIC</span>
+                    <div style="display: flex; align-items: center; gap: 5px; flex-shrink: 0;">
+                      <a id="decodo-dashboard-link" href="https://dashboard.decodo.com/" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; font-size: 8.5px; text-decoration: underline; white-space: nowrap;">대시보드</a>
+                      <button id="decodo-usage-refresh-btn" type="button" style="padding: 2px 6px; font-size: 8.5px; background: rgba(56,189,248,0.18); color: #38bdf8; border: 1px solid rgba(56,189,248,0.35); border-radius: 3px; cursor: pointer; white-space: nowrap;">🔄 잔여 조회</button>
+                    </div>
+                  </div>
+                  <div id="decodo-usage-summary" style="margin-top: 3px; font-size: 9px; color: #cbd5e1; line-height: 1.35;">
+                    상태: 조회 전 (API 키 등록 후 [잔여 조회] 클릭)
+                  </div>
+                  <div id="decodo-usage-bar-wrap" style="display: none; margin-top: 3px; width: 100%; height: 6px; background: rgba(15,23,42,0.9); border-radius: 3px; overflow: hidden;">
+                    <div id="decodo-usage-bar" style="height: 100%; width: 0%; background: #22c55e;"></div>
+                  </div>
+                  <div id="decodo-usage-meta" style="margin-top: 2px; font-size: 8.5px; color: #94a3b8; font-family: system-ui, sans-serif;"></div>
+                  <details style="margin-top: 4px;">
+                    <summary style="cursor: pointer; font-size: 8.5px; color: #94a3b8; font-family: system-ui, sans-serif;">🔑 Decodo Public API 키 관리 (DPAPI 로컬 저장)</summary>
+                    <div style="margin-top: 4px; display: flex; gap: 4px;">
+                      <input type="password" id="decodo-api-key-input" placeholder="Decodo Public API Key" autocomplete="off" style="flex: 1; font-size: 9px; padding: 3px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;" />
+                      <button id="decodo-api-key-save-btn" type="button" style="padding: 2px 6px; font-size: 8.5px; background: #0284c7; color: #fff; border: none; border-radius: 3px; cursor: pointer; white-space: nowrap;">저장</button>
+                      <button id="decodo-api-key-delete-btn" type="button" style="padding: 2px 6px; font-size: 8.5px; background: rgba(239,68,68,0.2); color: #fca5a5; border: 1px solid rgba(239,68,68,0.4); border-radius: 3px; cursor: pointer; white-space: nowrap;">삭제</button>
+                    </div>
+                    <div id="decodo-api-key-status" style="margin-top: 2px; font-size: 8.5px; color: #94a3b8; font-family: system-ui, sans-serif;">
+                      키는 Windows DPAPI로 컴패니언에만 암호화 저장되며 Chrome 저장소에 남지 않습니다.
+                    </div>
+                  </details>
+                </div>
+              </div>
+
+              <div style="padding: 5px 6px; background: rgba(30, 41, 59, 0.5); border-radius: 4px; border: 1px solid rgba(255,255,255,0.05);">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px; flex-wrap: wrap;">
+                  <span style="font-weight: 700; color: #e2e8f0;">3. DIGITALOCEAN EGRESS IP:</span>
+                  <span id="row-do-status" style="font-weight: 700; color: #94a3b8; font-size: 9.5px;">CONFIGURED</span>
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 1px; margin-top: 3px;">
+                  <span id="row-do-ip" style="color: #38bdf8; font-weight: 600;">...</span>
+                  <span id="row-do-source" style="color: #64748b; font-size: 8.5px; word-break: break-all;">source: NODE_CONFIG</span>
+                </div>
+              </div>
+
+              <div style="padding: 5px 6px; background: rgba(30, 41, 59, 0.5); border-radius: 4px; border: 1px solid rgba(255,255,255,0.05);">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px; flex-wrap: wrap;">
+                  <span style="font-weight: 700; color: #e2e8f0;">4. RAW ISP WAN IP:</span>
+                  <span id="row-isp-status" style="font-weight: 700; color: #94a3b8; font-size: 9px;">UNKNOWN / PROTECTED</span>
+                </div>
+                <div style="margin-top: 2px; color: #64748b; font-size: 8px; line-height: 1.25;">*Anti-leak invariant: direct public IP echo probe never executed</div>
+              </div>
+
+              <div style="padding: 5px 6px; background: rgba(30, 41, 59, 0.5); border-radius: 4px; border: 1px solid rgba(255,255,255,0.05);">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px; flex-wrap: wrap;">
+                  <span style="font-weight: 700; color: #e2e8f0;">5. ACTIVE ROUTE:</span>
+                  <span id="row-route-val" style="font-weight: 700; color: #38bdf8; font-size: 9.5px;">CHECKING...</span>
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 2px;">
+                  <span style="color: #94a3b8; font-size: 8.5px;">CHECKED: <span id="row-route-checked">Never</span></span>
+                  <span id="row-route-status" style="font-weight: 600; color: #94a3b8; font-size: 9px;">DEGRADED</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Physical Router Security Gate Card -->
+          <div id="physical-gate-card" style="background: rgba(15, 23, 42, 0.75); border: 1px solid #334155; border-radius: 6px; padding: 8px; margin-top: 8px; font-family: monospace; font-size: 10px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <span style="font-weight: 700; color: #38bdf8; font-size: 11px;">🛡️ PHYSICAL ROUTER GATE</span>
+              <label style="display: flex; align-items: center; gap: 4px; cursor: pointer;">
+                <input type="checkbox" id="physical-gate-toggle">
+                <span style="font-size: 10px; color: #94a3b8;">ENABLE</span>
+              </label>
+            </div>
+            <div id="physical-gate-details" style="display: flex; flex-direction: column; gap: 2px;">
+              <div>GATE READY: <span id="phys-gate-ready" style="font-weight: 700; color: #94a3b8;">DISABLED</span></div>
+              <div>ROUTER IDENTITY: <span id="phys-router-id" style="font-weight: 600; color: #94a3b8;">UNVERIFIED</span></div>
+              <div>OPAL PATH: <span id="phys-opal-path" style="font-weight: 600; color: #94a3b8;">UNKNOWN</span></div>
+              <div>VPN TUNNEL: <span id="phys-vpn-tunnel" style="font-weight: 600; color: #94a3b8;">DOWN</span></div>
+              <div>KILL SWITCH: <span id="phys-kill-switch" style="font-weight: 600; color: #94a3b8;">UNKNOWN</span></div>
+              <div>PRIVATE PROXY: <span id="phys-private-proxy" style="font-weight: 600; color: #94a3b8;">UNKNOWN</span></div>
+              <div>TRANSPORT BINDING: <span id="phys-transport-bind" style="font-weight: 600; color: #94a3b8;">NONE</span></div>
+              <div>IDENTITY GROUP: <span id="phys-identity-group" style="font-weight: 600; color: #94a3b8;">NONE</span></div>
+              <div>EGRESS FINGERPRINT: <span id="phys-egress-fp" style="font-weight: 600; color: #94a3b8;">NONE</span></div>
+              <div>DIRECT BYPASS: <span id="phys-bypass-blocked" style="font-weight: 600; color: #94a3b8;">UNVERIFIED</span></div>
+              <div style="color: #f87171; word-break: break-all; margin-top: 2px;">REASONS: <span id="phys-gate-reasons">PHYSICAL_GATE_DISABLED</span></div>
+            </div>
+            <div style="display: flex; gap: 4px; margin-top: 8px; flex-wrap: wrap;">
+              <button id="phys-gate-verify-btn" type="button" style="flex: 1; min-width: 70px; padding: 4px; font-size: 9.5px; background: #0284c7; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: 600;">✓ Re-Verify</button>
+              <button id="phys-gate-pair-btn" type="button" style="padding: 4px 6px; font-size: 9.5px; background: #1e293b; color: #38bdf8; border: 1px solid #38bdf8; border-radius: 4px; cursor: pointer;">Pair Opal</button>
+              <button id="phys-gate-key-btn" type="button" style="padding: 4px 6px; font-size: 9.5px; background: #1e293b; color: #38bdf8; border: 1px solid #38bdf8; border-radius: 4px; cursor: pointer;">SSH Key</button>
+              <button id="phys-gate-enroll-btn" type="button" style="padding: 4px 6px; font-size: 9.5px; background: #1e293b; color: #a78bfa; border: 1px solid #a78bfa; border-radius: 4px; cursor: pointer;">Enroll</button>
+              <button id="phys-gate-reset-trust-btn" type="button" style="padding: 4px 6px; font-size: 9.5px; background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid #ef4444; border-radius: 4px; cursor: pointer;">Reset Trust</button>
+            </div>
+          </div>
+            </div>
+          </details>
+        </div>
+
+        <button id="saveConfigBtn" class="btn btn-green" data-i18n="btn_save_config" style="margin-top: 10px;">Save Configuration</button>
+        <button id="closeSettingsBtn" class="btn btn-blue" data-i18n="close_btn">Close</button>
+      </div>
+    </div>
+
+    <header class="premium-header">
+      <div class="header-main">
+        <div class="title-container">
+          <img src="icons/icon128.png" id="logoImg" alt="Icon" class="app-icon-large" />
+          <div class="text-group">
+            <h1 class="main-title">GMaps</h1>
+            <h2 class="sub-title">Business Finder <span class="version-tag">v1.1.63</span></h2>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="settingsBtn" class="settings-icon-btn glass-panel" title="Settings">⚙️</button>
+          <div class="status-badge" id="botStatus" data-i18n="status_idle">준비</div>
+        </div>
+      </div>
+      <p class="subtitle">Next-Gen Google Maps Extraction Engine</p>
+    </header>
+
+    <!-- [XPIDER Simple Privacy & Residential IP Card] -->
+    <div id="privacy-hud-wrapper" style="display: flex; flex-direction: column; gap: 6px;">
+      <div id="privacy-override-indicator" class="hidden" style="padding: 6px 10px; border-radius: 6px; background: rgba(245, 158, 11, 0.2); border: 1px solid #f59e0b; color: #fde047; font-size: 10px; font-weight: 700; display: none; align-items: center; justify-content: space-between;">
+        <span>⚡ 이번 실행만 직접 연결 (보안 임시 해제)</span>
+      </div>
+
+      <div id="start-readiness-hud" style="display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; background: rgba(15, 23, 42, 0.72); border-radius: 10px; border: 1px solid rgba(56, 189, 248, 0.22);">
+        <!-- Top Row: Simple Shield Status + Settings Button -->
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+          <div style="display: flex; align-items: center; gap: 6px; min-width: 0;">
+            <span id="egress-status-dot" style="display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #94a3b8; flex-shrink: 0;"></span>
+            <span id="privacy-ready-pill" style="color: #cbd5e1; font-weight: 700; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">🛡️ 보안 확인 중...</span>
+          </div>
+          <button id="privacy-open-settings-quick-btn" type="button" style="background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.35); color: #38bdf8; border-radius: 5px; cursor: pointer; padding: 3px 8px; font-size: 10px; font-weight: 600; white-space: nowrap; flex-shrink: 0;">⚙️ 보안 설정</button>
+        </div>
+
+        <!-- 1-Click Connect Button right on main screen (Auto-shown only when auth/setup needed!) -->
+        <button id="privacy-quick-connect-btn" type="button" style="display: none; width: 100%; padding: 7px 10px; font-size: 11px; font-weight: 700; background: linear-gradient(135deg, #10b981, #059669); color: #fff; border: none; border-radius: 6px; cursor: pointer;">
+          🔑 1클릭 보안 연결 파일 받기 (.bat)
+        </button>
+
+        <!-- Row 2: Simple Residential IP Switch + IP Check -->
+        <div id="residential-quick-control" style="display: flex; justify-content: space-between; align-items: center; gap: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.07); font-size: 10.5px;">
+          <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; color: #e2e8f0; font-weight: 600; white-space: nowrap;">
+            <input type="checkbox" id="residential-proxy-toggle-compact" style="cursor: pointer;" />
+            <span>레지던셜 IP</span>
+          </label>
+          <span id="residential-proxy-badge-compact" style="color: #94a3b8; font-size: 9.5px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">확인 중</span>
+          <span id="decodo-usage-pill-compact" style="color: #94a3b8; font-size: 9px; white-space: nowrap; flex-shrink: 0;"></span>
+        </div>
+
+        <!-- Row 3: Simple Exit IP Line -->
+        <div id="egress-ip-monitor-compact" style="display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 10px; font-family: monospace; color: #94a3b8;">
+          <div style="display: flex; align-items: center; gap: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+            <span id="egress-route-label" style="color: #94a3b8; font-weight: 600;">IP:</span>
+            <span id="egress-ip-val" style="color: #38bdf8; font-weight: 600;">...</span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 4px; flex-shrink: 0;">
+            <button id="egress-ip-toggle-btn" type="button" style="background: none; border: none; color: #94a3b8; cursor: pointer; padding: 1px 3px; font-size: 11px;" title="IP 표시 전환">👁️</button>
+            <button id="egress-check-ip-btn" type="button" style="background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.3); color: #38bdf8; border-radius: 4px; cursor: pointer; padding: 2px 6px; font-size: 9.5px; white-space: nowrap;">IP 확인</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="stats-grid">
+      <div class="stat-card">
+        <label data-i18n="leads_found">Leads Found</label>
+        <span id="leadCount">0</span>
+      </div>
+      <div class="stat-card">
+        <label data-i18n="emails_found">Emails Found</label>
+        <span id="emailCount">0</span>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button id="startBtn" class="btn btn-blue" data-i18n="btn_start">Stage 1: Start Scraping</button>
+      <button id="stopBtn" class="btn btn-red" data-i18n="btn_stop" disabled>Stop</button>
+      <button id="clearBtn" class="btn btn-outline-red" data-i18n="btn_clear">Clear Data</button>
+    </div>
+
+    <div class="stage2-section">
+      <div class="section-header">
+        <h3 data-i18n="stage2_title">Stage 2: Email Discovery</h3>
+        <span id="emailProgress" class="progress-label hidden">0/0</span>
+      </div>
+      <div class="stage2-controls">
+        <button id="findEmailsBtn" class="btn btn-green" data-i18n="btn_find_emails">Find Emails from Websites</button>
+        <button id="stopEmailsBtn" class="btn btn-red hidden" data-i18n="btn_stop_emails">Stop Discovery</button>
+      </div>
+      <div id="emailProgressBar" class="progress-container hidden">
+        <div class="progress-bar"></div>
+      </div>
+    </div>
+    
+    <!-- AutoCruiser Section: Cutting Edge UI -->
+    <div class="cruiser-container">
+      <div class="cruiser-header">
+        <div class="cruiser-title">
+          <span class="icon-rocket">🚀</span>
+          <h3 data-i18n="cruiser_title">AutoCruiser Pro</h3>
+        </div>
+        <div id="cruiserStatusDot" class="status-dot"></div>
+      </div>
+      
+      <div class="cruiser-content">
+        <div class="range-control">
+          <div class="range-header">
+            <span data-i18n="cruiser_range">Exploration Range</span>
+            <span id="cruiserRangeVal" class="range-badge">5 Mi</span>
+          </div>
+          <input type="range" id="cruiserRange" min="1" max="333" value="5" class="modern-slider">
+        </div>
+
+        <div class="range-control" style="margin-top: 15px; margin-bottom: 20px;">
+          <div class="range-header">
+            <span data-i18n="cruiser_step">Map Drag Step Size</span>
+            <span id="cruiserStepVal" class="range-badge">9.0 Mi</span>
+          </div>
+          <input type="range" id="cruiserStep" min="0.5" max="30" step="0.5" value="9.0" class="modern-slider">
+        </div>
+
+        <div class="range-control" style="margin-top: 5px; margin-bottom: 20px;">
+          <div class="range-header">
+            <span data-i18n="cruiser_speed">Scanning Speed</span>
+            <span id="cruiserSpeedVal" class="range-badge">0.3x (느림)</span>
+          </div>
+          <input type="range" id="cruiserSpeed" min="0.1" max="3.0" step="0.1" value="0.3" class="modern-slider">
+        </div>
+
+        <button id="startCruiserBtn" class="btn-cruiser">
+          <span class="shine"></span>
+          <span data-i18n="btn_start_cruiser">Initialize Auto-Cruiser</span>
+        </button>
+
+        <!-- Real-time Monitor Panel -->
+        <div id="cruiserMonitor" class="cruiser-monitor hidden">
+          <div class="monitor-grid">
+            <div class="monitor-unit">
+              <div class="unit-label" data-i18n="monitor_pattern">Pattern</div>
+              <div id="cruiserDir" class="unit-value">Zig-Zag</div>
+            </div>
+            <div class="monitor-unit">
+              <div class="unit-label" data-i18n="monitor_state">Status</div>
+              <div id="cruiserState" class="unit-value">Moving...</div>
+            </div>
+            <div class="monitor-unit">
+              <div class="unit-label" data-i18n="monitor_distance">Covered</div>
+              <div id="cruiserDist" class="unit-value">0.0 Mi</div>
+            </div>
+            <div class="monitor-unit">
+              <div class="unit-label" data-i18n="monitor_found">New Leads</div>
+              <div id="cruiserNewLeads" class="unit-value">0</div>
+            </div>
+          </div>
+          <div class="monitor-radar">
+            <div class="radar-circle"></div>
+            <div class="radar-sweep"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="export-section">
+      <h3 data-i18n="export_title">Export Leads</h3>
+      <div class="export-btns">
+        <button id="exportCsv" class="btn btn-yellow" data-i18n="export_csv">CSV</button>
+        <button id="exportTxt" class="btn btn-yellow" data-i18n="export_txt">TXT</button>
+        <button id="exportSheet" class="btn btn-yellow" data-i18n="export_sheet">Sheet</button>
+      </div>
+    </div>
+
+    <div class="preview-section">
+      <div class="preview-header">
+        <h3 data-i18n="recent_leads">Recent Leads</h3>
+        <div id="loadingSpinner" class="spinner hidden"></div>
+      </div>
+      <div class="table-container">
+        <table id="resultsTable">
+          <thead>
+            <tr>
+              <th data-i18n="th_name">Business Name</th>
+              <th data-i18n="th_website">Website</th>
+              <th data-i18n="th_email">Email</th>
+              <th data-i18n="th_phone">Phone</th>
+              <th data-i18n="th_social">Social Media</th>
+            </tr>
+          </thead>
+          <tbody>
+            <!-- Rows injected here -->
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <footer>
+      <p data-i18n="footer_text">GMaps Business Finder • Full Version</p>
+    </footer>
+  </div>
+  <script src="modules/privacy-ui.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

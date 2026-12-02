@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Local Business Data Crawler Pro</title>
+    <link rel="stylesheet" href="popup.css">
+</head>
+
+<body>
+    <div class="app-container">
+        <header class="premium-header">
+            <div class="header-main">
+                <div class="title-container">
+                    <img src="icons/icon128.png" alt="Icon" class="app-icon-large">
+                    <div class="text-group">
+                        <h1 class="main-title" data-i18n="app_title">X PIDER Pro</h1>
+                        <h2 class="sub-title">Local Business Data Crawler <span class="version-tag">v1.2.61 Pro</span></h2>
+                    </div>
+                </div>
+                <div class="header-actions">
+                    <button id="settings-toggle" class="icon-btn" title="Settings">⚙️</button>
+                </div>
+            </div>
+            <p class="subtitle" data-i18n="app_subtitle">The World's Most Powerful Business Discovery Engine</p>
+            <!-- [v1.2.61] Unified Simple Privacy & Residential IP Card -->
+            <div id="privacy-hud-bar" style="margin-top:8px;padding:10px 12px;border-radius:10px;background:rgba(15,23,42,0.88);border:1px solid rgba(56,189,248,0.28);display:flex;flex-direction:column;gap:6px;color:#e2e8f0;">
+                <!-- Row 1: Simple Shield Status + Settings Button -->
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                    <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                        <span id="egress-status-dot" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#94a3b8;flex-shrink:0;"></span>
+                        <span id="hud-privacy-badge" style="color:#cbd5e1;font-weight:700;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">🛡️ 보안 확인 중...</span>
+                    </div>
+                    <button type="button" id="hud-open-privacy-btn" style="padding:3px 8px;font-size:10px;background:rgba(56,189,248,0.14);color:#38bdf8;border:1px solid rgba(56,189,248,0.35);border-radius:5px;cursor:pointer;font-weight:600;white-space:nowrap;flex-shrink:0;" title="보안 설정 열기">⚙️ 보안 설정</button>
+                </div>
+
+                <!-- 1-Click Connect Button right on main screen (Auto-shown only when auth needed) -->
+                <button type="button" id="privacy-quick-connect-btn" style="display:none;width:100%;padding:7px 10px;font-size:11px;font-weight:700;background:linear-gradient(135deg,#10b981,#059669);color:#fff;border:none;border-radius:6px;cursor:pointer;">
+                    🔑 1클릭 보안 연결 파일 받기 (.bat)
+                </button>
+
+                <!-- Row 2: Simple Residential IP Switch -->
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.08);font-size:10.5px;">
+                    <label style="display:flex;align-items:center;gap:6px;cursor:pointer;color:#e2e8f0;font-weight:600;white-space:nowrap;" title="Decodo 주거용 프록시만 독립 전환 (OFF 시 자격증명 유지 · DigitalOcean 보호 릴레이만 사용, 직접 연결 금지)">
+                        <input type="checkbox" id="residential-proxy-toggle-compact" style="cursor:pointer;accent-color:#a78bfa;" />
+                        <span>레지던셜 IP</span>
+                    </label>
+                    <span id="hud-residential-badge" style="color:#94a3b8;font-size:9.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">확인 중</span>
+                    <span id="decodo-usage-pill-compact" style="color:#94a3b8;font-size:9px;white-space:nowrap;flex-shrink:0;"></span>
+                </div>
+
+                <!-- Row 3: Simple Exit IP Line -->
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:10px;font-family:monospace;color:#94a3b8;">
+                    <span id="hud-exit-ip" style="color:#38bdf8;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">IP: ...</span>
+                    <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+                        <button type="button" id="hud-ip-toggle-btn" style="background:none;border:none;color:#94a3b8;cursor:pointer;padding:1px 3px;font-size:11px;" title="IP 표시 전환">👁️</button>
+                        <button type="button" id="hud-check-ip-btn" style="padding:2px 6px;font-size:9.5px;background:rgba(56,189,248,0.14);color:#38bdf8;border:1px solid rgba(56,189,248,0.3);border-radius:4px;cursor:pointer;font-weight:600;white-space:nowrap;" title="연결 및 IP 확인">IP 확인</button>
+                    </div>
+                </div>
+            </div>
+        </header>
+
+        <main>
+            <!-- [v3.0] CAPTCHA Detected → New Tab → Waiting for Resolution Modal -->
+            <div id="captcha-modal-overlay" class="modal-overlay hidden">
+                <div class="captcha-friendly-modal" style="max-width:420px;">
+
+                    <!-- Step Header -->
+                    <div id="captcha-step-header" style="display:flex;align-items:center;gap:10px;margin-bottom:14px;">
+                        <div id="captcha-modal-icon" class="modal-icon" style="font-size:2rem;margin:0;">🔍</div>
+                        <div>
+                            <h2 id="captcha-modal-title" style="margin:0;font-size:1.1rem;">CAPTCHA Detected</h2>
+                            <div id="captcha-step-label" style="font-size:0.78rem;color:#888;margin-top:2px;">Checking...</div>
+                        </div>
+                    </div>
+
+                    <!-- Progress Step Bar -->
+                    <div style="display:flex;gap:6px;margin-bottom:14px;" id="captcha-steps-bar">
+                        <div class="c-step c-step-active" id="cstep-1" style="flex:1;height:4px;border-radius:4px;background:#667eea;transition:background .3s;"></div>
+                        <div class="c-step" id="cstep-2" style="flex:1;height:4px;border-radius:4px;background:#e0e0e0;transition:background .3s;"></div>
+                        <div class="c-step" id="cstep-3" style="flex:1;height:4px;border-radius:4px;background:#e0e0e0;transition:background .3s;"></div>
+                    </div>
+
+                    <!-- Status Message -->
+                    <div id="captcha-status-msg" style="background:rgba(102,126,234,0.07);border-radius:10px;padding:12px 14px;margin-bottom:12px;font-size:0.85rem;line-height:1.6;color:#444;">
+                        🌐 Google has detected automated requests.<br>
+                        A <strong>new tab</strong> has opened in your browser. Please solve the CAPTCHA there.
+                    </div>
+
+                    <!-- New Tab Indicator -->
+                    <div id="captcha-tab-indicator" style="display:none;align-items:center;gap:8px;padding:9px 12px;background:rgba(52,199,89,0.08);border:1px solid rgba(52,199,89,0.3);border-radius:8px;margin-bottom:12px;font-size:0.82rem;color:#2d9f52;">
+                        <span style="font-size:1.1rem;">🆕</span>
+                        <span id="captcha-tab-url" style="word-break:break-all;"></span>
+                    </div>
+
+                    <!-- Loading Spinner (Waiting) -->
+                    <div id="captcha-spinner-row" class="modal-loader" style="margin-bottom:10px;">
+                        <div class="spinner"></div>
+                        <span id="captcha-wait-text">Waiting for CAPTCHA resolution in new tab...</span>
+                    </div>
+
+                    <!-- Manual Continue Button -->
+                    <button id="manual-captcha-btn" class="secondary-btn" style="margin-top:6px;width:100%;font-weight:700;font-size:0.95rem;">
+                        ✅ I Solved the CAPTCHA — Continue Collection
+                    </button>
+
+                    <!-- Timeout / Failure Message (hidden by default) -->
+                    <div id="captcha-fail-msg" style="display:none;margin-top:10px;padding:9px;background:rgba(255,59,48,0.08);border-radius:8px;font-size:0.8rem;color:#cc3333;text-align:center;">
+                        ⏱️ Time exceeded — skipping this item and continuing.
+                    </div>
+                </div>
+            </div>
+
+
+            <!-- [v36.9] Hard Block Recovery Modal -->
+            <div id="hard-block-modal-overlay" class="modal-overlay hidden">
+                <div class="captcha-friendly-modal" style="border-top: 5px solid #ff3366;">
+                    <div class="modal-icon" style="color: #ff3366;">🛑</div>
+                    <h2 data-i18n="hard_block_popup_title">Hard Block Detected</h2>
+                    <p data-i18n="hard_block_popup_msg">Google detected automated queries and blocked access. Choose a recovery option:</p>
+                    <div class="recovery-actions" style="margin-top: 20px; display: flex; flex-direction: column; gap: 10px; width: 100%;">
+                        <button id="btn-wait-30" class="primary-btn" style="background: #ff3366;" data-i18n="btn_wait_30">Pause 30 min, then Auto-Resume</button>
+                        <button id="btn-vpn-resume" class="secondary-btn" data-i18n="btn_vpn_resume">VPN Active (Resume Now)</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- [v1.2.60] Actionable Fail-Closed Privacy Gate Block Modal -->
+            <div id="privacy-block-modal-overlay" class="modal-overlay hidden">
+                <div class="captcha-friendly-modal" style="max-width:420px;background:#0f172a;color:#e2e8f0;border:1px solid #f87171;text-align:left;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+                        <h2 style="margin:0;font-size:14px;color:#f87171;">🛡️ PRIVACY GATE BLOCKED START</h2>
+                        <span style="font-size:9px;font-weight:700;padding:2px 6px;border-radius:4px;background:rgba(248,113,113,0.2);color:#f87171;border:1px solid #f87171;font-family:monospace;">STRICT FAIL-CLOSED</span>
+                    </div>
+                    <p id="privacy-block-modal-msg" style="font-size:11px;line-height:1.45;color:#cbd5e1;margin:0 0 8px 0;">Privacy Relay verification did not pass. Direct network fallback is blocked to protect your real IP.</p>
+                    <div id="privacy-block-reason-code" style="font-size:10px;color:#fca5a5;font-family:monospace;background:rgba(248,113,113,0.1);padding:6px 8px;border-radius:6px;margin-bottom:12px;word-break:break-all;"></div>
+                    <div style="display:flex;flex-direction:column;gap:8px;">
+                        <button type="button" id="privacy-block-action-register-bat" style="display:none;background:linear-gradient(135deg,#10b981,#059669);color:#fff;font-size:11px;font-weight:700;padding:8px 10px;border-radius:6px;cursor:pointer;border:none;text-align:left;">🔑 1클릭 보안 연결 파일 받기 (.bat)</button>
+                        <button type="button" id="privacy-block-action-retry" style="background:rgba(56,189,248,0.15);border:1px solid #38bdf8;color:#38bdf8;font-size:11px;font-weight:700;padding:8px 10px;border-radius:6px;cursor:pointer;text-align:left;">🔄 RETRY PRIVACY PREFLIGHT</button>
+                        <button type="button" id="privacy-block-action-settings" style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.2);color:#e2e8f0;font-size:11px;font-weight:700;padding:8px 10px;border-radius:6px;cursor:pointer;text-align:left;">⚙️ OPEN PRIVACY RELAY SETTINGS</button>
+                        <button type="button" id="privacy-block-action-override" style="background:linear-gradient(135deg,#f59e0b,#d97706);color:#000;font-weight:700;font-size:11px;padding:8px 10px;border-radius:6px;cursor:pointer;border:none;text-align:left;">⚡ START WITHOUT PRIVACY THIS RUN (Direct Mode, Current Run Only)</button>
+                        <button type="button" id="privacy-block-action-cancel" style="background:rgba(255,255,255,0.05);color:#94a3b8;font-size:11px;padding:6px 10px;border-radius:6px;cursor:pointer;border:none;">Cancel</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="tabs" id="main-tabs">
+                <button class="tab-btn active" data-tab="text" data-i18n="tab_text">텍스트 수집</button>
+                <button class="tab-btn" data-tab="url" data-i18n="tab_link">링크 수집</button>
+                <button class="tab-btn" data-tab="search" data-i18n="tab_search">검색엔진 수집</button>
+            </div>
+
+            <!-- [v14.0] Global Target Extraction Selector -->
+            <div class="depth-control global-target-section">
+                <div class="depth-header">
+                    <span><span data-i18n="target_extraction">핵심 수집 목표 (Target Extraction)</span></span>
+                    <span class="depth-info" data-i18n="target_desc">선택된 정보 위주로 심층 스크랩</span>
+                </div>
+                <select id="collection-target" class="premium-select" style="margin-top: 10px; width: 100%;">
+                    <option value="all" data-i18n="target_all">🌐 전체 (모든 사용가능한 정보)</option>
+                    <option value="name" data-i18n="target_name">🏷️ 업체명 필수</option>
+                    <option value="webpage" data-i18n="target_webpage">🌐 웹페이지 필수</option>
+                    <option value="address" data-i18n="target_address">📍 주소 필수</option>
+                    <option value="phone" data-i18n="target_phone">📞 전화번호 필수</option>
+                    <option value="email" data-i18n="target_email">✉️ 이메일 필수</option>
+                    <option value="sns" data-i18n="target_sns">📱 소셜(SNS) 필수</option>
+                </select>
+            </div>
+
+            <div class="tab-content active" id="text-tab">
+                <textarea id="text-input" data-i18n-placeholder="placeholder_text_input"
+                    placeholder="상호명이 포함된 텍스트를 붙여넣으세요..."></textarea>
+            </div>
+
+            <div class="tab-content" id="url-tab">
+                <input type="text" id="url-input" data-i18n-placeholder="placeholder_url_input"
+                    placeholder="https://example.com/partners">
+                <div class="depth-control">
+                    <div class="depth-header">
+                        <span><span data-i18n="label_depth">탐색 깊이</span>: <span id="depth-value">1</span><span
+                                data-i18n="label_steps">단계</span></span>
+                        <span class="depth-info" data-i18n="depth_info_1">1단계: 하위 페이지까지</span>
+                    </div>
+                    <input type="range" id="depth-range" min="1" max="333" value="1">
+                </div>
+            </div>
+
+            <div class="tab-content" id="search-tab">
+                <div class="multi-select" id="engine-multi-select">
+                    <div class="select-header" id="engine-select-header">
+                        <span data-i18n="engine_all">🌐 검색 엔진 선택</span>
+                        <i class="arrow-icon"></i>
+                    </div>
+                    <div class="select-options hidden" id="engine-options">
+                        <label class="option-item all-option">
+                            <input type="checkbox" id="select-all-engines">
+                            <span data-i18n="label_select_all">🌐 전체 선택</span>
+                        </label>
+                        <hr class="divider">
+                        <div id="engine-list-container">
+                            <!-- JS에서 동적으로 생성됨 -->
+                        </div>
+                        <button id="engine-confirm-btn" class="engine-confirm-btn" data-i18n="btn_confirm">✅ 확인</button>
+                    </div>
+                </div>
+
+                <input type="text" id="keyword-input" data-i18n-placeholder="placeholder_keyword_input"
+                    placeholder="검색 키워드 입력 (예: 강남구 카페)">
+                <div class="depth-control">
+                    <div class="depth-header">
+                        <span><span data-i18n="label_search_range">검색 범위</span>: <span id="start-page-value">1</span> ~ <span id="end-page-value">1</span> <span data-i18n="label_pages">페이지</span></span>
+                        <span class="depth-info" data-i18n="search_info_max">최대 333페이지 (시작~끝 지정 가능)</span>
+                    </div>
+                    <div class="range-sliders">
+                        <div class="range-item">
+                            <span data-i18n="label_start">시작</span>
+                            <input type="range" id="start-page-range" min="1" max="333" value="1">
+                        </div>
+                        <div class="range-item">
+                            <span data-i18n="label_end">끝</span>
+                            <input type="range" id="end-page-range" min="1" max="333" value="1">
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Settings Overlay -->
+            <div id="settings-overlay" class="overlay hidden">
+                <div class="settings-panel">
+                    <div class="settings-header">
+                        <h2 data-i18n="tab_settings">⚙️ Settings</h2>
+                        <button id="settings-close" class="close-btn">&times;</button>
+                    </div>
+                    <div class="settings-scroll-content">
+                        <div class="settings-group">
+                            <label data-i18n="label_system_lang">🌐 System Language</label>
+                            <select id="language-select" class="premium-select">
+                                <option value="en">English</option>
+                                <option value="ko">한국어</option>
+                                <option value="ja">日本語</option>
+                                <option value="zh">中文</option>
+                                <option value="es">Español</option>
+                                <option value="de">Deutsch</option>
+                                <option value="fr">Français</option>
+                                <option value="it">Italiano</option>
+                                <option value="pt">Português</option>
+                                <option value="id">Bahasa Indonesia</option>
+                            </select>
+                        </div>
+                        <div class="settings-group">
+                            <label data-i18n="label_search_region">📍 Target Region</label>
+                            <select id="region-select" class="premium-select">
+                                <option value="us" data-i18n="region_us">United States</option>
+                                <option value="ca" data-i18n="region_ca">Canada</option>
+                                <option value="mx" data-i18n="region_mx">Mexico</option>
+                                <option value="uk" data-i18n="region_uk">United Kingdom</option>
+                                <option value="de" data-i18n="region_de">Germany</option>
+                                <option value="fr" data-i18n="region_fr">France</option>
+                                <option value="it" data-i18n="region_it">Italy</option>
+                                <option value="es" data-i18n="region_es">Spain</option>
+                                <option value="nl" data-i18n="region_nl">Netherlands</option>
+                                <option value="se" data-i18n="region_se">Sweden</option>
+                                <option value="cn" data-i18n="region_cn">China</option>
+                                <option value="jp" data-i18n="region_jp">Japan</option>
+                                <option value="kr" data-i18n="region_kr">South Korea</option>
+                                <option value="in" data-i18n="region_in">India</option>
+                                <option value="id" data-i18n="region_id">Indonesia</option>
+                                <option value="sg" data-i18n="region_sg">Singapore</option>
+                                <option value="tw" data-i18n="region_tw">Taiwan</option>
+                                <option value="tr" data-i18n="region_tr">Turkey</option>
+                                <option value="sa" data-i18n="region_sa">Saudi Arabia</option>
+                                <option value="ae" data-i18n="region_ae">UAE</option>
+                                <option value="br" data-i18n="region_br">Brazil</option>
+                                <option value="au" data-i18n="region_au">Australia</option>
+                            </select>
+                        </div>
+                        <!-- Auto CAPTCHA Solver UI removed -->
+                        <div class="settings-group">
+                            <label data-i18n="label_stealth_mode">🛡️ Stealth Mode (Behave Like a Human)</label>
+                            <label class="switch">
+                                <input type="checkbox" id="stealth-mode-toggle">
+                                <span class="slider round"></span>
+                            </label>
+                            <p class="settings-subtip" data-i18n="stealth_tip" style="margin-top: 5px;">Mimics human behavior to bypass CAPTCHA blocks.</p>
+                        </div>
+                        <div class="settings-group">
+                            <label data-i18n="label_vpn_check">🔘 Enable Recommended Free VPN Mode</label>
+                            <label class="switch">
+                                <input type="checkbox" id="vpn-check-toggle">
+                                <span class="slider round"></span>
+                            </label>
+                        </div>
+                        <div class="settings-group">
+                            <label data-i18n="label_slow_mode">🐢 Bot Detection Prevention (Extended Page Delays)</label>
+                            <label class="switch">
+                                <input type="checkbox" id="slow-mode-toggle">
+                                <span class="slider round"></span>
+                            </label>
+                            <p class="settings-subtip" data-i18n="slow_mode_tip" style="margin-top: 5px;">Increases delays between searches to minimize blocking risk.</p>
+                        </div>
+                        <div class="settings-group">
+                            <label data-i18n="label_auto_clear_session">🧹 Auto-Clear Session on Start (Google Bypass)</label>
+                            <label class="switch">
+                                <input type="checkbox" id="auto-clear-session-toggle">
+                                <span class="slider round"></span>
+                            </label>
+                            <p class="settings-subtip" data-i18n="auto_clear_session_tip" style="margin-top: 5px;">Clears cookies & cache before starting to prevent Google blocks.</p>
+                        </div>
+                        <div class="settings-group">
+                            <label data-i18n="label_stealth_headers">🛡️ Premium Stealth Headers & UA Spoofing</label>
+                            <label class="switch">
+                                <input type="checkbox" id="stealth-headers-toggle">
+                                <span class="slider round"></span>
+                            </label>
+                            <p class="settings-subtip" data-i18n="stealth_headers_tip" style="margin-top: 5px;">Spoofs headers & client hints to act as a real retail browser.</p>
+                        </div>
+                        
+                        <hr class="divider" style="margin: 15px 0; border: none; border-top: 1px solid rgba(0,0,0,0.08);">
+
+                        <!-- [v1.2.61] XPIDER Privacy Gateway & Residential IP Relay (Simple Primary Controls + Collapsible Expert Panels) -->
+                        <div id="privacy-relay-section" style="background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:10px;padding:10px;margin-bottom:14px;font-size:11px;">
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+                                <span style="font-weight:800;color:#38bdf8;font-size:12px;">🛡️ 보안 &amp; 레지던셜 IP</span>
+                                <span id="priv-header-pill" style="font-size:9px;font-weight:700;padding:2px 6px;border-radius:4px;background:rgba(148,163,184,0.2);color:#94a3b8;font-family:monospace;white-space:nowrap;">INIT</span>
+                            </div>
+                            <p style="margin:0 0 8px 0;font-size:9.5px;color:#94a3b8;line-height:1.35;">수집 시 실제 IP 노출과 WebRTC 누출을 차단합니다.</p>
+
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+                                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;color:#f8fafc;font-weight:600;">
+                                    <input type="checkbox" id="priv-gateway-enabled" checked>
+                                    <span>보안 릴레이 사용 (ON)</span>
+                                </label>
+                            </div>
+
+                            <div style="margin-bottom:8px;">
+                                <span style="font-size:9.5px;color:#94a3b8;display:block;margin-bottom:3px;">연결 방식</span>
+                                <select id="priv-transport-mode" style="width:100%;height:28px;font-size:10.5px;background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:5px;padding:2px 6px;">
+                                    <option value="PRIVACY_RELAY">Privacy Relay — 자동 보호 릴레이 (권장)</option>
+                                    <option value="SOCKS5">직접 프록시 — SOCKS5</option>
+                                    <option value="HTTPS_PROXY">직접 프록시 — HTTPS</option>
+                                    <option value="EXTERNAL_VPN_MONITOR">외부 VPN (모니터 전용)</option>
+                                    <option value="DIRECT">사용 안 함 (직접 연결)</option>
+                                </select>
+                            </div>
+
+                            <!-- Quick Primary Action Buttons (Always Easy to Find) -->
+                            <div style="display:flex;gap:6px;margin-bottom:6px;">
+                                <button type="button" id="priv-relay-register-bat-btn" style="flex:1;padding:7px 8px;font-size:10.5px;font-weight:700;background:linear-gradient(135deg,#10b981,#059669);color:#fff;border:none;border-radius:6px;cursor:pointer;white-space:nowrap;">🔑 1클릭 연결 파일 (.bat)</button>
+                                <button type="button" id="priv-run-preflight-btn" style="padding:7px 9px;font-size:10.5px;font-weight:700;background:#1e293b;color:#38bdf8;border:1px solid #38bdf8;border-radius:6px;cursor:pointer;white-space:nowrap;flex-shrink:0;">🔄 상태 확인</button>
+                            </div>
+
+                            <!-- HTTP 401 Auth Guidance Box (Auto-shown only when auth needed) -->
+                            <div id="priv-relay-auth-hint" style="display:none;margin-bottom:8px;padding:8px;font-size:9.5px;background:rgba(245,158,11,0.14);border:1px solid #f59e0b;border-radius:6px;color:#fde68a;line-height:1.4;">
+                                <div style="font-weight:700;color:#fbbf24;margin-bottom:4px;">🔑 최초 1회 연결이 필요합니다</div>
+                                <div style="margin-bottom:6px;color:#e2e8f0;">
+                                    위 <b>[🔑 1클릭 연결 파일 (.bat)]</b>을 눌러 받은 파일을 <b>더블클릭 1회</b> 실행한 뒤 <b>[🔄 상태 확인]</b>을 누르세요.
+                                </div>
+                                <div style="display:flex;gap:4px;margin-bottom:5px;">
+                                    <button type="button" id="priv-relay-download-registrar-btn" style="flex:1;padding:5px 8px;font-size:9.5px;font-weight:700;background:linear-gradient(135deg,#10b981,#059669);color:#fff;border:none;border-radius:4px;cursor:pointer;white-space:nowrap;">⬇️ 연결 파일 받기 (.bat)</button>
+                                    <button type="button" id="priv-relay-copy-ps-btn" style="padding:5px 6px;font-size:9px;background:#1e293b;color:#38bdf8;border:1px solid #38bdf8;border-radius:4px;cursor:pointer;white-space:nowrap;flex-shrink:0;">📋 명령 복사</button>
+                                </div>
+                                <div id="priv-relay-registrar-feedback" style="display:none;font-size:8.5px;color:#86efac;margin-bottom:4px;"></div>
+                                <div style="display:flex;gap:4px;align-items:center;">
+                                    <code id="priv-relay-ext-origin" style="flex:1;font-size:8.5px;background:rgba(15,23,42,0.9);padding:3px 5px;border-radius:3px;color:#38bdf8;word-break:break-all;">chrome-extension://jaapjbjgkmmghkacgpebbjjhhknopaop/</code>
+                                    <button type="button" id="priv-relay-copy-origin-btn" style="padding:3px 6px;font-size:8.5px;background:#0284c7;color:#fff;border:none;border-radius:3px;cursor:pointer;white-space:nowrap;flex-shrink:0;">Origin 복사</button>
+                                </div>
+                            </div>
+
+                            <!-- Collapsible Expert Controls & Diagnostics (Collapsed by default for clean, simple UX) -->
+                            <details id="privacy-advanced-details" style="margin-top:6px;border-top:1px solid rgba(255,255,255,0.08);padding-top:8px;">
+                                <summary style="cursor:pointer;font-size:10.5px;font-weight:600;color:#94a3b8;user-select:none;">⚙️ 고급 보안 설정 및 진단 (전문가용 펼치기)</summary>
+                                <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;">
+                                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                                        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;color:#fca5a5;font-weight:600;font-size:10px;">
+                                            <input type="checkbox" id="priv-fail-closed" checked>
+                                            <span>Strict Fail-Closed (보호 연결 실패 시 수집 차단)</span>
+                                        </label>
+                                    </div>
+
+                                    <div style="display:flex;gap:6px;align-items:flex-end;">
+                                        <div style="flex:1;">
+                                            <span style="font-size:9px;color:#94a3b8;display:block;margin-bottom:2px;">Rotation Mode</span>
+                                            <select id="priv-relay-rotation-mode" style="width:100%;height:26px;font-size:10px;background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:4px;padding:2px 4px;">
+                                                <option value="FIXED">FIXED</option>
+                                                <option value="MANUAL">MANUAL</option>
+                                                <option value="CAMPAIGN_BOUNDARY">CAMPAIGN_BOUNDARY</option>
+                                                <option value="HEALTH_FAILOVER">HEALTH_FAILOVER</option>
+                                            </select>
+                                        </div>
+                                        <button type="button" id="priv-rotate-ip-btn" style="height:26px;padding:0 8px;font-size:10px;font-weight:700;background:#1e293b;color:#a78bfa;border:1px solid #a78bfa;border-radius:4px;cursor:pointer;white-space:nowrap;flex-shrink:0;">🔄 Rotate IP</button>
+                                        <button type="button" id="priv-restore-btn" style="height:26px;padding:0 8px;font-size:10px;font-weight:700;background:#1e293b;color:#94a3b8;border:1px solid #475569;border-radius:4px;cursor:pointer;white-space:nowrap;flex-shrink:0;" title="Restore Original Browser Proxy">♻️</button>
+                                    </div>
+
+                                    <!-- Privacy Preflight Status Card -->
+                                    <div id="privacy-status-card" style="background:rgba(15,23,42,0.85);border:1px solid #334155;border-radius:6px;padding:8px;font-family:monospace;font-size:10px;">
+                                        <div style="font-weight:700;color:#38bdf8;margin-bottom:5px;font-size:10.5px;">🛡️ PRIVACY STATUS CARD</div>
+                                        <div style="display:flex;flex-direction:column;gap:2.5px;">
+                                            <div>PRIVACY GATEWAY: <span id="priv-card-enabled" style="font-weight:600;color:#94a3b8;">INITIALIZING...</span></div>
+                                            <div>TRANSPORT: <span id="priv-card-transport" style="font-weight:600;color:#94a3b8;">PRIVACY_RELAY</span></div>
+                                            <div>FAIL-CLOSED: <span id="priv-card-fail-closed" style="font-weight:600;color:#f87171;">ON</span></div>
+                                            <div>WEBRTC GUARD: <span id="priv-card-webrtc" style="font-weight:600;color:#4ade80;">PASS</span></div>
+                                            <div>DIRECT FALLBACK: <span id="priv-card-fallback" style="font-weight:600;color:#4ade80;">BLOCKED</span></div>
+                                            <div>EGRESS CHECK: <span id="priv-card-egress" style="font-weight:600;color:#94a3b8;">INITIALIZING...</span></div>
+                                            <div>DNS PRIVACY: <span id="priv-card-dns" style="font-weight:600;color:#94a3b8;">UNKNOWN</span></div>
+                                            <div>IPV6: <span id="priv-card-ipv6" style="font-weight:600;color:#94a3b8;">UNKNOWN</span></div>
+                                            <div>LAST CHECK: <span id="priv-card-last-check" style="color:#94a3b8;">Never</span></div>
+                                        </div>
+                                        <div id="priv-diag-hint" style="display:none;margin-top:6px;padding:6px;border-radius:4px;background:rgba(245,158,11,0.15);border:1px solid rgba(245,158,11,0.5);color:#fde68a;font-family:system-ui,sans-serif;font-size:9.5px;line-height:1.35;"></div>
+                                    </div>
+
+                                    <!-- 5-Row Live Egress IP Monitor Card -->
+                                    <div id="egress-ip-table-card" style="background:rgba(15,23,42,0.85);border:1px solid #334155;border-radius:6px;padding:8px;font-family:monospace;font-size:10px;">
+                                        <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;margin-bottom:6px;">
+                                            <div style="font-weight:700;color:#38bdf8;font-size:10.5px;">🌐 LIVE EGRESS IP MONITOR</div>
+                                            <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+                                                <button id="egress-table-toggle-ip-btn" type="button" style="padding:2px 5px;font-size:9px;background:#334155;color:#cbd5e1;border:none;border-radius:3px;cursor:pointer;white-space:nowrap;">👁️ Exact</button>
+                                                <button id="egress-table-refresh-btn" type="button" style="padding:2px 6px;font-size:9px;background:#0284c7;color:#fff;border:none;border-radius:3px;cursor:pointer;white-space:nowrap;">🔄 Check IP</button>
+                                            </div>
+                                        </div>
+                                        <div style="display:flex;flex-direction:column;gap:5px;">
+                                            <!-- Row 1: BROWSER EXIT IP -->
+                                            <div style="padding:5px 6px;background:rgba(30,41,59,0.6);border-radius:4px;border:1px solid rgba(255,255,255,0.06);">
+                                                <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                                                    <span style="font-weight:700;color:#e2e8f0;">1. BROWSER EXIT IP:</span>
+                                                    <span id="row-browser-status" style="font-weight:700;color:#94a3b8;white-space:nowrap;">UNKNOWN</span>
+                                                </div>
+                                                <div style="display:flex;flex-direction:column;align-items:flex-start;gap:2px;margin-top:3px;">
+                                                    <span id="row-browser-ip" style="color:#38bdf8;font-weight:600;">...</span>
+                                                    <span id="row-browser-source" style="color:#64748b;font-size:8.5px;overflow-wrap:anywhere;">source: NONE</span>
+                                                </div>
+                                            </div>
+                                            <!-- Row 2: DECODO RESIDENTIAL EXIT IP + Independent ON/OFF Switch & Real Usage Balance -->
+                                            <div style="padding:6px;background:rgba(30,41,59,0.65);border-radius:4px;border:1px solid rgba(167,139,250,0.3);">
+                                                <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                                                    <span style="font-weight:700;color:#e2e8f0;">2. DECODO RESIDENTIAL IP:</span>
+                                                    <span id="row-decodo-status" style="font-weight:700;color:#94a3b8;white-space:nowrap;">NOT_CONFIGURED</span>
+                                                </div>
+                                                <div style="display:flex;flex-direction:column;align-items:flex-start;gap:2px;margin-top:3px;">
+                                                    <span id="row-decodo-ip" style="color:#a78bfa;font-weight:600;">...</span>
+                                                    <span id="row-decodo-source" style="color:#64748b;font-size:8.5px;overflow-wrap:anywhere;">source: UPSTREAM_PROBE</span>
+                                                </div>
+                                                <div id="residential-proxy-control-box" style="margin-top:6px;padding-top:6px;border-top:1px dashed rgba(148,163,184,0.25);">
+                                                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                                                        <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;color:#f8fafc;font-size:10px;white-space:nowrap;">
+                                                            <input type="checkbox" id="residential-proxy-toggle" style="cursor:pointer;" />
+                                                            <span>Residential Proxies (Decodo): <span id="residential-toggle-onoff-text">OFF</span></span>
+                                                        </label>
+                                                        <span id="residential-proxy-state-badge" style="font-size:8.5px;font-weight:700;padding:1px 5px;border-radius:3px;background:rgba(148,163,184,0.15);color:#94a3b8;">CHECKING</span>
+                                                    </div>
+                                                    <div style="margin-top:3px;font-size:9px;color:#94a3b8;line-height:1.3;font-family:system-ui,sans-serif;">
+                                                        ON: Decodo 주거용 프록시 경유(인증·출구 IP·누출 검증 필수, 407 시 차단) · OFF: Decodo 비활성화(자격증명 보존) 및 검증된 DigitalOcean 보호 릴레이만 사용(직접 연결 불가).
+                                                    </div>
+                                                    <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;font-size:8.5px;">
+                                                        <span id="res-status-local-relay" style="padding:1px 4px;border-radius:3px;background:rgba(15,23,42,0.7);color:#94a3b8;">LOCAL RELAY: CHECKING</span>
+                                                        <span id="res-status-protected-egress" style="padding:1px 4px;border-radius:3px;background:rgba(15,23,42,0.7);color:#94a3b8;">PROTECTED EGRESS: CHECKING</span>
+                                                    </div>
+                                                    <div id="residential-toggle-feedback" style="display:none;margin-top:4px;padding:4px 6px;border-radius:3px;font-size:9px;font-family:system-ui,sans-serif;line-height:1.3;"></div>
+                                                </div>
+                                                <div id="decodo-usage-card" style="margin-top:6px;padding-top:6px;border-top:1px dashed rgba(148,163,184,0.25);">
+                                                    <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;">
+                                                        <span style="font-weight:700;color:#cbd5e1;font-size:9.5px;">📊 DECODO TRAFFIC BALANCE</span>
+                                                        <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+                                                            <a id="decodo-dashboard-link" href="https://dashboard.decodo.com/" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;font-size:8.5px;text-decoration:underline;white-space:nowrap;">대시보드</a>
+                                                            <button id="decodo-usage-refresh-btn" type="button" style="padding:2px 6px;font-size:8.5px;background:rgba(56,189,248,0.18);color:#38bdf8;border:1px solid rgba(56,189,248,0.35);border-radius:3px;cursor:pointer;white-space:nowrap;">🔄 잔여 조회</button>
+                                                        </div>
+                                                    </div>
+                                                    <div id="decodo-usage-summary" style="margin-top:3px;font-size:9px;color:#cbd5e1;line-height:1.35;">상태: 조회 전 (API 키 등록 후 [잔여 조회] 클릭)</div>
+                                                    <div id="decodo-usage-bar-wrap" style="display:none;margin-top:3px;width:100%;height:6px;background:rgba(15,23,42,0.9);border-radius:3px;overflow:hidden;">
+                                                        <div id="decodo-usage-bar" style="height:100%;width:0%;background:#22c55e;"></div>
+                                                    </div>
+                                                    <div id="decodo-usage-meta" style="margin-top:2px;font-size:8.5px;color:#94a3b8;font-family:system-ui,sans-serif;"></div>
+                                                    <details style="margin-top:4px;">
+                                                        <summary style="cursor:pointer;font-size:8.5px;color:#94a3b8;font-family:system-ui,sans-serif;">🔑 Decodo Public API 키 관리 (DPAPI 로컬 저장)</summary>
+                                                        <div style="margin-top:4px;display:flex;gap:4px;">
+                                                            <input type="password" id="decodo-api-key-input" placeholder="Decodo Public API Key" autocomplete="off" style="flex:1;font-size:9px;padding:3px 5px;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:3px;" />
+                                                            <button id="decodo-api-key-save-btn" type="button" style="padding:2px 6px;font-size:8.5px;background:#0284c7;color:#fff;border:none;border-radius:3px;cursor:pointer;white-space:nowrap;">저장</button>
+                                                            <button id="decodo-api-key-delete-btn" type="button" style="padding:2px 6px;font-size:8.5px;background:rgba(239,68,68,0.2);color:#fca5a5;border:1px solid rgba(239,68,68,0.4);border-radius:3px;cursor:pointer;white-space:nowrap;">삭제</button>
+                                                        </div>
+                                                        <div id="decodo-api-key-status" style="margin-top:2px;font-size:8.5px;color:#94a3b8;font-family:system-ui,sans-serif;">키는 Windows DPAPI로 컴패니언에만 암호화 저장됩니다.</div>
+                                                    </details>
+                                                </div>
+                                            </div>
+                                            <!-- Row 3: DIGITALOCEAN EGRESS IP -->
+                                            <div style="padding:5px 6px;background:rgba(30,41,59,0.6);border-radius:4px;border:1px solid rgba(255,255,255,0.06);">
+                                                <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                                                    <span style="font-weight:700;color:#e2e8f0;">3. DIGITALOCEAN EGRESS IP:</span>
+                                                    <span id="row-do-status" style="font-weight:700;color:#94a3b8;white-space:nowrap;">CONFIGURED</span>
+                                                </div>
+                                                <div style="display:flex;flex-direction:column;align-items:flex-start;gap:2px;margin-top:3px;">
+                                                    <span id="row-do-ip" style="color:#38bdf8;font-weight:600;">...</span>
+                                                    <span id="row-do-source" style="color:#64748b;font-size:8.5px;overflow-wrap:anywhere;">source: NODE_CONFIG</span>
+                                                </div>
+                                            </div>
+                                            <!-- Row 4: RAW ISP WAN IP -->
+                                            <div style="padding:5px 6px;background:rgba(30,41,59,0.6);border-radius:4px;border:1px solid rgba(255,255,255,0.06);">
+                                                <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                                                    <span style="font-weight:700;color:#e2e8f0;">4. RAW ISP WAN IP:</span>
+                                                    <span id="row-isp-status" style="font-weight:700;color:#94a3b8;">UNKNOWN / NOT SAFELY MEASURED</span>
+                                                </div>
+                                                <div style="margin-top:2px;color:#64748b;font-size:8px;line-height:1.2;">*Anti-leak invariant: direct public IP echo probe never executed to discover raw ISP IP</div>
+                                            </div>
+                                            <!-- Row 5: ACTIVE ROUTE -->
+                                            <div style="padding:5px 6px;background:rgba(30,41,59,0.6);border-radius:4px;border:1px solid rgba(255,255,255,0.06);">
+                                                <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                                                    <span style="font-weight:700;color:#e2e8f0;">5. ACTIVE ROUTE:</span>
+                                                    <span id="row-route-val" style="font-weight:700;color:#38bdf8;">UNKNOWN/PARTIALLY VERIFIED</span>
+                                                </div>
+                                                <div style="display:flex;justify-content:space-between;align-items:center;margin-top:2px;">
+                                                    <span style="color:#94a3b8;font-size:9px;">CHECKED: <span id="row-route-checked">Never</span></span>
+                                                    <span id="row-route-status" style="font-weight:600;color:#94a3b8;">DEGRADED</span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <!-- Physical Router Security Gate Card -->
+                                    <div style="background:rgba(15,23,42,0.85);border:1px solid #334155;border-radius:6px;padding:7px 8px;font-family:monospace;font-size:10px;display:flex;justify-content:space-between;align-items:center;">
+                                        <div>
+                                            <span style="font-weight:700;color:#38bdf8;">🛡️ PHYSICAL ROUTER GATE:</span>
+                                            <span id="physical-gate-status" style="margin-left:4px;color:#94a3b8;">OFF</span>
+                                        </div>
+                                        <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#cbd5e1;">
+                                            <input type="checkbox" id="physical-gate-toggle">
+                                            <span>ENABLE</span>
+                                        </label>
+                                    </div>
+                                </div>
+                            </details>
+                        </div>
+
+                        <hr class="divider" style="margin: 15px 0; border: none; border-top: 1px solid rgba(0,0,0,0.05);">
+                        
+                        <div class="settings-group">
+                            <label data-i18n="label_proxy_settings" style="font-weight: 800; color: var(--primary-color);">🌐 Custom Proxy / VPN Settings</label>
+                            <label class="switch">
+                                <input type="checkbox" id="proxy-enable-toggle">
+                                <span class="slider round"></span>
+                            </label>
+                        </div>
+                        
+                        <div id="proxy-settings-fields" class="hidden" style="margin-left: 10px; padding-left: 10px; border-left: 2px solid var(--primary-color);">
+                            <div class="settings-group">
+                                <label data-i18n="label_proxy_host">Proxy Host (IP)</label>
+                                <input type="text" id="proxy-host-input" class="premium-input" placeholder="e.g. 1.2.3.4">
+                            </div>
+                            <div class="settings-group">
+                                <label data-i18n="label_proxy_port">Port</label>
+                                <input type="text" id="proxy-port-input" class="premium-input" placeholder="8080" style="width: 80px;">
+                            </div>
+                            <div class="settings-group">
+                                <label data-i18n="label_proxy_user">Username</label>
+                                <input type="text" id="proxy-user-input" class="premium-input" placeholder="Username (Optional)">
+                            </div>
+                            <div class="settings-group">
+                                <label data-i18n="label_proxy_pass">Password</label>
+                                <input type="password" id="proxy-pass-input" class="premium-input" placeholder="Password (Optional)">
+                            </div>
+                            <p class="settings-subtip" data-i18n="proxy_tip" style="color: #ff4d4d; margin-top: 5px; font-weight: bold;"></p>
+                        </div>
+                        <button id="save-settings-btn" class="primary-btn" data-i18n="btn_save_settings">💾 Save & Apply Settings</button>
+                        <p class="settings-tip" data-i18n="settings_tip">💡 Search results are optimized based on your selected region and language.</p>
+                    </div>
+                </div>
+            </div>
+
+
+            <div class="action-buttons">
+                <button id="start-btn" class="primary-btn" data-i18n="btn_start">데이터 수집 및 검색 시작</button>
+                <button id="pause-btn" class="primary-btn pause-btn" data-i18n="btn_pause" disabled>⏸️ 일시정지</button>
+                <button id="cancel-btn" class="primary-btn cancel-btn" data-i18n="btn_cancel" disabled>⛔ 수집 중단</button>
+            </div>
+
+            <div id="status-box" class="hidden">
+                <div class="status-header">
+                    <span id="status-title" data-i18n="status_title">진행 상황</span>
+                    <span id="progress-text">0%</span>
+                </div>
+                <div id="status-detail" class="status-detail">Ready...</div>
+                <div class="progress-bar-bg">
+                    <div id="progress-bar"></div>
+                </div>
+                <div id="stats-info" class="stats-info">
+                    <span data-i18n="stats_prefix" id="stats-prefix-span">유효 데이터 </span>
+                    <span id="link-count">0</span>
+                    <span data-i18n="stats_suffix">개 발견됨</span>
+                </div>
+                <div class="status-diagnostics-toggle-container">
+                    <button id="toggle-diagnostics-btn" class="secondary-btn" data-i18n="btn_toggle_diagnostics">
+                        🔍 정밀 진단 로그 보기
+                    </button>
+                </div>
+                <div id="log-container"></div>
+            </div>
+
+            <!-- CAPTCHA Diagnostics Box removed -->
+
+            <div id="result-box" class="hidden">
+                <div class="result-header" style="flex-direction: column; align-items: stretch;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+                        <h3 data-i18n="result_title">수집 결과</h3>
+                    </div>
+                    <div style="text-align: center; margin-bottom: 10px;">
+                        <h2 data-i18n="label_download_title" style="color: var(--primary-color); font-size: 1.5rem; font-weight: 800; text-shadow: 1px 1px 2px rgba(0,0,0,0.1);">다운로드</h2>
+                    </div>
+                    <div class="download-options" style="justify-content: center; width: 100%;">
+                        <button id="download-csv" class="secondary-btn" data-i18n="btn_download_csv">📊 CSV</button>
+                        <button id="download-txt" class="secondary-btn" data-i18n="btn_download_txt">📄 TXT</button>
+                        <button id="download-gs" class="secondary-btn" data-i18n="btn_download_gs">🈯 Sheets</button>
+                        <button id="clear-results-btn" class="secondary-btn" style="background:#ff3366;color:white;" data-i18n="btn_clear_results">🧹 결과 비우기</button>
+                    </div>
+                </div>
+                <div class="table-scroll">
+                    <table id="result-table">
+                        <thead>
+                            <tr>
+                                <th class="col-name" data-i18n="col_name">상호</th>
+                                <th class="col-addr" data-i18n="col_address">주소</th>
+                                <th class="col-url" data-i18n="col_url">홈페이지</th>
+                                <th class="col-sns" data-i18n="col_sns">소셜미디어</th>
+                                <th class="col-email" data-i18n="col_email">이메일</th>
+                                <th class="col-phone" data-i18n="col_phone">전화번호</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+        </main>
+    </div>
+    <script src="translations.js"></script>
+    <script src="popup.js"></script>
+    <script src="privacy-ui.js"></script>
+</body>
+
+</html>

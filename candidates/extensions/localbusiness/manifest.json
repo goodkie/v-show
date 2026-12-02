@@ -1,0 +1,73 @@
+{
+  "manifest_version": 3,
+  "name": "XPIDER Pro - Local Business Data Crawler v1.2.3 Pro",
+  "version": "1.2.61",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsZD3XDtoq3nSCT/uuENJFmoHLerOOCt9gJU85uDf7UKQ/3GsMM1JNPMy5PXKJxvRWlZuZMf+/CImozVgKlla1xad2FlwHu2NHXykaASpE0OnyAEN78aYF0jFwVZPAus2OxFkSez+kjYu07WKhpW9aWvr8Tx63JJCCXwOz2LfonqORGdu5Mc5dp2EHwBDXIjYd0vaKzkL5zZtFyFmCqNK2WBsScqmobvDp6z6iOjc5n98r0iDkbi0qxpgiTqEuquJexRQOzMkv4a3OS9zDXc5xNIYKB8aVFOhpEVqLPqHSGM1LsLoJhOiL7jm6F0W8Q9T8+r9O/cPUxLhorlj3loHwQIDAQAB",
+  "description": "웹에서 비즈니스 정보를 수집하고 이메일, 전화번호, SNS 링크 등을 추출하는 심층 데이터 크롤러 프로 버전입니다.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "tabs",
+    "scripting",
+    "storage",
+    "activeTab",
+    "webNavigation",
+    "offscreen",
+    "proxy",
+    "webRequest",
+    "webRequestAuthProvider",
+    "privacy",
+    "nativeMessaging",
+    "downloads",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "action": {
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "translations.js",
+        "business_dictionaries.js",
+        "global_blacklist.js",
+        "language_filters.js",
+        "noise_dictionary.js",
+        "business_filters.js",
+        "content.js"
+      ],
+      "all_frames": true,
+      "match_about_blank": true,
+      "run_at": "document_start"
+    }
+  ],
+  "minimum_chrome_version": "100.0.0.0",
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "security-token.json"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ]
+}

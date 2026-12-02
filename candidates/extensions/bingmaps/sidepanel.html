@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bing Maps Business Finder</title>
+  <link rel="stylesheet" href="sidepanel.css">
+  <link rel="icon" type="image/png" href="icon.png">
+  <script src="i18n.js"></script>
+</head>
+<body>
+  <div class="app-container">
+    <!-- Navigation Banner (Shown when not on Google Maps) -->
+    <div id="navScreen" class="nav-card hidden">
+      <div class="nav-card-text">
+        <h2 data-i18n="nav_title">Ready to Find Businesses?</h2>
+        <p data-i18n="nav_desc">Please navigate to Google or Bing Maps to start fetching leads.</p>
+      </div>
+      <div class="nav-card-action">
+        <button id="goToBingBtn" class="btn btn-blue btn-small" data-i18n="nav_btn_bing">Go to Bing Maps</button>
+      </div>
+    </div>
+
+    <!-- Privacy Block Modal (Fail-Closed Gate) -->
+    <div id="privacy-block-modal-overlay" class="privacy-modal-overlay hidden">
+      <div class="privacy-modal-card">
+        <div class="privacy-modal-header">
+          <span class="privacy-modal-title">🛡️ Privacy Gateway Blocked</span>
+          <span id="privacy-block-badge" class="privacy-badge-danger">FAIL-CLOSED</span>
+        </div>
+        <p id="privacy-block-modal-msg" class="privacy-modal-msg">
+          Protected Privacy Relay transport is not verified. Collection is blocked to prevent raw ISP IP / WebRTC leakage.
+        </p>
+        <div id="privacy-block-reason-code" class="privacy-reason-box">REASON: PRIVACY_GATE_NOT_READY</div>
+        <div id="privacy-block-hint" class="privacy-hint-box hidden"></div>
+        <div class="privacy-modal-actions">
+          <button type="button" id="privacy-block-action-register-bat" class="pbtn" style="display:none;background:linear-gradient(135deg,#10b981,#059669);color:#fff;font-weight:700;">🔑 1클릭 보안 연결 파일 받기 (.bat)</button>
+          <button type="button" id="privacy-block-action-repair" class="pbtn pbtn-primary">⚡ Start / Repair Relay</button>
+          <button type="button" id="privacy-block-action-retry" class="pbtn pbtn-secondary">🔄 Retry Preflight</button>
+          <button type="button" id="privacy-block-action-settings" class="pbtn pbtn-secondary">⚙️ Privacy Settings</button>
+          <button type="button" id="privacy-block-action-override" class="pbtn pbtn-warn">⚡ Direct Override (This Run Only)</button>
+          <button type="button" id="privacy-block-action-cancel" class="pbtn pbtn-ghost">Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings Overlay -->
+    <div id="settingsScreen" class="overlay hidden">
+      <div class="settings-content">
+        <div class="settings-top-bar">
+          <h2 data-i18n="settings_title">Settings</h2>
+          <button type="button" id="closeSettingsTopBtn" class="pbtn-icon" title="Close">✕</button>
+        </div>
+        <div class="settings-group">
+          <label data-i18n="lang_label">Language</label>
+          <select id="langSelect">
+            <option value="en">English</option>
+            <option value="ko">한국어</option>
+            <option value="ja">日本語</option>
+            <option value="zh_cn">简体中文</option>
+            <option value="es">Español</option>
+            <option value="fr">Français</option>
+            <option value="de">Deutsch</option>
+            <option value="it">Italiano</option>
+            <option value="pt">Português</option>
+            <option value="ru">Русский</option>
+            <option value="vi">Tiếng Việt</option>
+            <option value="hi">हिन्दी</option>
+          </select>
+        </div>
+
+        <!-- 🛡️ Privacy Gateway & Residential IP Relay (Simple Primary Controls) -->
+        <div class="privacy-settings-section" id="privacy-gateway-group">
+          <div class="privacy-section-head">
+            <span class="privacy-section-title">🛡️ 보안 &amp; 레지던셜 IP</span>
+            <label class="p-switch">
+              <input type="checkbox" id="privacy-gateway-toggle" checked>
+              <span class="p-slider"></span>
+            </label>
+          </div>
+          <p class="privacy-subtip">Bing Maps 수집 시 실제 IP 노출과 WebRTC 누출을 차단합니다.</p>
+
+          <div class="privacy-field">
+            <span class="privacy-field-label">연결 방식</span>
+            <select id="privacy-transport-mode-select" class="p-select">
+              <option value="PRIVACY_RELAY" selected>Privacy Relay — 자동 보호 릴레이 (권장)</option>
+              <option value="SOCKS5">직접 프록시 — SOCKS5</option>
+              <option value="HTTPS_PROXY">직접 프록시 — HTTPS</option>
+              <option value="EXTERNAL_VPN_MONITOR">외부 VPN (모니터 전용)</option>
+              <option value="DIRECT">사용 안 함 (직접 연결)</option>
+            </select>
+          </div>
+
+          <!-- Quick Primary Action Buttons (Always Easy to Find) -->
+          <div class="privacy-btn-row" style="margin-top:2px;flex-wrap:nowrap;">
+            <button type="button" id="priv-relay-register-bat-btn" class="pbtn" style="flex:1;background:linear-gradient(135deg,#10b981,#059669);color:#fff;font-weight:700;padding:7px 8px;font-size:10.5px;">🔑 1클릭 연결 파일 (.bat)</button>
+            <button type="button" id="priv-run-preflight-btn" class="pbtn pbtn-outline" style="padding:7px 9px;font-size:10.5px;">🔄 상태 확인</button>
+          </div>
+
+          <!-- HTTP 401 Auth Guidance Box (Auto-shown only when auth needed) -->
+          <div id="priv-relay-auth-hint" style="display:none;padding:8px;font-size:9.5px;background:rgba(245,158,11,0.14);border:1px solid #f59e0b;border-radius:6px;color:#fde68a;line-height:1.4;">
+            <div style="font-weight:700;color:#fbbf24;margin-bottom:4px;">🔑 최초 1회 연결이 필요합니다</div>
+            <div style="margin-bottom:6px;color:#e2e8f0;">
+              위 <b>[🔑 1클릭 연결 파일 (.bat)]</b>을 눌러 받은 파일을 <b>더블클릭 1회</b> 실행한 뒤 <b>[🔄 상태 확인]</b>을 누르세요.
+            </div>
+            <div style="display:flex;gap:4px;margin-bottom:5px;">
+              <button type="button" id="priv-relay-download-registrar-btn" class="pbtn pbtn-sm" style="flex:1;background:linear-gradient(135deg,#10b981,#059669);color:#fff;font-weight:700;">⬇️ 연결 파일 받기 (.bat)</button>
+              <button type="button" id="priv-relay-copy-ps-btn" class="pbtn pbtn-outline pbtn-sm">📋 명령 복사</button>
+            </div>
+            <div id="priv-relay-registrar-feedback" style="display:none;font-size:8.5px;color:#86efac;margin-bottom:4px;"></div>
+            <div style="display:flex;gap:4px;align-items:center;">
+              <code id="priv-relay-ext-origin" style="flex:1;font-size:8.5px;background:rgba(15,23,42,0.9);padding:3px 5px;border-radius:3px;color:#38bdf8;word-break:break-all;">chrome-extension://pklbchfpmnlhiboaalfccngnlginjcfb/</code>
+              <button type="button" id="priv-relay-copy-origin-btn" class="pbtn pbtn-primary pbtn-xs" style="flex-shrink:0;">Origin 복사</button>
+            </div>
+          </div>
+
+          <!-- External VPN Monitor (Dynamic) -->
+          <div id="privacy-system-vpn-fields" class="privacy-subpanel" style="display: none;">
+            <div class="privacy-subpanel-head">
+              <span class="privacy-subpanel-title">🌐 EXTERNAL VPN MONITOR</span>
+              <span id="privacy-vpn-status-badge" class="privacy-pill-danger">NOT CONFIRMED</span>
+            </div>
+            <p class="privacy-subtip">External VPN is monitor-only and cannot enforce browser routing. For Fail-Closed runs, Privacy Relay or Managed Proxy is required.</p>
+            <label class="privacy-check-label">
+              <input type="checkbox" id="privacy-vpn-confirm-checkbox">
+              <span>I confirm my external VPN is connected and observed active</span>
+            </label>
+            <div class="privacy-btn-row">
+              <button type="button" id="privacy-vpn-verify-btn" class="pbtn pbtn-primary pbtn-sm" style="flex:1;">Verify External VPN</button>
+              <button type="button" id="privacy-vpn-revoke-btn" class="pbtn pbtn-danger pbtn-sm">Revoke</button>
+            </div>
+          </div>
+
+          <!-- Managed Proxy Config (Dynamic) -->
+          <div id="privacy-proxy-config-fields" class="privacy-subpanel" style="display: none;">
+            <div class="privacy-grid-2">
+              <div style="flex:2;">
+                <span class="privacy-mini-label">Proxy Host</span>
+                <input type="text" id="privacy-proxy-host" class="p-input" placeholder="127.0.0.1 or proxy.example.com">
+              </div>
+              <div style="flex:1;">
+                <span class="privacy-mini-label">Port</span>
+                <input type="number" id="privacy-proxy-port" class="p-input" placeholder="1080">
+              </div>
+            </div>
+            <div class="privacy-grid-2">
+              <div style="flex:1;">
+                <span class="privacy-mini-label">Username (opt)</span>
+                <input type="text" id="privacy-proxy-user" class="p-input" placeholder="User">
+              </div>
+              <div style="flex:1;">
+                <span class="privacy-mini-label">Password (opt)</span>
+                <input type="password" id="privacy-proxy-pass" class="p-input" placeholder="••••••••">
+              </div>
+            </div>
+            <label class="privacy-check-label">
+              <input type="checkbox" id="privacy-proxy-remember-pass">
+              <span>Remember password in local browser storage</span>
+            </label>
+          </div>
+
+          <!-- Collapsible Advanced Settings (Collapsed by default for clean, simple UX) -->
+          <details id="privacy-advanced-details" style="margin-top:4px;border-top:1px solid rgba(255,255,255,0.08);padding-top:8px;">
+            <summary style="cursor:pointer;font-size:11px;font-weight:600;color:#94a3b8;user-select:none;">⚙️ 고급 보안 설정 및 진단 (전문가용 펼치기)</summary>
+            <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;">
+              <div class="privacy-toggle-row">
+                <span class="privacy-toggle-label text-danger">Fail-Closed Kill Switch</span>
+                <label class="p-switch">
+                  <input type="checkbox" id="privacy-fail-closed-toggle" checked>
+                  <span class="p-slider"></span>
+                </label>
+              </div>
+              <p class="privacy-subtip text-danger-soft">보호 연결 실패 시 Stage 1/2 및 AutoCruiser 시작을 자동 차단합니다.</p>
+
+              <div class="privacy-toggle-row">
+                <span class="privacy-toggle-label text-accent">수집 종료 후에도 릴레이 유지</span>
+                <label class="p-switch">
+                  <input type="checkbox" id="privacy-keep-relay-enforced-toggle" checked>
+                  <span class="p-slider"></span>
+                </label>
+              </div>
+
+              <!-- Privacy Relay Companion Config (Dynamic) -->
+              <div id="privacy-relay-config-fields" class="privacy-subpanel">
+                <div class="privacy-subpanel-head">
+                  <span class="privacy-subpanel-title">🔄 PRIVACY RELAY COMPANION</span>
+                  <span id="priv-relay-daemon-badge" class="privacy-pill-danger">OFFLINE</span>
+                </div>
+                <div class="privacy-grid-2">
+                  <div style="flex:1;">
+                    <span class="privacy-mini-label">Rotation Mode</span>
+                    <select id="privacy-relay-mode-select" class="p-select p-select-sm">
+                      <option value="FIXED">FIXED (Sticky Node)</option>
+                      <option value="MANUAL">MANUAL (Owner Trigger)</option>
+                      <option value="CAMPAIGN_BOUNDARY">RUN BOUNDARY</option>
+                      <option value="HEALTH_FAILOVER">HEALTH FAILOVER</option>
+                    </select>
+                  </div>
+                  <div style="flex:1;min-width:0;">
+                    <span class="privacy-mini-label">Active Node ID</span>
+                    <div id="priv-relay-active-node-display" class="privacy-mono-box">—</div>
+                  </div>
+                </div>
+                <div class="privacy-mono-line">Fingerprint: <span id="priv-relay-fingerprint-display" class="text-accent">Offline</span></div>
+                <div class="privacy-btn-row">
+                  <button type="button" id="priv-relay-rotate-btn" class="pbtn pbtn-primary pbtn-sm" style="flex:1;">🔄 Rotate</button>
+                  <button type="button" id="priv-relay-repair-btn" class="pbtn pbtn-outline pbtn-sm">⚡ Repair</button>
+                  <button type="button" id="priv-relay-diag-toggle-btn" class="pbtn pbtn-ghost pbtn-sm">🔍 Diag</button>
+                </div>
+
+                <!-- Companion Diagnostics Box -->
+                <div id="priv-relay-diagnostics-box" class="privacy-diag-box" style="display: none;">
+                  <div class="privacy-subpanel-head">
+                    <span class="text-accent" style="font-weight:700;">🔍 COMPANION DIAGNOSTICS</span>
+                    <button type="button" id="priv-relay-diag-refresh-btn" class="pbtn-link">Refresh</button>
+                  </div>
+                  <div>Extension ID: <span id="priv-diag-ext-id" class="text-light">—</span></div>
+                  <div>Native Host: <span id="priv-diag-native-host" class="text-light">—</span></div>
+                  <div>Companion Build: <span id="priv-diag-companion-build" class="text-light">—</span></div>
+                  <div>Port 18989 Health: <span id="priv-diag-port-health" class="text-light">—</span></div>
+                  <div>Auth Token: <span id="priv-diag-auth-token" class="text-light">—</span></div>
+                  <div>Pool Config: <span id="priv-diag-pool-state" class="text-light">—</span></div>
+                  <div>Status / Fault: <span id="priv-diag-failure-reason" class="text-danger" style="font-weight:700;">—</span></div>
+                </div>
+
+                <!-- Egress Nodes Pool -->
+                <div class="privacy-pool-section">
+                  <div class="privacy-subpanel-head">
+                    <span class="privacy-subpanel-title">🌐 EGRESS NODES (<span id="priv-relay-node-count">0</span>)</span>
+                    <button type="button" id="priv-relay-toggle-add-btn" class="pbtn pbtn-outline pbtn-xs">➕ Add Node</button>
+                  </div>
+                  <div id="priv-relay-node-list-container" class="privacy-node-list">
+                    <div id="priv-relay-empty-nodes-msg" class="privacy-muted-center">No egress nodes loaded.</div>
+                  </div>
+                  <div id="priv-relay-add-form" class="privacy-add-form" style="display: none;">
+                    <div class="privacy-grid-2">
+                      <div style="flex:1;">
+                        <span class="privacy-mini-label">Proxy Type</span>
+                        <select id="priv-node-type" class="p-select p-select-sm">
+                          <option value="HTTP_PROXY" selected>HTTP_PROXY</option>
+                          <option value="HTTPS_PROXY">HTTPS_PROXY</option>
+                        </select>
+                      </div>
+                      <div style="flex:1;">
+                        <span class="privacy-mini-label">Name (opt)</span>
+                        <input type="text" id="priv-node-name" class="p-input p-input-sm" placeholder="e.g. US-Node-1">
+                      </div>
+                    </div>
+                    <div class="privacy-grid-2">
+                      <div style="flex:2;">
+                        <span class="privacy-mini-label">Host / IP</span>
+                        <input type="text" id="priv-node-host" class="p-input p-input-sm" placeholder="proxy.example.com">
+                      </div>
+                      <div style="flex:1;">
+                        <span class="privacy-mini-label">Port</span>
+                        <input type="number" id="priv-node-port" class="p-input p-input-sm" placeholder="8080">
+                      </div>
+                    </div>
+                    <div class="privacy-grid-2">
+                      <div style="flex:1;">
+                        <span class="privacy-mini-label">Username</span>
+                        <input type="text" id="priv-node-user" class="p-input p-input-sm" placeholder="Username">
+                      </div>
+                      <div style="flex:1;">
+                        <span class="privacy-mini-label">Password (DPAPI)</span>
+                        <input type="password" id="priv-node-pass" class="p-input p-input-sm" placeholder="••••••••">
+                      </div>
+                    </div>
+                    <div id="priv-node-status-msg" class="privacy-feedback-box" style="display: none;"></div>
+                    <div class="privacy-btn-row">
+                      <button type="button" id="priv-node-save-btn" class="pbtn pbtn-primary pbtn-sm" style="flex:1;">💾 Save Node</button>
+                      <button type="button" id="priv-node-cancel-btn" class="pbtn pbtn-ghost pbtn-sm">Cancel</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Privacy Preflight Status Card -->
+              <div id="privacy-status-card" class="privacy-card">
+                <div class="privacy-card-title">🛡️ PRIVACY STATUS CARD</div>
+                <div class="privacy-kv-list">
+                  <div>PRIVACY GATEWAY: <span id="priv-card-enabled" class="text-muted">INITIALIZING...</span></div>
+                  <div>TRANSPORT: <span id="priv-card-transport" class="text-muted">INITIALIZING...</span></div>
+                  <div>FAIL-CLOSED: <span id="priv-card-fail-closed" class="text-danger">ON</span></div>
+                  <div>WEBRTC GUARD: <span id="priv-card-webrtc" class="text-ok">PASS</span></div>
+                  <div>DIRECT FALLBACK: <span id="priv-card-fallback" class="text-ok">BLOCKED</span></div>
+                  <div>EGRESS CHECK: <span id="priv-card-egress" class="text-muted">INITIALIZING...</span></div>
+                  <div>DNS PRIVACY: <span id="priv-card-dns" class="text-muted">UNKNOWN</span></div>
+                  <div>IPV6: <span id="priv-card-ipv6" class="text-muted">UNKNOWN</span></div>
+                  <div>LAST CHECK: <span id="priv-card-last-check" class="text-muted">Never</span></div>
+                </div>
+                <div class="privacy-btn-row" style="margin-top:6px;">
+                  <button id="priv-restore-settings-btn" type="button" class="pbtn pbtn-ghost pbtn-sm" style="width:100%;" title="Restore original Chrome proxy &amp; WebRTC settings">↩️ Restore Proxy/WebRTC</button>
+                </div>
+              </div>
+
+              <!-- Live Egress IP Monitor Card (5 Rows + Decodo Residential Control) -->
+              <div id="egress-ip-table-card" class="privacy-card">
+                <div class="privacy-subpanel-head" style="margin-bottom:4px;flex-wrap:wrap;">
+                  <span class="privacy-card-title" style="margin:0;">🌐 LIVE EGRESS IP MONITOR</span>
+                  <div style="display:flex;gap:4px;flex-shrink:0;">
+                    <button id="egress-table-toggle-ip-btn" type="button" class="pbtn pbtn-ghost pbtn-xs">👁️ Exact</button>
+                    <button id="egress-table-refresh-btn" type="button" class="pbtn pbtn-primary pbtn-xs">🔄 Check IP</button>
+                  </div>
+                </div>
+                <div class="egress-rows">
+                  <!-- Row 1: Browser Exit IP -->
+                  <div class="egress-row">
+                    <div class="egress-row-top">
+                      <span class="egress-row-title">1. BROWSER EXIT IP:</span>
+                      <span id="row-browser-status" class="text-muted">UNKNOWN</span>
+                    </div>
+                    <div class="egress-row-sub">
+                      <span id="row-browser-ip" class="text-accent">...</span>
+                      <span id="row-browser-source" class="egress-source">source: NONE</span>
+                    </div>
+                  </div>
+                  <!-- Row 2: Decodo Residential Exit IP + Independent Switch & Usage -->
+                  <div class="egress-row egress-row-residential">
+                    <div class="egress-row-top">
+                      <span class="egress-row-title">2. DECODO RESIDENTIAL IP:</span>
+                      <span id="row-decodo-status" class="text-muted">NOT_CONFIGURED</span>
+                    </div>
+                    <div class="egress-row-sub">
+                      <span id="row-decodo-ip" style="color:#a78bfa;font-weight:600;">...</span>
+                      <span id="row-decodo-source" class="egress-source">source: UPSTREAM_PROBE</span>
+                    </div>
+                    <div id="residential-proxy-control-box" class="residential-ctrl-box">
+                      <div class="egress-row-top" style="flex-wrap:wrap;">
+                        <label class="residential-switch-label" title="Decodo 주거용 프록시만 독립 전환 (OFF 시 자격증명 보존 · DigitalOcean 보호 릴레이 유지 · 직접 연결 불가)">
+                          <input type="checkbox" id="residential-proxy-toggle">
+                          <span>Residential Proxies (Decodo): <span id="residential-toggle-onoff-text">OFF</span></span>
+                        </label>
+                        <span id="residential-proxy-state-badge" class="residential-state-badge">CHECKING</span>
+                      </div>
+                      <div class="residential-explain">
+                        ON: Decodo 주거용 프록시 경유(인증·출구 IP·누출 검증 필수, 407 시 차단) · OFF: Decodo 비활성화(자격증명 보존) 및 DigitalOcean 보호 릴레이만 사용(직접 연결 불가).
+                      </div>
+                      <div class="residential-pill-row">
+                        <span id="res-status-local-relay" class="res-mini-pill">LOCAL RELAY: CHECKING</span>
+                        <span id="res-status-protected-egress" class="res-mini-pill">PROTECTED EGRESS: CHECKING</span>
+                      </div>
+                      <div id="residential-toggle-feedback" class="privacy-feedback-box" style="display:none;"></div>
+                    </div>
+                    <!-- Decodo Traffic Balance -->
+                    <div id="decodo-usage-card" class="decodo-usage-box">
+                      <div class="egress-row-top" style="flex-wrap:wrap;">
+                        <span style="font-weight:700;color:#cbd5e1;font-size:9.5px;">📊 DECODO TRAFFIC BALANCE</span>
+                        <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+                          <a id="decodo-dashboard-link" href="https://dashboard.decodo.com/" target="_blank" rel="noopener noreferrer" class="pbtn-link">대시보드</a>
+                          <button id="decodo-usage-refresh-btn" type="button" class="pbtn pbtn-outline pbtn-xs">🔄 잔여 조회</button>
+                        </div>
+                      </div>
+                      <div id="decodo-usage-summary" style="margin-top:3px;font-size:9px;color:#cbd5e1;">상태: 조회 전 (API 키 등록 후 [잔여 조회] 클릭)</div>
+                      <div id="decodo-usage-bar-wrap" class="decodo-bar-wrap" style="display:none;">
+                        <div id="decodo-usage-bar" class="decodo-bar"></div>
+                      </div>
+                      <div id="decodo-usage-meta" style="margin-top:2px;font-size:8.5px;color:#94a3b8;font-family:system-ui,sans-serif;"></div>
+                      <details style="margin-top:4px;">
+                        <summary style="cursor:pointer;font-size:8.5px;color:#94a3b8;font-family:system-ui,sans-serif;">🔑 Decodo Public API 키 관리 (DPAPI 로컬 저장)</summary>
+                        <div style="margin-top:4px;display:flex;gap:4px;">
+                          <input type="password" id="decodo-api-key-input" placeholder="Decodo Public API Key" autocomplete="off" class="p-input p-input-sm" style="flex:1;">
+                          <button id="decodo-api-key-save-btn" type="button" class="pbtn pbtn-primary pbtn-xs">저장</button>
+                          <button id="decodo-api-key-delete-btn" type="button" class="pbtn pbtn-danger pbtn-xs">삭제</button>
+                        </div>
+                        <div id="decodo-api-key-status" style="margin-top:2px;font-size:8.5px;color:#94a3b8;font-family:system-ui,sans-serif;">키는 Windows DPAPI로 컴패니언에만 암호화 저장됩니다.</div>
+                      </details>
+                    </div>
+                  </div>
+                  <!-- Row 3: DigitalOcean Egress IP -->
+                  <div class="egress-row">
+                    <div class="egress-row-top">
+                      <span class="egress-row-title">3. DIGITALOCEAN EGRESS IP:</span>
+                      <span id="row-do-status" class="text-muted">CONFIGURED</span>
+                    </div>
+                    <div class="egress-row-sub">
+                      <span id="row-do-ip" class="text-accent">...</span>
+                      <span id="row-do-source" class="egress-source">source: NODE_CONFIG</span>
+                    </div>
+                  </div>
+                  <!-- Row 4: Raw ISP WAN IP -->
+                  <div class="egress-row">
+                    <div class="egress-row-top">
+                      <span class="egress-row-title">4. RAW ISP WAN IP:</span>
+                      <span id="row-isp-status" class="text-muted">UNKNOWN / NOT SAFELY MEASURED</span>
+                    </div>
+                    <div class="egress-note">*Anti-leak invariant: direct public IP echo probe never executed</div>
+                  </div>
+                  <!-- Row 5: Active Route -->
+                  <div class="egress-row">
+                    <div class="egress-row-top">
+                      <span class="egress-row-title">5. ACTIVE ROUTE:</span>
+                      <span id="row-route-val" class="text-accent">UNKNOWN</span>
+                    </div>
+                    <div class="egress-row-sub">
+                      <span class="egress-source">CHECKED: <span id="row-route-checked">Never</span></span>
+                      <span id="row-route-status" class="text-muted">DEGRADED</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <button id="saveConfigBtn" class="btn btn-green" data-i18n="btn_save_config" style="margin-top: 6px;">Save Configuration</button>
+        <div class="version-info" style="margin: 6px 0; font-size: 12px; color: #94a3b8; text-align: center;">
+          <span>Version: </span><span id="appVersion">1.2.1</span>
+        </div>
+        <button id="closeSettingsBtn" class="btn btn-blue" data-i18n="close_btn">Close</button>
+      </div>
+    </div>
+
+    <header class="premium-header">
+      <div class="header-main">
+        <div class="title-container">
+          <img src="icons/icon128.png" id="logoImg" alt="Icon" class="app-icon-large" />
+          <div class="text-group">
+            <h1 class="main-title">Bing Maps</h1>
+            <h2 class="sub-title">Business Finder <span class="version-tag" id="headerVersionTag">v1.2.1</span></h2>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="settingsBtn" class="settings-icon-btn glass-panel" title="Settings">⚙️</button>
+          <div class="status-badge" id="botStatus" data-i18n="status_idle">준비</div>
+        </div>
+      </div>
+      <p class="subtitle">Ultimate Lead Generation Engine for Bing Maps</p>
+    </header>
+
+    <!-- 🛡️ Unified Simple Privacy & Residential IP Card -->
+    <div class="privacy-hud-stack">
+      <div id="privacy-override-indicator" class="privacy-override-banner hidden">
+        <span>⚡ 이번 실행만 직접 연결 (보안 임시 해제)</span>
+        <button id="privacy-clear-override-btn" type="button" class="pbtn-link" style="color:#fde047;">해제</button>
+      </div>
+
+      <div id="start-readiness-hud" style="display:flex;flex-direction:column;gap:6px;padding:10px 12px;background:rgba(15,23,42,0.72);border-radius:10px;border:1px solid rgba(56,189,248,0.22);">
+        <!-- Row 1: Simple Shield Status + Settings -->
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+            <span id="egress-status-dot" class="egress-dot"></span>
+            <span id="privacy-ready-pill" style="color:#cbd5e1;font-weight:700;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">🛡️ 보안 확인 중...</span>
+          </div>
+          <button id="open-privacy-settings-btn" type="button" class="pbtn pbtn-outline pbtn-xs" title="보안 설정 열기">⚙️ 보안 설정</button>
+        </div>
+
+        <!-- 1-Click Connect Button right on main screen (Auto-shown only when auth needed) -->
+        <button id="privacy-quick-connect-btn" type="button" style="display:none;width:100%;padding:7px 10px;font-size:11px;font-weight:700;background:linear-gradient(135deg,#10b981,#059669);color:#fff;border:none;border-radius:6px;cursor:pointer;">
+          🔑 1클릭 보안 연결 파일 받기 (.bat)
+        </button>
+
+        <!-- Row 2: Simple Residential IP Switch -->
+        <div id="residential-quick-control" style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.07);font-size:10.5px;">
+          <label class="residential-switch-label" style="white-space:nowrap;" title="Decodo 주거용 프록시만 독립 전환 (OFF 시 자격증명 유지 · DigitalOcean 보호 릴레이만 사용, 직접 연결 금지)">
+            <input type="checkbox" id="residential-proxy-toggle-compact">
+            <span>레지던셜 IP</span>
+          </label>
+          <span id="residential-proxy-badge-compact" class="residential-compact-badge">확인 중</span>
+          <span id="decodo-usage-pill-compact" class="decodo-compact-pill"></span>
+        </div>
+
+        <!-- Row 3: Simple Exit IP Line -->
+        <div id="egress-ip-monitor-compact" style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:10px;font-family:monospace;color:#94a3b8;">
+          <div style="display:flex;align-items:center;gap:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+            <span id="egress-route-label" style="color:#94a3b8;font-weight:600;">IP:</span>
+            <span id="egress-ip-val" style="color:#38bdf8;font-weight:600;" title="Observed Egress IP">...</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+            <button id="egress-ip-toggle-btn" type="button" class="pbtn-icon-sm" title="IP 표시 전환">👁️</button>
+            <button id="egress-check-ip-btn" type="button" class="pbtn pbtn-outline pbtn-xs" title="연결 및 IP 확인">IP 확인</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="stats-grid">
+      <div class="stat-card">
+        <label data-i18n="leads_found">Leads Found</label>
+        <span id="leadCount">0</span>
+      </div>
+      <div class="stat-card">
+        <label data-i18n="emails_found">Business Details Found</label>
+        <span id="emailCount">0</span>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button id="startBtn" class="btn btn-blue" data-i18n="btn_start">Stage 1: Start Scraping</button>
+      <button id="stopBtn" class="btn btn-red" data-i18n="btn_stop" disabled>Stop</button>
+      <button id="clearBtn" class="btn btn-outline-red" data-i18n="btn_clear">Clear Data</button>
+    </div>
+
+    <div class="stage2-section">
+      <div class="section-header">
+        <h3 data-i18n="stage2_title">Stage 2: Email Discovery</h3>
+        <span id="emailProgress" class="progress-label hidden">0/0</span>
+      </div>
+      <div class="stage2-controls">
+        <button id="findEmailsBtn" class="btn btn-green" data-i18n="btn_find_emails">Find Business Details</button>
+        <button id="stopEmailsBtn" class="btn btn-red hidden" data-i18n="btn_stop_emails">Stop</button>
+      </div>
+      <div id="emailProgressBar" class="progress-container hidden">
+        <div class="progress-bar"></div>
+      </div>
+    </div>
+    
+    <!-- AutoCruiser Section: Cutting Edge UI -->
+    <div class="cruiser-container">
+      <div class="cruiser-header">
+        <div class="cruiser-title">
+          <span class="icon-rocket">🚀</span>
+          <h3 data-i18n="cruiser_title">AutoCruiser Pro</h3>
+        </div>
+        <div id="cruiserStatusDot" class="status-dot"></div>
+      </div>
+      
+      <div class="cruiser-content">
+        <div class="range-control">
+          <div class="range-header">
+            <span data-i18n="cruiser_range">Exploration Range</span>
+            <span id="cruiserRangeVal" class="range-badge">5 Mi</span>
+          </div>
+          <input type="range" id="cruiserRange" min="1" max="333" value="5" class="modern-slider">
+        </div>
+
+        <div class="range-control" style="margin-top: 15px; margin-bottom: 20px;">
+          <div class="range-header">
+            <span data-i18n="cruiser_step">Map Drag Step Size</span>
+            <span id="cruiserStepVal" class="range-badge">9.0 Mi</span>
+          </div>
+          <input type="range" id="cruiserStep" min="0.5" max="30" step="0.5" value="9.0" class="modern-slider">
+        </div>
+
+        <div class="range-control" style="margin-top: 5px; margin-bottom: 20px;">
+          <div class="range-header">
+            <span data-i18n="cruiser_speed">Scanning Speed</span>
+            <span id="cruiserSpeedVal" class="range-badge">1.0x (Normal)</span>
+          </div>
+          <input type="range" id="cruiserSpeed" min="0.5" max="5.0" step="0.5" value="1.0" class="modern-slider">
+        </div>
+
+        <button id="startCruiserBtn" class="btn-cruiser">
+          <span class="shine"></span>
+          <span data-i18n="btn_start_cruiser">Initialize Auto-Cruiser</span>
+        </button>
+
+        <!-- Real-time Monitor Panel -->
+        <div id="cruiserMonitor" class="cruiser-monitor hidden">
+          <div class="monitor-grid">
+            <div class="monitor-unit">
+              <div class="unit-label" data-i18n="monitor_pattern">Pattern</div>
+              <div id="cruiserDir" class="unit-value">Zig-Zag</div>
+            </div>
+            <div class="monitor-unit">
+              <div class="unit-label" data-i18n="monitor_state">Status</div>
+              <div id="cruiserState" class="unit-value">Moving...</div>
+            </div>
+            <div class="monitor-unit">
+              <div class="unit-label" data-i18n="monitor_distance">Covered</div>
+              <div id="cruiserDist" class="unit-value">0.0 Mi</div>
+            </div>
+            <div class="monitor-unit">
+              <div class="unit-label" data-i18n="monitor_found">New Leads</div>
+              <div id="cruiserNewLeads" class="unit-value">0</div>
+            </div>
+          </div>
+          <div class="monitor-radar">
+            <div class="radar-circle"></div>
+            <div class="radar-sweep"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="export-section">
+      <h3 data-i18n="export_title">Export Leads</h3>
+      <div class="export-btns">
+        <button id="exportCsv" class="btn btn-yellow" data-i18n="export_csv">CSV</button>
+        <button id="exportTxt" class="btn btn-yellow" data-i18n="export_txt">TXT</button>
+        <button id="exportSheet" class="btn btn-yellow" data-i18n="export_sheet">Sheet</button>
+      </div>
+    </div>
+
+    <div class="preview-section">
+      <div class="preview-header">
+        <h3 data-i18n="recent_leads">Recent Leads</h3>
+        <div id="loadingSpinner" class="spinner hidden"></div>
+      </div>
+      <div class="table-container">
+        <table id="resultsTable">
+          <thead>
+            <tr>
+              <th data-i18n="th_name">Business Name</th>
+              <th data-i18n="th_website">Website</th>
+              <th data-i18n="th_email">Email</th>
+              <th data-i18n="th_phone">Phone</th>
+              <th data-i18n="th_address">Address</th>
+              <th data-i18n="th_social">Social Media</th>
+            </tr>
+          </thead>
+          <tbody>
+            <!-- Rows injected here -->
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <footer>
+      <p data-i18n="footer_text">Bing Maps Business Finder • Full Version</p>
+    </footer>
+  </div>
+  <script src="privacy-ui.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>
