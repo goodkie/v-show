@@ -449,7 +449,9 @@
                         } catch (_) { }
                         return { success: true, status: resp.status, endpoint: target, observedIp: observedIp || null };
                     } else if (resp.status === 407) {
-                        return { success: false, reason: 'PROXY_AUTH_REQUIRED_407', endpoint: target };
+                        return { success: false, status: 407, reason: 'PROXY_AUTH_REQUIRED_407', endpoint: target };
+                    } else if (resp.status === 502) {
+                        return { success: false, status: 502, reason: 'HTTP_502_BAD_GATEWAY', endpoint: target };
                     } else {
                         lastReason = `HTTP_STATUS_${resp.status}`;
                     }
@@ -503,6 +505,9 @@
                     let relayReady = false;
                     let residentialSelected = false;
                     let companionStatusRaw = null;
+                    let relayAuthError = false;
+                    let relayForbiddenOrigin = false;
+                    let relayBadGateway = false;
                     try {
                         if (!this.ephemeralRelayToken) {
                             await this.fetchRelayControlToken();
@@ -513,11 +518,22 @@
                             companionMonitor = relayStatusRes.status.egressIpMonitor || null;
                             relayReady = Boolean(relayStatusRes.status.relayReady);
                             residentialSelected = Boolean(relayStatusRes.status.residentialProxySelected);
+                        } else if (relayStatusRes) {
+                            if (relayStatusRes.reason === 'HTTP_401' || relayStatusRes.failureReason === 'HTTP_401_UNAUTHORIZED') {
+                                relayAuthError = true;
+                            } else if (relayStatusRes.reason === 'HTTP_403' || relayStatusRes.failureReason === 'HTTP_403_FORBIDDEN_ORIGIN') {
+                                relayForbiddenOrigin = true;
+                            } else if (relayStatusRes.reason === 'HTTP_502' || relayStatusRes.failureReason === 'HTTP_502_BAD_GATEWAY') {
+                                relayBadGateway = true;
+                            }
                         }
                     } catch (_) { }
 
-                    // 2. Verify whether Chrome proxy settings are contemporaneously enforced before running browser canary
+                    // 2. Verify whether Chrome proxy settings are contemporaneously enforced AND owned by this extension
                     let proxyEnforced = true;
+                    let proxyOwnershipConflict = false;
+                    let proxyNotControllable = false;
+                    let proxyLevelOfControl = null;
                     const isManagedTransport = (
                         this.config.transportMode === PRIVACY_MODES.PRIVACY_RELAY ||
                         this.config.transportMode === PRIVACY_MODES.SOCKS5 ||
@@ -535,34 +551,66 @@
                             return new Promise((resGet) => {
                                 try {
                                     chrome.proxy.settings.get({ incognito: false }, (details) => {
-                                        if (chrome.runtime && chrome.runtime.lastError) return resGet(false);
+                                        if (chrome.runtime && chrome.runtime.lastError) {
+                                            return resGet({ enforced: false, ownedBySelf: false, levelOfControl: null, ownershipConflict: false, notControllable: false });
+                                        }
+                                        const loc = details && details.levelOfControl ? details.levelOfControl : null;
+                                        if (loc === 'controlled_by_other_extensions') {
+                                            return resGet({ enforced: false, ownedBySelf: false, levelOfControl: loc, ownershipConflict: true, notControllable: false });
+                                        }
+                                        if (loc === 'not_controllable') {
+                                            return resGet({ enforced: false, ownedBySelf: false, levelOfControl: loc, ownershipConflict: false, notControllable: true });
+                                        }
+                                        if (loc && loc !== 'controlled_by_this_extension') {
+                                            return resGet({ enforced: false, ownedBySelf: false, levelOfControl: loc, ownershipConflict: false, notControllable: false });
+                                        }
                                         const val = details && details.value;
                                         const sp = val && val.rules && val.rules.singleProxy;
                                         const match = Boolean(val && val.mode === 'fixed_servers' && sp && sp.host === expectedHost && Number(sp.port) === expectedPort);
-                                        resGet(match);
+                                        resGet({ enforced: match, ownedBySelf: match, levelOfControl: loc, ownershipConflict: false, notControllable: false });
                                     });
                                 } catch (_) {
-                                    resGet(false);
+                                    resGet({ enforced: false, ownedBySelf: false, levelOfControl: null, ownershipConflict: false, notControllable: false });
                                 }
                             });
                         };
 
-                        proxyEnforced = await checkProxyReadback();
-                        if (!proxyEnforced && this.config.enabled !== false && this.config.transportMode === PRIVACY_MODES.PRIVACY_RELAY && relayReady) {
+                        let rb = await checkProxyReadback();
+                        proxyEnforced = rb.enforced;
+                        proxyOwnershipConflict = rb.ownershipConflict;
+                        proxyNotControllable = rb.notControllable;
+                        proxyLevelOfControl = rb.levelOfControl;
+
+                        if (!proxyEnforced && !proxyOwnershipConflict && !proxyNotControllable && this.config.enabled !== false && this.config.transportMode === PRIVACY_MODES.PRIVACY_RELAY && relayReady) {
                             try {
                                 await this.applyManagedProxy(PRIVACY_MODES.HTTPS_PROXY, expectedHost, expectedPort, ['<-loopback>']);
-                                proxyEnforced = await checkProxyReadback();
-                            } catch (_) {
+                                rb = await checkProxyReadback();
+                                proxyEnforced = rb.enforced;
+                                proxyOwnershipConflict = rb.ownershipConflict;
+                                proxyNotControllable = rb.notControllable;
+                                proxyLevelOfControl = rb.levelOfControl;
+                            } catch (applyErr) {
                                 proxyEnforced = false;
+                                if (applyErr && typeof applyErr.message === 'string' && applyErr.message.includes('PROXY_OWNED_BY_OTHER_EXTENSION')) {
+                                    proxyOwnershipConflict = true;
+                                } else if (applyErr && typeof applyErr.message === 'string' && applyErr.message.includes('PROXY_SETTINGS_NOT_CONTROLLABLE')) {
+                                    proxyNotControllable = true;
+                                }
                             }
+                        }
+
+                        if (proxyOwnershipConflict) {
+                            this.invalidateGateReadiness('PROXY_OWNED_BY_OTHER_EXTENSION');
+                        } else if (proxyNotControllable) {
+                            this.invalidateGateReadiness('PROXY_SETTINGS_NOT_CONTROLLABLE');
                         }
                     } else if (isManagedTransport && !this.isGateReady && !relayReady && !this._mockFetch) {
                         proxyEnforced = false;
                     }
 
-                    // 3. Protected read-only browser canary probe ONLY when XPIDER proxy is enforced
+                    // 3. Protected read-only browser canary probe ONLY when XPIDER proxy is enforced AND owned by this extension
                     let browserCanaryRes = null;
-                    if (isManagedTransport && proxyEnforced) {
+                    if (isManagedTransport && proxyEnforced && !proxyOwnershipConflict && !proxyNotControllable) {
                         try {
                             browserCanaryRes = await this.probeProxyCanary(this.config.canaryUrl || null, 5000);
                         } catch (err) {
@@ -584,9 +632,13 @@
 
                     // Row 3: DIGITALOCEAN EGRESS IP
                     const digitalOcean = companionMonitor && companionMonitor.digitalOcean ? { ...companionMonitor.digitalOcean } : {
-                        configuredIp: (this.config && this.config.proxyHost) || '143.198.40.33',
-                        configuredIpMasked: this._maskIp((this.config && this.config.proxyHost) || '143.198.40.33'),
-                        status: 'CONFIGURED',
+                        configuredIp: (this.config && this.config.proxyHost) || null,
+                        configuredIpMasked: this._maskIp((this.config && this.config.proxyHost) || null),
+                        status: relayForbiddenOrigin
+                            ? 'UNVERIFIED (RELAY FORBIDDEN 403)'
+                            : (relayAuthError
+                                ? 'UNVERIFIED (RELAY UNAUTH 401)'
+                                : (relayBadGateway ? 'UNVERIFIED (HTTP 502)' : 'UNVERIFIED')),
                         source: 'DIGITALOCEAN_NODE_CONFIG',
                         checkedAt: new Date().toISOString()
                     };
@@ -595,7 +647,15 @@
                     let bObservedIp = null;
                     let bStatus = 'UNKNOWN';
                     let bSource = 'NONE';
-                    if (!proxyEnforced && isManagedTransport) {
+                    if (proxyOwnershipConflict && isManagedTransport) {
+                        bObservedIp = null;
+                        bStatus = 'PROXY_OWNED_BY_OTHER_EXTENSION';
+                        bSource = 'PROXY_OWNERSHIP_CONFLICT';
+                    } else if (proxyNotControllable && isManagedTransport) {
+                        bObservedIp = null;
+                        bStatus = 'PROXY_NOT_CONTROLLABLE';
+                        bSource = 'PROXY_POLICY_LOCKED';
+                    } else if (!proxyEnforced && isManagedTransport) {
                         bObservedIp = null;
                         bStatus = 'PROXY_NOT_ENFORCED';
                         bSource = 'PROXY_NOT_APPLIED';
@@ -612,7 +672,13 @@
                         }
                     } else if (browserCanaryRes && !browserCanaryRes.success) {
                         bObservedIp = null;
-                        bStatus = browserCanaryRes.reason === 'PROXY_AUTH_REQUIRED_407' ? 'BLOCKED_HTTP_407' : 'CANARY_FAILED';
+                        if (browserCanaryRes.reason === 'PROXY_AUTH_REQUIRED_407') {
+                            bStatus = 'BLOCKED_HTTP_407';
+                        } else if (browserCanaryRes.reason === 'HTTP_502_BAD_GATEWAY') {
+                            bStatus = 'BLOCKED_HTTP_502';
+                        } else {
+                            bStatus = 'CANARY_FAILED';
+                        }
                         bSource = 'BROWSER_CANARY_FAIL';
                     } else if (companionMonitor && companionMonitor.companionProbeEgress && companionMonitor.companionProbeEgress.observedIp) {
                         // Companion probe only; never claim browser verified
@@ -639,7 +705,7 @@
                         note: 'Never bypass protected relay with a new direct public IP probe simply to learn the raw ISP IP'
                     };
 
-                    // Row 5: ACTIVE ROUTE (Never claim VERIFIED unless Browser Exit is genuinely BROWSER_VERIFIED)
+                    // Row 5: ACTIVE ROUTE (Never claim VERIFIED unless proxy is owned by THIS extension AND Browser Exit is BROWSER_VERIFIED)
                     let activeRoute = {
                         route: 'UNKNOWN/PARTIALLY VERIFIED',
                         status: 'DEGRADED',
@@ -647,9 +713,41 @@
                         egressIpMasked: null,
                         checkedAt: new Date().toISOString()
                     };
-                    if (companionMonitor && companionMonitor.activeRoute) {
+                    if (proxyOwnershipConflict && isManagedTransport) {
+                        activeRoute = {
+                            route: 'PROXY OWNED BY OTHER EXTENSION',
+                            status: 'OWNERSHIP_CONFLICT',
+                            egressIp: null,
+                            egressIpMasked: null,
+                            checkedAt: new Date().toISOString()
+                        };
+                    } else if (proxyNotControllable && isManagedTransport) {
+                        activeRoute = {
+                            route: 'PROXY NOT CONTROLLABLE',
+                            status: 'POLICY_BLOCKED',
+                            egressIp: null,
+                            egressIpMasked: null,
+                            checkedAt: new Date().toISOString()
+                        };
+                    } else if (bStatus === 'BLOCKED_HTTP_407') {
+                        activeRoute = {
+                            route: 'PROXY AUTH REQUIRED (407)',
+                            status: 'BLOCKED_HTTP_407',
+                            egressIp: null,
+                            egressIpMasked: null,
+                            checkedAt: new Date().toISOString()
+                        };
+                    } else if (bStatus === 'BLOCKED_HTTP_502') {
+                        activeRoute = {
+                            route: 'UPSTREAM BAD GATEWAY (502)',
+                            status: 'BLOCKED_HTTP_502',
+                            egressIp: null,
+                            egressIpMasked: null,
+                            checkedAt: new Date().toISOString()
+                        };
+                    } else if (companionMonitor && companionMonitor.activeRoute) {
                         activeRoute = { ...companionMonitor.activeRoute };
-                        if (bObservedIp && bStatus === 'BROWSER_VERIFIED') {
+                        if (bObservedIp && bStatus === 'BROWSER_VERIFIED' && proxyEnforced) {
                             activeRoute.egressIp = bObservedIp;
                             activeRoute.egressIpMasked = this._maskIp(bObservedIp);
                             activeRoute.status = 'VERIFIED';
@@ -661,18 +759,62 @@
                             activeRoute.status = 'UPSTREAM_PROBE_ONLY (BROWSER_UNVERIFIED)';
                         }
                     } else if (this.config.transportMode === PRIVACY_MODES.PRIVACY_RELAY || relayReady) {
-                        const decStatus = companionMonitor && companionMonitor.decodoResidential ? String(companionMonitor.decodoResidential.status || '') : '';
-                        const isDecodo = decStatus.startsWith('CONNECTED') || decStatus === 'IN_USE';
-                        activeRoute.route = isDecodo ? 'DECODO' : 'DIGITALOCEAN';
-                        activeRoute.status = bStatus === 'BROWSER_VERIFIED' ? 'VERIFIED' : (relayReady ? 'UPSTREAM_PROBE_ONLY (BROWSER_UNVERIFIED)' : 'DEGRADED');
-                        activeRoute.egressIp = bObservedIp || (companionMonitor && companionMonitor.companionProbeEgress && companionMonitor.companionProbeEgress.observedIp) || null;
-                        activeRoute.egressIpMasked = this._maskIp(activeRoute.egressIp);
+                        if (!companionStatusRaw && !relayReady) {
+                            if (relayForbiddenOrigin) {
+                                activeRoute.route = 'RELAY FORBIDDEN (403)';
+                                activeRoute.status = 'FORBIDDEN_ORIGIN';
+                            } else if (relayAuthError) {
+                                activeRoute.route = 'RELAY UNAUTH (401)';
+                                activeRoute.status = 'AUTH_REQUIRED';
+                            } else if (relayBadGateway) {
+                                activeRoute.route = 'RELAY BAD GATEWAY (502)';
+                                activeRoute.status = 'BAD_GATEWAY';
+                            } else {
+                                activeRoute.route = 'RELAY OFFLINE';
+                                activeRoute.status = 'DEGRADED';
+                            }
+                            activeRoute.egressIp = null;
+                            activeRoute.egressIpMasked = null;
+                        } else {
+                            const decStatus = companionMonitor && companionMonitor.decodoResidential ? String(companionMonitor.decodoResidential.status || '') : '';
+                            const isDecodo = decStatus.startsWith('CONNECTED') || decStatus === 'IN_USE';
+                            activeRoute.route = isDecodo ? 'DECODO' : 'DIGITALOCEAN';
+                            activeRoute.status = (bStatus === 'BROWSER_VERIFIED' && proxyEnforced) ? 'VERIFIED' : (relayReady ? 'UPSTREAM_PROBE_ONLY (BROWSER_UNVERIFIED)' : 'DEGRADED');
+                            activeRoute.egressIp = bObservedIp || (companionMonitor && companionMonitor.companionProbeEgress && companionMonitor.companionProbeEgress.observedIp) || null;
+                            activeRoute.egressIpMasked = this._maskIp(activeRoute.egressIp);
+                        }
                     } else if (this.config.transportMode === 'DIRECT') {
                         activeRoute.route = 'DIRECT ISP';
                         activeRoute.status = 'DIRECT_NO_PRIVACY';
                         activeRoute.egressIp = bObservedIp;
                         activeRoute.egressIpMasked = this._maskIp(bObservedIp);
                     }
+
+                    const protectedEgressVerified = Boolean(
+                        proxyEnforced &&
+                        !proxyOwnershipConflict &&
+                        !proxyNotControllable &&
+                        !relayAuthError &&
+                        !relayForbiddenOrigin &&
+                        !relayBadGateway &&
+                        relayReady &&
+                        bStatus === 'BROWSER_VERIFIED' &&
+                        (companionStatusRaw ? (companionStatusRaw.protectedEgressVerified !== false) : true)
+                    );
+
+                    const monitorFailureReason = proxyOwnershipConflict
+                        ? 'PROXY_OWNED_BY_OTHER_EXTENSION'
+                        : (proxyNotControllable
+                            ? 'PROXY_SETTINGS_NOT_CONTROLLABLE'
+                            : (relayForbiddenOrigin
+                                ? 'PRIVACY_RELAY_FORBIDDEN_ORIGIN'
+                                : (relayAuthError
+                                    ? 'PRIVACY_RELAY_UNAUTHORIZED'
+                                    : (relayBadGateway
+                                        ? 'HTTP_502_BAD_GATEWAY'
+                                        : (bStatus === 'BLOCKED_HTTP_407'
+                                            ? 'PROXY_AUTH_REQUIRED_407'
+                                            : (bStatus === 'BLOCKED_HTTP_502' ? 'HTTP_502_BAD_GATEWAY' : null))))));
 
                     const result = {
                         browserExit,
@@ -681,12 +823,19 @@
                         rawIspWan,
                         activeRoute,
                         relayReady,
+                        relayAuthRequired: relayAuthError,
+                        relayForbiddenOrigin,
+                        relayBadGateway,
+                        proxyOwnershipConflict,
+                        proxyNotControllable,
+                        proxyLevelOfControl,
+                        failureReason: monitorFailureReason,
                         localRelayReady: companionStatusRaw ? Boolean(companionStatusRaw.localRelayReady ?? companionStatusRaw.relayReady) : false,
-                        protectedEgressVerified: companionStatusRaw ? Boolean(companionStatusRaw.protectedEgressVerified ?? (relayReady && bStatus === 'BROWSER_VERIFIED')) : false,
+                        protectedEgressVerified,
                         residentialProxySelected: residentialSelected,
                         residentialDisabledByOwner: Boolean(companionStatusRaw && companionStatusRaw.residentialDisabledByOwner),
                         residentialStatusLabel: (companionStatusRaw && companionStatusRaw.residentialStatusLabel) || null,
-                        http407Classification: (companionStatusRaw && companionStatusRaw.http407Classification) || null,
+                        http407Classification: (companionStatusRaw && companionStatusRaw.http407Classification) || (bStatus === 'BLOCKED_HTTP_407' ? 'PROXY_AUTH_REQUIRED_407' : null),
                         decodoUsage: (companionStatusRaw && companionStatusRaw.decodoUsage) || null,
                         timestamp: new Date().toISOString()
                     };
@@ -786,6 +935,25 @@
             return { active: false, reason: (startRes && startRes.error) || statusRes.reason || 'RELAY_UNAVAILABLE' };
         }
 
+        _mapRelayStatusFailure(statusRes) {
+            if (!statusRes) return 'PRIVACY_RELAY_OFFLINE';
+            const reason = String(statusRes.reason || '');
+            const failureReason = String(statusRes.failureReason || '');
+            if (reason === 'HTTP_401' || failureReason === 'HTTP_401_UNAUTHORIZED') {
+                return 'PRIVACY_RELAY_UNAUTHORIZED';
+            }
+            if (reason === 'HTTP_403' || failureReason === 'HTTP_403_FORBIDDEN_ORIGIN') {
+                return 'PRIVACY_RELAY_FORBIDDEN_ORIGIN';
+            }
+            if (reason === 'HTTP_407' || failureReason === 'PROXY_AUTH_REQUIRED_407') {
+                return 'PROXY_AUTH_REQUIRED_407';
+            }
+            if (reason === 'HTTP_502' || failureReason === 'HTTP_502_BAD_GATEWAY') {
+                return 'HTTP_502_BAD_GATEWAY';
+            }
+            return 'PRIVACY_RELAY_OFFLINE';
+        }
+
         /**
          * [R6.9G.10] Query Companion Privacy Relay Control API (/status)
          */
@@ -814,9 +982,22 @@
                     const data = await res.json();
                     return { success: true, status: data };
                 }
+                let errorCode = null;
+                try {
+                    if (typeof res.json === 'function') {
+                        const errBody = await res.json();
+                        if (errBody && errBody.error) errorCode = String(errBody.error);
+                    }
+                } catch (_) { }
                 const reason = `HTTP_${res.status}`;
-                const failureReason = res.status === 401 ? 'HTTP_401_UNAUTHORIZED' : (res.status === 502 ? 'HTTP_502_BAD_GATEWAY' : reason);
-                return { success: false, reason, failureReason };
+                const failureReason = res.status === 401
+                    ? 'HTTP_401_UNAUTHORIZED'
+                    : (res.status === 403
+                        ? 'HTTP_403_FORBIDDEN_ORIGIN'
+                        : (res.status === 407
+                            ? 'PROXY_AUTH_REQUIRED_407'
+                            : (res.status === 502 ? 'HTTP_502_BAD_GATEWAY' : reason)));
+                return { success: false, statusCode: res.status, error: errorCode, reason, failureReason };
             } catch (e) {
                 const isConnErr = e.message && (e.message.includes('Failed to fetch') || e.message.includes('ECONNREFUSED') || e.message.includes('NetworkError'));
                 const failureReason = isConnErr ? 'PORT_18989_REFUSED_OR_OFFLINE' : (e.message || 'NETWORK_ERROR');
@@ -839,8 +1020,11 @@
                 // 1. Check coarse /health first
                 const hRes = await fetchFn(`http://${host}:${port}/health`, { cache: 'no-store' });
                 if (!hRes.ok) {
+                    if (hRes.status === 403) {
+                        return { ok: false, lifecycleState: 'FORBIDDEN', reason: 'PRIVACY_RELAY_FORBIDDEN_ORIGIN' };
+                    }
                     if (autoHeal) await this.ensureRelayActive(true);
-                    return { ok: false, lifecycleState: 'DEGRADED', reason: `HEALTH_HTTP_${hRes.status}` };
+                    return { ok: false, lifecycleState: 'DEGRADED', reason: hRes.status === 502 ? 'HTTP_502_BAD_GATEWAY' : `HEALTH_HTTP_${hRes.status}` };
                 }
                 const hData = await hRes.json();
 
@@ -860,9 +1044,15 @@
                 }
 
                 // If authenticated /status failed but /health was OK:
+                if (sRes.reason === 'HTTP_403' || sRes.failureReason === 'HTTP_403_FORBIDDEN_ORIGIN') {
+                    return { ok: false, lifecycleState: 'FORBIDDEN', reason: 'PRIVACY_RELAY_FORBIDDEN_ORIGIN' };
+                }
                 if (sRes.reason === 'HTTP_401' || sRes.failureReason === 'HTTP_401_UNAUTHORIZED') {
                     if (autoHeal) await this.ensureRelayActive(true);
                     return { ok: false, lifecycleState: 'DEGRADED', reason: 'TOKEN_DESYNC_401' };
+                }
+                if (sRes.reason === 'HTTP_502' || sRes.failureReason === 'HTTP_502_BAD_GATEWAY') {
+                    return { ok: false, lifecycleState: 'DEGRADED', reason: 'HTTP_502_BAD_GATEWAY' };
                 }
 
                 return {
@@ -1721,6 +1911,18 @@
                     } catch (e) {
                         pDetails = { error: e.message };
                     }
+                    if (pDetails && pDetails.levelOfControl === 'controlled_by_other_extensions') {
+                        this.invalidateGateReadiness('PROXY_OWNED_BY_OTHER_EXTENSION');
+                        return { pass: false, reason: 'PROXY_OWNED_BY_OTHER_EXTENSION', levelOfControl: 'controlled_by_other_extensions' };
+                    }
+                    if (pDetails && pDetails.levelOfControl === 'not_controllable') {
+                        this.invalidateGateReadiness('PROXY_SETTINGS_NOT_CONTROLLABLE');
+                        return { pass: false, reason: 'PROXY_SETTINGS_NOT_CONTROLLABLE', levelOfControl: 'not_controllable' };
+                    }
+                    if (pDetails && pDetails.levelOfControl && pDetails.levelOfControl !== 'controlled_by_this_extension') {
+                        this.invalidateGateReadiness('PROXY_NOT_CONTROLLED_BY_THIS_EXTENSION');
+                        return { pass: false, reason: 'PROXY_NOT_CONTROLLED_BY_THIS_EXTENSION', levelOfControl: pDetails.levelOfControl };
+                    }
                     const pVal = pDetails && pDetails.value;
                     const expHost = this.config.relayHost || '127.0.0.1';
                     const expPort = Number(this.config.relayProxyPort || 18988);
@@ -2128,56 +2330,92 @@
             };
 
             return new Promise((resolve, reject) => {
-                chrome.proxy.settings.set({
-                    value: proxyConfig,
-                    scope: 'regular'
-                }, async () => {
+                // [PHASE-1B P0-2] Never steal or silently ignore another extension's proxy ownership
+                chrome.proxy.settings.get({ incognito: false }, (preDetails) => {
                     if (chrome.runtime && chrome.runtime.lastError) {
                         return reject(chrome.runtime.lastError);
                     }
-                    try {
-                        // [R6.9G.10.3.5 Verification] Read back proxy settings to prove actual enforcement
-                        const readback = await new Promise((resGet) => {
-                            chrome.proxy.settings.get({ incognito: false }, (details) => {
-                                resGet(details ? details.value : null);
-                            });
-                        });
-                        if (!readback || readback.mode !== 'fixed_servers' || !readback.rules || !readback.rules.singleProxy) {
-                            return reject(new Error('PROXY_SETTINGS_VERIFICATION_FAILED: mode is not fixed_servers'));
-                        }
-                        const sp = readback.rules.singleProxy;
-                        if (sp.host !== host || Number(sp.port) !== Number(parsedPort)) {
-                            return reject(new Error(`PROXY_SETTINGS_VERIFICATION_FAILED: host/port mismatch (expected ${host}:${parsedPort}, got ${sp.host}:${sp.port})`));
-                        }
-
-                        // [RC3.13 Verification] Read back bypass list to verify control plane bypass rule order
-                        const rbBypass = (readback.rules && readback.rules.bypassList) || [];
-                        if (rbBypass.includes('<-loopback>')) {
-                            const loopbackIdx = rbBypass.indexOf('<-loopback>');
-                            const ctrlIdx = rbBypass.indexOf(`127.0.0.1:${ctrlPort}`);
-                            if (ctrlIdx !== -1 && ctrlIdx < loopbackIdx) {
-                                return reject(new Error(`PROXY_SETTINGS_VERIFICATION_FAILED: control bypass index (${ctrlIdx}) is before <-loopback> (${loopbackIdx})`));
-                            }
-                        }
-
-                        // [RC3.13 Live Control-Plane Assertion]
-                        // Verify that Companion control plane (127.0.0.1:ctrlPort) is reachable directly and NOT intercepted by proxy with 502
-                        if (typeof fetch !== 'undefined') {
-                            try {
-                                const ctrlCheck = await fetch(`http://127.0.0.1:${ctrlPort}/health`, { cache: 'no-store' });
-                                if (ctrlCheck.status === 502) {
-                                    return reject(new Error(`CONTROL_PLANE_SELF_INTERCEPTION_DETECTED: 127.0.0.1:${ctrlPort} returned HTTP 502 from proxy`));
-                                }
-                            } catch (_) {
-                                // If companion is not currently running, connection refused is expected;
-                                // HTTP 502 bad gateway from proxy is what indicates interception.
-                            }
-                        }
-
-                        resolve({ success: true, mode, host, port: parsedPort, bypassList: resolvedBypass, verified: true });
-                    } catch (vErr) {
-                        reject(vErr);
+                    if (preDetails && preDetails.levelOfControl === 'controlled_by_other_extensions') {
+                        this.invalidateGateReadiness('PROXY_OWNED_BY_OTHER_EXTENSION');
+                        return reject(new Error('PROXY_OWNED_BY_OTHER_EXTENSION: another extension currently controls Chrome proxy settings'));
                     }
+                    if (preDetails && preDetails.levelOfControl === 'not_controllable') {
+                        this.invalidateGateReadiness('PROXY_SETTINGS_NOT_CONTROLLABLE');
+                        return reject(new Error('PROXY_SETTINGS_NOT_CONTROLLABLE: Chrome proxy settings cannot be controlled by this extension'));
+                    }
+
+                    chrome.proxy.settings.set({
+                        value: proxyConfig,
+                        scope: 'regular'
+                    }, async () => {
+                        if (chrome.runtime && chrome.runtime.lastError) {
+                            return reject(chrome.runtime.lastError);
+                        }
+                        try {
+                            // [R6.9G.10.3.5 + PHASE-1B Verification] Read back BOTH levelOfControl AND proxy settings to prove actual ownership & enforcement
+                            const readbackDetails = await new Promise((resGet) => {
+                                chrome.proxy.settings.get({ incognito: false }, (details) => {
+                                    resGet(details || null);
+                                });
+                            });
+                            if (readbackDetails && readbackDetails.levelOfControl === 'controlled_by_other_extensions') {
+                                this.invalidateGateReadiness('PROXY_OWNED_BY_OTHER_EXTENSION');
+                                return reject(new Error('PROXY_OWNED_BY_OTHER_EXTENSION: Chrome proxy settings are controlled by another extension'));
+                            }
+                            if (readbackDetails && readbackDetails.levelOfControl === 'not_controllable') {
+                                this.invalidateGateReadiness('PROXY_SETTINGS_NOT_CONTROLLABLE');
+                                return reject(new Error('PROXY_SETTINGS_NOT_CONTROLLABLE: Chrome proxy settings cannot be controlled by this extension'));
+                            }
+                            if (readbackDetails && readbackDetails.levelOfControl && readbackDetails.levelOfControl !== 'controlled_by_this_extension') {
+                                this.invalidateGateReadiness('PROXY_NOT_CONTROLLED_BY_THIS_EXTENSION');
+                                return reject(new Error(`PROXY_SETTINGS_VERIFICATION_FAILED: levelOfControl=${readbackDetails.levelOfControl}`));
+                            }
+                            const readback = readbackDetails ? readbackDetails.value : null;
+                            if (!readback || readback.mode !== 'fixed_servers' || !readback.rules || !readback.rules.singleProxy) {
+                                return reject(new Error('PROXY_SETTINGS_VERIFICATION_FAILED: mode is not fixed_servers'));
+                            }
+                            const sp = readback.rules.singleProxy;
+                            if (sp.host !== host || Number(sp.port) !== Number(parsedPort)) {
+                                return reject(new Error(`PROXY_SETTINGS_VERIFICATION_FAILED: host/port mismatch (expected ${host}:${parsedPort}, got ${sp.host}:${sp.port})`));
+                            }
+
+                            // [RC3.13 Verification] Read back bypass list to verify control plane bypass rule order
+                            const rbBypass = (readback.rules && readback.rules.bypassList) || [];
+                            if (rbBypass.includes('<-loopback>')) {
+                                const loopbackIdx = rbBypass.indexOf('<-loopback>');
+                                const ctrlIdx = rbBypass.indexOf(`127.0.0.1:${ctrlPort}`);
+                                if (ctrlIdx !== -1 && ctrlIdx < loopbackIdx) {
+                                    return reject(new Error(`PROXY_SETTINGS_VERIFICATION_FAILED: control bypass index (${ctrlIdx}) is before <-loopback> (${loopbackIdx})`));
+                                }
+                            }
+
+                            // [RC3.13 Live Control-Plane Assertion]
+                            // Verify that Companion control plane (127.0.0.1:ctrlPort) is reachable directly and NOT intercepted by proxy with 502
+                            if (typeof fetch !== 'undefined') {
+                                try {
+                                    const ctrlCheck = await fetch(`http://127.0.0.1:${ctrlPort}/health`, { cache: 'no-store' });
+                                    if (ctrlCheck.status === 502) {
+                                        return reject(new Error(`CONTROL_PLANE_SELF_INTERCEPTION_DETECTED: 127.0.0.1:${ctrlPort} returned HTTP 502 from proxy`));
+                                    }
+                                } catch (_) {
+                                    // If companion is not currently running, connection refused is expected;
+                                    // HTTP 502 bad gateway from proxy is what indicates interception.
+                                }
+                            }
+
+                            resolve({
+                                success: true,
+                                mode,
+                                host,
+                                port: parsedPort,
+                                bypassList: resolvedBypass,
+                                levelOfControl: (readbackDetails && readbackDetails.levelOfControl) || 'controlled_by_this_extension',
+                                verified: true
+                            });
+                        } catch (vErr) {
+                            reject(vErr);
+                        }
+                    });
                 });
             });
         }
@@ -2250,11 +2488,38 @@
             const forceDirect = Boolean(options && options.forceDirect);
 
             if (keepEnforced && isRelayMode && !forceDirect) {
-                this.isGateReady = true;
-                this.isGateActive = true;
-                this.failureReason = null;
-                console.log('[PRIVACY_SETTINGS_RESTORED] keepEnforced=true gateReady=true transportEnforced=true mode=PRIVACY_RELAY');
-                return;
+                // [PHASE-1B P0-2] Never unconditionally claim isGateReady=true without live verification.
+                // Keep the proxy configuration enforced between campaigns, while requiring live verification on next start.
+                let loc = null;
+                if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && typeof chrome.proxy.settings.get === 'function') {
+                    try {
+                        loc = await new Promise((resolve) => {
+                            chrome.proxy.settings.get({ incognito: false }, (details) => {
+                                if (chrome.runtime && chrome.runtime.lastError) return resolve(null);
+                                resolve(details && details.levelOfControl ? details.levelOfControl : null);
+                            });
+                        });
+                    } catch (_) { }
+                }
+                if (loc === 'controlled_by_other_extensions') {
+                    this.invalidateGateReadiness('PROXY_OWNED_BY_OTHER_EXTENSION');
+                    console.log('[PRIVACY_SETTINGS_RESTORED] keepEnforced=true gateReady=false reason=PROXY_OWNED_BY_OTHER_EXTENSION');
+                    return { restored: false, keepEnforced: true, reason: 'PROXY_OWNED_BY_OTHER_EXTENSION' };
+                }
+                if (loc === 'not_controllable') {
+                    this.invalidateGateReadiness('PROXY_SETTINGS_NOT_CONTROLLABLE');
+                    console.log('[PRIVACY_SETTINGS_RESTORED] keepEnforced=true gateReady=false reason=PROXY_SETTINGS_NOT_CONTROLLABLE');
+                    return { restored: false, keepEnforced: true, reason: 'PROXY_SETTINGS_NOT_CONTROLLABLE' };
+                }
+                this.isGateReady = false;
+                this.isGateActive = false;
+                this.failureReason = 'PRIVACY_GATE_REVERIFY_REQUIRED';
+                if (this.lastPreflightResult) {
+                    this.lastPreflightResult.ready = false;
+                    this.lastPreflightResult.failureReason = 'PRIVACY_GATE_REVERIFY_REQUIRED';
+                }
+                console.log('[PRIVACY_SETTINGS_RESTORED] keepEnforced=true gateReady=false reverifyRequired=true mode=PRIVACY_RELAY');
+                return { restored: false, keepEnforced: true, reverifyRequired: true };
             }
 
             if (!this.config.rememberPassword) {
@@ -2269,16 +2534,31 @@
                 return;
             }
 
-            // 1. Restore Proxy
+            // 1. Restore Proxy ONLY if controlled by this extension (never clobber another extension's active proxy)
             if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings) {
                 try {
-                    await new Promise((resolve) => {
-                        if (this.originalSettings.proxy) {
-                            chrome.proxy.settings.set({ value: this.originalSettings.proxy, scope: 'regular' }, resolve);
-                        } else {
-                            chrome.proxy.settings.clear({ scope: 'regular' }, resolve);
+                    let canMutateProxy = true;
+                    if (typeof chrome.proxy.settings.get === 'function') {
+                        const curDetails = await new Promise((resolve) => {
+                            chrome.proxy.settings.get({ incognito: false }, (details) => {
+                                if (chrome.runtime && chrome.runtime.lastError) return resolve(null);
+                                resolve(details || null);
+                            });
+                        });
+                        if (curDetails && curDetails.levelOfControl && curDetails.levelOfControl !== 'controlled_by_this_extension') {
+                            canMutateProxy = false;
+                            console.warn(`[PRIVACY_GATE] Skipping proxy restore/clear because levelOfControl=${curDetails.levelOfControl}`);
                         }
-                    });
+                    }
+                    if (canMutateProxy) {
+                        await new Promise((resolve) => {
+                            if (this.originalSettings.proxy) {
+                                chrome.proxy.settings.set({ value: this.originalSettings.proxy, scope: 'regular' }, resolve);
+                            } else {
+                                chrome.proxy.settings.clear({ scope: 'regular' }, resolve);
+                            }
+                        });
+                    }
                 } catch (e) {
                     console.warn('[PRIVACY_GATE] Proxy restore failed:', e);
                 }
@@ -2523,9 +2803,10 @@
                 const relayControlPort = options.relayControlPort !== undefined ? options.relayControlPort : (this.config.relayControlPort || 18989);
                 const relayProxyPort = options.relayProxyPort !== undefined ? options.relayProxyPort : (this.config.relayProxyPort || 18988);
 
-                // 1. Probe Companion Control Plane with Bearer Token (Auto-recover if offline)
+                // 1. Probe Companion Control Plane with Bearer Token (Auto-recover if offline, never on HTTP 403)
                 let statusRes = await this.queryRelayStatus();
-                if ((!statusRes.success || statusRes.reason === 'HTTP_401') && options.autoStart !== false) {
+                const isForbidden403 = statusRes.reason === 'HTTP_403' || statusRes.failureReason === 'HTTP_403_FORBIDDEN_ORIGIN';
+                if (!isForbidden403 && (!statusRes.success || statusRes.reason === 'HTTP_401') && options.autoStart !== false) {
                     const activeRes = await this.ensureRelayActive(true);
                     if (activeRes.active) {
                         statusRes = await this.queryRelayStatus();
@@ -2536,7 +2817,7 @@
                     ready = false;
                     directFallbackBlocked = 'BLOCKED';
                     egressCheck = 'FAIL';
-                    failureReason = statusRes.reason === 'HTTP_401' ? 'PRIVACY_RELAY_UNAUTHORIZED' : 'PRIVACY_RELAY_OFFLINE';
+                    failureReason = this._mapRelayStatusFailure(statusRes);
                 } else {
                     const canaryUrl = options.canaryUrl || this.config.canaryUrl || null;
                     if (!statusRes.status.relayReady && options.autoStart !== false) {
@@ -2569,7 +2850,7 @@
                                 : 'PRIVACY_RELAY_UNVERIFIED';
                         }
                     } else {
-                        subgateFailure = statusRes.reason === 'HTTP_401' ? 'PRIVACY_RELAY_UNAUTHORIZED' : (statusRes.reason || 'PRIVACY_RELAY_OFFLINE');
+                        subgateFailure = this._mapRelayStatusFailure(statusRes);
                     }
 
                     if (subgateFailure) {
@@ -2590,7 +2871,9 @@
                                 ready = false;
                                 directFallbackBlocked = 'BLOCKED';
                                 egressCheck = 'FAIL';
-                                failureReason = `PRIVACY_RELAY_CANARY_FAILED: ${canaryRes.reason}`;
+                                failureReason = (canaryRes.reason === 'PROXY_AUTH_REQUIRED_407' || canaryRes.reason === 'HTTP_502_BAD_GATEWAY')
+                                    ? canaryRes.reason
+                                    : `PRIVACY_RELAY_CANARY_FAILED: ${canaryRes.reason}`;
                             } else {
                                 ready = true;
                                 this.isGateActive = true;
@@ -2608,7 +2891,14 @@
                             ready = false;
                             directFallbackBlocked = 'BLOCKED';
                             egressCheck = 'FAIL';
-                            failureReason = `PRIVACY_RELAY_SETUP_ERROR: ${relayErr.message}`;
+                            const errMsg = relayErr && relayErr.message ? String(relayErr.message) : String(relayErr);
+                            if (errMsg.includes('PROXY_OWNED_BY_OTHER_EXTENSION')) {
+                                failureReason = 'PROXY_OWNED_BY_OTHER_EXTENSION';
+                            } else if (errMsg.includes('PROXY_SETTINGS_NOT_CONTROLLABLE')) {
+                                failureReason = 'PROXY_SETTINGS_NOT_CONTROLLABLE';
+                            } else {
+                                failureReason = `PRIVACY_RELAY_SETUP_ERROR: ${errMsg}`;
+                            }
                         }
                     }
                 }
@@ -2790,14 +3080,20 @@
             let relayUsable = false;
             let relayStatus = null;
             let nativeHostMissing = false;
+            let lastRelayErrorReason = null;
 
             try {
                 let statusRes = await this.queryRelayStatus();
-                if ((!statusRes.success || !statusRes.status || statusRes.reason === 'HTTP_401') && options.autoStart !== false) {
+                const isForbidden403 = statusRes.reason === 'HTTP_403' || statusRes.failureReason === 'HTTP_403_FORBIDDEN_ORIGIN';
+                if (!statusRes.success) {
+                    lastRelayErrorReason = this._mapRelayStatusFailure(statusRes);
+                }
+                if (!isForbidden403 && (!statusRes.success || !statusRes.status || statusRes.reason === 'HTTP_401') && options.autoStart !== false) {
                     console.log('[PRIVACY_AUTO_RECOVERY] candidate=PRIVACY_RELAY daemon_check=starting');
                     const activeRes = await this.ensureRelayActive(true);
                     if (activeRes.active && activeRes.status) {
                         relayStatus = activeRes.status;
+                        lastRelayErrorReason = null;
                     } else {
                         if (activeRes.reason && (
                             activeRes.reason.includes('Specified native messaging host not found') ||
@@ -2813,11 +3109,14 @@
                 console.warn('[PRIVACY_RELAY_CHECK_ERROR]', err);
             }
 
-            // Re-check status if we have active daemon
-            if (!relayStatus) {
+            // Re-check status if we have active daemon (skip if already 403 FORBIDDEN_ORIGIN)
+            if (!relayStatus && lastRelayErrorReason !== 'PRIVACY_RELAY_FORBIDDEN_ORIGIN') {
                 const retryStatus = await this.queryRelayStatus();
                 if (retryStatus.success && retryStatus.status) {
                     relayStatus = retryStatus.status;
+                    lastRelayErrorReason = null;
+                } else if (!retryStatus.success) {
+                    lastRelayErrorReason = this._mapRelayStatusFailure(retryStatus);
                 }
             }
 
@@ -2870,9 +3169,18 @@
                         return { ready: true, mode: PRIVACY_MODES.PRIVACY_RELAY };
                     } else {
                         console.warn(`[PRIVACY_CANARY] FAIL reason=${canaryRes.reason}`);
+                        if (canaryRes.reason === 'PROXY_AUTH_REQUIRED_407' || canaryRes.reason === 'HTTP_502_BAD_GATEWAY') {
+                            lastRelayErrorReason = canaryRes.reason;
+                        }
                     }
                 } catch (applyErr) {
                     console.warn('[PRIVACY_TRANSPORT_APPLY_FAILED]', applyErr);
+                    const applyMsg = applyErr && applyErr.message ? String(applyErr.message) : '';
+                    if (applyMsg.includes('PROXY_OWNED_BY_OTHER_EXTENSION')) {
+                        lastRelayErrorReason = 'PROXY_OWNED_BY_OTHER_EXTENSION';
+                    } else if (applyMsg.includes('PROXY_SETTINGS_NOT_CONTROLLABLE')) {
+                        lastRelayErrorReason = 'PROXY_SETTINGS_NOT_CONTROLLABLE';
+                    }
                 }
             }
 
@@ -2920,7 +3228,31 @@
             let userMsg = 'Strict Privacy needs an enforced relay/proxy. No healthy egress is configured.';
             let actionSection = 'privacy-relay-config-fields';
 
-            if (currentMode === PRIVACY_MODES.EXTERNAL_VPN_MONITOR || currentMode === PRIVACY_MODES.SYSTEM_VPN) {
+            if (lastRelayErrorReason === 'PROXY_OWNED_BY_OTHER_EXTENSION') {
+                blockReason = 'PROXY_OWNED_BY_OTHER_EXTENSION';
+                userMsg = 'Another browser extension currently owns Chrome proxy settings. Only one XPIDER collector extension can actively enforce Privacy Relay per browser profile. Disable or stop the other extension before starting.';
+                actionSection = 'privacy-relay-config-fields';
+            } else if (lastRelayErrorReason === 'PROXY_SETTINGS_NOT_CONTROLLABLE') {
+                blockReason = 'PROXY_SETTINGS_NOT_CONTROLLABLE';
+                userMsg = 'Chrome proxy settings are locked by browser policy and cannot be controlled by this extension.';
+                actionSection = 'privacy-relay-config-fields';
+            } else if (lastRelayErrorReason === 'PRIVACY_RELAY_FORBIDDEN_ORIGIN') {
+                blockReason = 'PRIVACY_RELAY_FORBIDDEN_ORIGIN';
+                userMsg = 'Privacy Relay Companion rejected this extension origin (HTTP 403 FORBIDDEN_ORIGIN). Upgrade Companion to a multi-origin suite build that authorizes this extension ID.';
+                actionSection = 'privacy-relay-config-fields';
+            } else if (lastRelayErrorReason === 'PRIVACY_RELAY_UNAUTHORIZED') {
+                blockReason = 'PRIVACY_RELAY_UNAUTHORIZED';
+                userMsg = 'Privacy Relay Companion rejected authentication (HTTP 401 UNAUTHORIZED). Re-sync the relay control token via Native Messaging.';
+                actionSection = 'privacy-relay-config-fields';
+            } else if (lastRelayErrorReason === 'PROXY_AUTH_REQUIRED_407') {
+                blockReason = 'PROXY_AUTH_REQUIRED_407';
+                userMsg = 'Upstream proxy rejected credentials (HTTP 407 PROXY_AUTH_REQUIRED). Verify your Decodo / upstream proxy credentials.';
+                actionSection = 'privacy-relay-config-fields';
+            } else if (lastRelayErrorReason === 'HTTP_502_BAD_GATEWAY') {
+                blockReason = 'HTTP_502_BAD_GATEWAY';
+                userMsg = 'Privacy Relay upstream returned HTTP 502 Bad Gateway. Direct fallback is blocked.';
+                actionSection = 'privacy-relay-config-fields';
+            } else if (currentMode === PRIVACY_MODES.EXTERNAL_VPN_MONITOR || currentMode === PRIVACY_MODES.SYSTEM_VPN) {
                 blockReason = 'EXTERNAL_VPN_NOT_ENFORCEABLE_IN_STRICT_MODE';
                 userMsg = 'Strict Privacy is ON. External VPN Monitor is monitor-only and cannot enforce campaign routing. For public-site campaigns, use Privacy Relay Companion or a Managed HTTPS/SOCKS5 Proxy.';
                 actionSection = 'privacy-system-vpn-fields';
@@ -3021,10 +3353,22 @@
                         return { ready: false, reason: r, details: proxyDetails?.error };
                     }
 
+                    if (proxyDetails.levelOfControl === 'controlled_by_other_extensions') {
+                        const r = 'PROXY_OWNED_BY_OTHER_EXTENSION';
+                        this.invalidateGateReadiness(r);
+                        return { ready: false, reason: r, levelOfControl: 'controlled_by_other_extensions' };
+                    }
+
                     if (proxyDetails.levelOfControl === 'not_controllable') {
                         const r = 'PROXY_SETTINGS_NOT_CONTROLLABLE';
                         this.invalidateGateReadiness(r);
-                        return { ready: false, reason: r };
+                        return { ready: false, reason: r, levelOfControl: 'not_controllable' };
+                    }
+
+                    if (proxyDetails.levelOfControl && proxyDetails.levelOfControl !== 'controlled_by_this_extension') {
+                        const r = 'PROXY_NOT_CONTROLLED_BY_THIS_EXTENSION';
+                        this.invalidateGateReadiness(r);
+                        return { ready: false, reason: r, levelOfControl: proxyDetails.levelOfControl };
                     }
 
                     const pVal = proxyDetails.value;
@@ -3054,7 +3398,7 @@
                 // 2. Query Companion Control Plane & Authenticated Readiness
                 const statusRes = await this.queryRelayStatus();
                 if (!statusRes.success || !statusRes.status) {
-                    const failReason = statusRes.reason === 'HTTP_401' ? 'PRIVACY_RELAY_UNAUTHORIZED' : (statusRes.reason || 'PRIVACY_RELAY_OFFLINE');
+                    const failReason = this._mapRelayStatusFailure(statusRes);
                     this.invalidateGateReadiness(failReason);
                     return { ready: false, reason: failReason };
                 }
@@ -3112,7 +3456,9 @@
                 // 3. Canary Probe Verification (Tunneled Egress Canary)
                 const canaryRes = await this.probeProxyCanary(this.config.canaryUrl || null, 5000);
                 if (!canaryRes.success) {
-                    const failReason = `PRIVACY_RELAY_DROPPED: ${canaryRes.reason}`;
+                    const failReason = (canaryRes.reason === 'PROXY_AUTH_REQUIRED_407' || canaryRes.reason === 'HTTP_502_BAD_GATEWAY')
+                        ? canaryRes.reason
+                        : `PRIVACY_RELAY_DROPPED: ${canaryRes.reason}`;
                     this.invalidateGateReadiness(failReason);
                     return { ready: false, reason: failReason };
                 }
@@ -3140,6 +3486,18 @@
                 const expPort = Number(this.config.proxyPort);
                 if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings) {
                     const pDetails = await new Promise((res) => chrome.proxy.settings.get({ incognito: false }, res));
+                    if (pDetails && pDetails.levelOfControl === 'controlled_by_other_extensions') {
+                        this.invalidateGateReadiness('PROXY_OWNED_BY_OTHER_EXTENSION');
+                        return { ready: false, reason: 'PROXY_OWNED_BY_OTHER_EXTENSION', levelOfControl: 'controlled_by_other_extensions' };
+                    }
+                    if (pDetails && pDetails.levelOfControl === 'not_controllable') {
+                        this.invalidateGateReadiness('PROXY_SETTINGS_NOT_CONTROLLABLE');
+                        return { ready: false, reason: 'PROXY_SETTINGS_NOT_CONTROLLABLE', levelOfControl: 'not_controllable' };
+                    }
+                    if (pDetails && pDetails.levelOfControl && pDetails.levelOfControl !== 'controlled_by_this_extension') {
+                        this.invalidateGateReadiness('PROXY_NOT_CONTROLLED_BY_THIS_EXTENSION');
+                        return { ready: false, reason: 'PROXY_NOT_CONTROLLED_BY_THIS_EXTENSION', levelOfControl: pDetails.levelOfControl };
+                    }
                     const pVal = pDetails && pDetails.value;
                     if (!pVal || pVal.mode !== 'fixed_servers') {
                         this.invalidateGateReadiness('PROXY_SETTINGS_TAMPERED');
