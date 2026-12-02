@@ -51,6 +51,106 @@ const TOKEN_FILE = path.join(__dirname, '.control_token');
 // [Defect V4 Invariant] Exposed RC3.6 control token hash - strictly revoked and rotated if detected
 const EXPOSED_RC3_6_TOKEN_SHA256 = '597a70b99c11c7f4d13a075204ac240bb08a7a1d6c08c78268328e0bb59daeda';
 
+// [XPIDER_PRIVACY_GATEWAY_SUITE PHASE-1A]
+// Single auditable source of truth for the four fixed XPIDER extension IDs permitted for loopback HTTP CORS.
+// Native Messaging allowed_origins remains a separate security boundary; matched CORS Origin NEVER grants auth.
+const EXTENSION_ID_PATTERN = /^[a-p]{32}$/;
+const XPIDER_SUITE_ALLOWED_EXTENSION_IDS = Object.freeze([
+  'ldlijlaccfeelfdhgnjbibniocefckjj', // XPIDER AutoForm Sender Pro (primary)
+  'cpfhndadffgodcbbckeanecgmcflelji', // XPIDER GMaps Business Finder
+  'pklbchfpmnlhiboaalfccngnlginjcfb', // XPIDER Bing Maps Business Finder
+  'jaapjbjgkmmghkacgpebbjjhhknopaop'  // XPIDER Local Business Data Crawler Pro
+]);
+const CORS_ALLOWED_REQUEST_HEADERS = Object.freeze(['content-type', 'authorization']);
+const CORS_ALLOWED_HEADERS_HEADER = 'Content-Type, Authorization';
+const CORS_DELETE_ENABLED_PATHS = new Set(['/decodo/api-key']);
+
+function parseStrictExtensionId(rawId) {
+  if (typeof rawId !== 'string') return null;
+  const trimmed = rawId.trim();
+  if (!EXTENSION_ID_PATTERN.test(trimmed)) return null;
+  return trimmed;
+}
+
+function normalizeAllowedExtensionIds(rawInput, { allowEmpty = false } = {}) {
+  const items = Array.isArray(rawInput)
+    ? rawInput
+    : (typeof rawInput === 'string' ? rawInput.split(',') : null);
+  if (!items) {
+    throw new Error('INVALID_ALLOWED_EXTENSION_IDS: expected array or comma-separated string of 32-char [a-p] IDs');
+  }
+  const deduped = [];
+  const seen = new Set();
+  for (const item of items) {
+    if (typeof item !== 'string') {
+      throw new Error(`INVALID_ALLOWED_EXTENSION_ID: non-string entry (${typeof item})`);
+    }
+    const trimmed = item.trim();
+    if (!trimmed) {
+      throw new Error('INVALID_ALLOWED_EXTENSION_ID: empty entry is not permitted');
+    }
+    const valid = parseStrictExtensionId(trimmed);
+    if (!valid) {
+      throw new Error(`INVALID_ALLOWED_EXTENSION_ID: "${trimmed}" rejected (wildcards, web origins, and malformed IDs are forbidden)`);
+    }
+    if (!seen.has(valid)) {
+      seen.add(valid);
+      deduped.push(valid);
+    }
+  }
+  if (!allowEmpty && deduped.length === 0) {
+    throw new Error('INVALID_ALLOWED_EXTENSION_IDS: allowlist cannot be empty');
+  }
+  return Object.freeze(deduped);
+}
+
+function resolveAllowedExtensionIds(options = {}, env = process.env, discoveredId = null) {
+  // 1. Explicit multi-ID override (strictly validated; zero wildcards)
+  if (options && options.allowedExtensionIds !== undefined && options.allowedExtensionIds !== null) {
+    return normalizeAllowedExtensionIds(options.allowedExtensionIds);
+  }
+  // 2. Explicit single-ID override (backward compatible with legacy AutoForm callers/tests)
+  if (options && options.allowedExtensionId !== undefined && options.allowedExtensionId !== null) {
+    const base = normalizeAllowedExtensionIds([options.allowedExtensionId]);
+    if (options.includeSuiteExtensionIds === true) {
+      return normalizeAllowedExtensionIds([...base, ...XPIDER_SUITE_ALLOWED_EXTENSION_IDS]);
+    }
+    return base;
+  }
+  // 3. Explicit environment override (strictly validated; zero wildcards)
+  if (env && typeof env.XPIDER_ALLOWED_EXT_IDS === 'string' && env.XPIDER_ALLOWED_EXT_IDS.trim()) {
+    return normalizeAllowedExtensionIds(env.XPIDER_ALLOWED_EXT_IDS);
+  }
+  if (env && typeof env.XPIDER_ALLOWED_EXT_ID === 'string' && env.XPIDER_ALLOWED_EXT_ID.trim()) {
+    return normalizeAllowedExtensionIds([env.XPIDER_ALLOWED_EXT_ID]);
+  }
+  // 4. Default production allowlist: discovered primary ID (if valid) + audited 4-extension fixed suite IDs
+  const defaultIds = [];
+  const validDiscovered = parseStrictExtensionId(discoveredId);
+  if (validDiscovered) defaultIds.push(validDiscovered);
+  defaultIds.push(...XPIDER_SUITE_ALLOWED_EXTENSION_IDS);
+  return normalizeAllowedExtensionIds(defaultIds);
+}
+
+function getAllowedCorsMethodsForPath(pathname) {
+  if (CORS_DELETE_ENABLED_PATHS.has(pathname)) {
+    return ['GET', 'POST', 'DELETE', 'OPTIONS'];
+  }
+  return ['GET', 'POST', 'OPTIONS'];
+}
+
+function validateCorsRequestHeaders(rawHeaderValue) {
+  if (!rawHeaderValue || typeof rawHeaderValue !== 'string') {
+    return { ok: true, rejected: [] };
+  }
+  const requested = rawHeaderValue
+    .split(',')
+    .map(h => h.trim().toLowerCase())
+    .filter(Boolean);
+  const rejected = requested.filter(h => !CORS_ALLOWED_REQUEST_HEADERS.includes(h));
+  return { ok: rejected.length === 0, rejected };
+}
+
 // [R6.9G.10.3.7.1.4.32 / RC3.18 Hardening] Global unhandled exception & rejection guards
 // Process must remain immortal against transient socket resets, client tab aborts, or ECONNRESET
 process.on('uncaughtException', (err) => {
@@ -144,7 +244,10 @@ class PrivacyRelayService {
     this.controlPort = options.controlPort || CONTROL_PORT;
     this.proxyPort = options.proxyPort || options.listenPort || PROXY_PORT;
     this.canaryUrl = options.canaryUrl || null;
-    this.allowedExtensionId = options.allowedExtensionId || process.env.XPIDER_ALLOWED_EXT_ID || discoverExtensionId(__dirname) || null;
+    const discoveredId = discoverExtensionId(__dirname);
+    this.allowedExtensionIds = resolveAllowedExtensionIds(options, process.env, discoveredId);
+    this.allowedExtensionId = this.allowedExtensionIds[0] || null;
+    this.allowedOrigins = new Set(this.allowedExtensionIds.map(id => `chrome-extension://${id}`));
     this.healthTtlMs = options.healthTtlMs || 60000;
     this.healthRefreshIntervalMs = options.healthRefreshIntervalMs || null;
     this.enableContinuousHealthMonitor = options.enableContinuousHealthMonitor !== false;
@@ -1806,31 +1909,75 @@ class PrivacyRelayService {
 
       res.setHeader('Content-Type', 'application/json');
 
-      // Restricted CORS: strictly allow only the exact XPIDER extension ID (Blocker 3)
+      // [XPIDER_PRIVACY_GATEWAY_SUITE PHASE-1A] Strict Multi-Origin Loopback CORS & Trust Boundary:
+      // 1. Control server binds exclusively to 127.0.0.1 (loopback-only).
+      // 2. When an HTTP Origin header is present, it MUST strictly match one of this.allowedOrigins
+      //    (exact chrome-extension://<32-char-fixed-id>, never wildcard '*'). Unauthorized/web origins
+      //    are rejected immediately with 403 FORBIDDEN_ORIGIN.
+      // 3. Matched Origin is ONLY a CORS boundary and NEVER grants authentication; Bearer token check
+      //    below remains mandatory for every control endpoint except minimal loopback GET /health.
+      // 4. Requests without an Origin header are permitted ONLY for authenticated loopback non-browser
+      //    callers (e.g. Native Messaging host xpider_native_host.js / local CLI) and still require Bearer auth.
       const origin = req.headers['origin'];
-      if (origin && typeof origin === 'string') {
-        const expectedOrigin = this.allowedExtensionId ? `chrome-extension://${this.allowedExtensionId}` : null;
-        if (expectedOrigin && origin === expectedOrigin) {
-          res.setHeader('Access-Control-Allow-Origin', origin);
+      const allowedMethods = getAllowedCorsMethodsForPath(pathname);
+      let authorizedOrigin = null;
+      if (origin !== undefined) {
+        if (typeof origin === 'string' && this.allowedOrigins.has(origin)) {
+          authorizedOrigin = origin;
+          res.setHeader('Access-Control-Allow-Origin', authorizedOrigin);
           res.setHeader('Vary', 'Origin');
-          res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-          res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
         } else {
-          // Reject rogue extension origins with 403 Forbidden
-          this.log(`[PRIVACY_RELAY_FORBIDDEN_CORS] origin=${origin} expected=${expectedOrigin}`);
+          // Reject rogue extension origins, web origins, or malformed Origin headers with 403 Forbidden
+          this.log(`[PRIVACY_RELAY_FORBIDDEN_CORS] origin=${String(origin)} allowedCount=${this.allowedOrigins.size}`);
           res.writeHead(403, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({
             error: 'FORBIDDEN_ORIGIN',
-            message: `Origin ${origin} is not authorized for this privacy relay instance`
+            message: `Origin ${String(origin)} is not authorized for this privacy relay instance`
           }));
           return;
         }
       }
 
       if (req.method === 'OPTIONS') {
+        const reqMethod = typeof req.headers['access-control-request-method'] === 'string'
+          ? req.headers['access-control-request-method'].trim().toUpperCase()
+          : '';
+        if (reqMethod && !allowedMethods.includes(reqMethod)) {
+          this.log(`[PRIVACY_RELAY_FORBIDDEN_CORS_METHOD] path=${pathname} method=${reqMethod} allowed=${allowedMethods.join(',')}`);
+          res.writeHead(405, {
+            'Content-Type': 'application/json',
+            'Allow': allowedMethods.join(', ')
+          });
+          res.end(JSON.stringify({
+            error: 'METHOD_NOT_ALLOWED',
+            message: `CORS preflight method ${reqMethod} is not allowed for ${pathname}`
+          }));
+          return;
+        }
+
+        const headerCheck = validateCorsRequestHeaders(req.headers['access-control-request-headers']);
+        if (!headerCheck.ok) {
+          this.log(`[PRIVACY_RELAY_FORBIDDEN_CORS_HEADERS] path=${pathname} rejected=${headerCheck.rejected.join(',')}`);
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            error: 'FORBIDDEN_CORS_HEADERS',
+            message: `Requested CORS header(s) not allowed: ${headerCheck.rejected.join(', ')}`
+          }));
+          return;
+        }
+
+        if (authorizedOrigin) {
+          res.setHeader('Access-Control-Allow-Methods', allowedMethods.join(', '));
+          res.setHeader('Access-Control-Allow-Headers', CORS_ALLOWED_HEADERS_HEADER);
+        }
         res.writeHead(204);
         res.end();
         return;
+      }
+
+      if (authorizedOrigin) {
+        res.setHeader('Access-Control-Allow-Methods', allowedMethods.join(', '));
+        res.setHeader('Access-Control-Allow-Headers', CORS_ALLOWED_HEADERS_HEADER);
       }
 
       // GET /health: Public unauthenticated ping (does not disclose fingerprints or secrets or detailed resource IDs)
@@ -4384,4 +4531,15 @@ if (require.main === module) {
   });
 }
 
-module.exports = { PrivacyRelayService, CONTROL_PORT, PROXY_PORT, COMPANION_BUILD_ID };
+module.exports = {
+  PrivacyRelayService,
+  CONTROL_PORT,
+  PROXY_PORT,
+  COMPANION_BUILD_ID,
+  XPIDER_SUITE_ALLOWED_EXTENSION_IDS,
+  parseStrictExtensionId,
+  normalizeAllowedExtensionIds,
+  resolveAllowedExtensionIds,
+  getAllowedCorsMethodsForPath,
+  validateCorsRequestHeaders
+};
