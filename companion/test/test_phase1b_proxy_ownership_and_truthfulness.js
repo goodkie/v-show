@@ -526,6 +526,108 @@ async function test(name, fn) {
     assert.ok(lbBg.includes('startPrivacyRelayWatchdog'), 'LocalBusiness missing active-run watchdog');
   });
 
+  await test('18. Zero security-token.json exposure in web_accessible_resources across all 4 manifests', async () => {
+    const manifests = [
+      path.join(REPO_ROOT, 'extension', 'manifest.json'),
+      path.join(CANDIDATES_ROOT, 'gmaps', 'manifest.json'),
+      path.join(CANDIDATES_ROOT, 'bingmaps', 'manifest.json'),
+      path.join(CANDIDATES_ROOT, 'localbusiness', 'manifest.json')
+    ];
+    for (const mp of manifests) {
+      const m = JSON.parse(fs.readFileSync(mp, 'utf8').replace(/^\uFEFF/, ''));
+      const war = JSON.stringify(m.web_accessible_resources || []);
+      assert.strictEqual(/security-token\.json/i.test(war), false, `Manifest still exposes security-token.json in web_accessible_resources: ${mp}`);
+    }
+  });
+
+  await test('19. No 50ms runaway crash loop, no silent uninstallSelf, and no content-script token fetch across 3 collectors', async () => {
+    for (const ext of ['gmaps', 'bingmaps', 'localbusiness']) {
+      const dir = path.join(CANDIDATES_ROOT, ext);
+      for (const f of ['background.js', 'content.js', 'popup.js', 'sidepanel.js']) {
+        const fp = path.join(dir, f);
+        if (!fs.existsSync(fp)) continue;
+        const txt = fs.readFileSync(fp, 'utf8');
+        assert.strictEqual(txt.includes('setInterval(blockError, 50)'), false, `${ext}/${f} still contains 50ms crash loop`);
+        assert.strictEqual(txt.includes('uninstallSelf'), false, `${ext}/${f} still contains silent uninstallSelf`);
+        if (f === 'content.js') {
+          assert.strictEqual(txt.includes("getURL('security-token.json')"), false, `${ext}/content.js must not directly fetch security-token.json`);
+        }
+      }
+    }
+  });
+
+  await test('20. Runtime VM: Background SW secure lock handles missing/invalid token fail-closed without crash loop or uninstallSelf', async () => {
+    const bgSrc = fs.readFileSync(path.join(CANDIDATES_ROOT, 'gmaps', 'background.js'), 'utf8');
+    const endIdx = bgSrc.indexOf('// ─── END XPIDER EXCLUSIVE SECURE LOCK');
+    assert.ok(endIdx > 0, 'Lock block marker not found');
+    const lockBlock = bgSrc.slice(0, endIdx);
+
+    async function runLockBlock(fetchResult) {
+      let intervalCalls = 0;
+      let listener = null;
+      const sandbox = {
+        console: { log: () => {}, warn: () => {}, error: () => {} },
+        setInterval: () => { intervalCalls++; return 1; },
+        fetch: async () => fetchResult,
+        chrome: {
+          runtime: {
+            getURL: (p) => `chrome-extension://cpfhndadffgodcbbckeanecgmcflelji/${p}`,
+            onMessage: { addListener: (fn) => { listener = fn; } }
+          }
+        }
+      };
+      vm.createContext(sandbox);
+      vm.runInContext(lockBlock, sandbox);
+      const resp = await new Promise((resolve) => {
+        const keepOpen = listener({ action: 'xpider-check-security-status' }, {}, resolve);
+        assert.strictEqual(keepOpen, true);
+      });
+      return { resp, intervalCalls };
+    }
+
+    // Missing token (HTTP 404)
+    const missing = await runLockBlock({ ok: false, status: 404, json: async () => ({}) });
+    assert.strictEqual(missing.resp.verified, false);
+    assert.strictEqual(missing.resp.locked, true);
+    assert.strictEqual(missing.resp.reason, 'SECURITY_TOKEN_HTTP_404');
+    assert.strictEqual(missing.intervalCalls, 0);
+
+    // Invalid token payload
+    const invalid = await runLockBlock({ ok: true, status: 200, json: async () => ({ token: 'WRONG_TOKEN' }) });
+    assert.strictEqual(invalid.resp.verified, false);
+    assert.strictEqual(invalid.resp.locked, true);
+    assert.strictEqual(invalid.resp.reason, 'SECURITY_TOKEN_MISMATCH');
+    assert.strictEqual(invalid.intervalCalls, 0);
+  });
+
+  await test('21. Runtime VM: Content script secure lock fails closed cleanly without crash loop when SW rejects', async () => {
+    const cSrc = fs.readFileSync(path.join(CANDIDATES_ROOT, 'bingmaps', 'content.js'), 'utf8');
+    const endIdx = cSrc.indexOf('// ─── END XPIDER EXCLUSIVE SECURE LOCK');
+    assert.ok(endIdx > 0);
+    const lockBlock = cSrc.slice(0, endIdx);
+
+    let intervalCalls = 0;
+    const winObj = {};
+    const sandbox = {
+      window: winObj,
+      console: { log: () => {}, warn: () => {}, error: () => {} },
+      setTimeout,
+      clearTimeout,
+      setInterval: () => { intervalCalls++; return 1; },
+      chrome: {
+        runtime: {
+          lastError: null,
+          sendMessage: (_msg, cb) => cb({ verified: false, locked: true, reason: 'SECURITY_TOKEN_MISMATCH' })
+        }
+      }
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(lockBlock, sandbox);
+    assert.strictEqual(winObj.__XPIDER_SECURE_LOCKED__, true);
+    assert.strictEqual(winObj.__XPIDER_SECURE_LOCK_REASON__, 'SECURITY_TOKEN_MISMATCH');
+    assert.strictEqual(intervalCalls, 0);
+  });
+
   console.log(`\n=== SUMMARY: ${passed}/${passed + failed} passed, ${failed} failed ===`);
   process.exit(failed === 0 ? 0 : 1);
 })();

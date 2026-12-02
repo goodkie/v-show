@@ -1,44 +1,53 @@
 // ─── XPIDER EXCLUSIVE SECURE LOCK (Background SW) ──────────────────────────
 let isHostVerified = false;
-(function _initSecureLock() {
-  function lockExtensionForever() {
-    console.error('[SECURITY] This extension is exclusively compiled for XPIDER Browser. Termination sequence initiated.');
-    isHostVerified = false;
-    const blockError = () => { throw new Error('XPIDER SECURE LOCK: UNAUTHORIZED BROWSER ENV.'); };
-    setInterval(blockError, 50);
-    if (typeof chrome !== 'undefined' && chrome.management && chrome.management.uninstallSelf) {
-      try { chrome.management.uninstallSelf({ showConfirmDialog: false }); } catch(e) {}
-    }
-  }
+let isExtensionLocked = false;
+let hostVerificationError = null;
+
+function _activateDeterministicSecureLock(reason) {
+  isHostVerified = false;
+  isExtensionLocked = true;
+  hostVerificationError = reason || 'INVALID_OR_MISSING_SECURITY_TOKEN';
+  console.error('[SECURITY] XPIDER SECURE LOCK ACTIVE (fail-closed, non-crashing):', hostVerificationError);
+}
+
+const hostVerificationPromise = (async function _initSecureLock() {
   try {
-    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getURL) {
+    if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getURL === 'function') {
       const tokenUrl = chrome.runtime.getURL('security-token.json');
-      fetch(tokenUrl)
-        .then(response => response.json())
-        .then(data => {
-          if (data && data.token === 'XPIDER_SECURE_SESSION_v4_17_5') {
-            isHostVerified = true;
-            console.log('[SECURITY] XPIDER Host Verified via Local Session Token.');
-          } else {
-            lockExtensionForever();
-          }
-        })
-        .catch(err => {
-          console.error('[SECURITY] Dynamic session token load failed:', err);
-          lockExtensionForever();
-        });
-    } else {
-      lockExtensionForever();
+      const response = await fetch(tokenUrl);
+      if (!response || !response.ok) {
+        _activateDeterministicSecureLock('SECURITY_TOKEN_HTTP_' + (response ? response.status : 'ERROR'));
+        return false;
+      }
+      const data = await response.json();
+      if (data && data.token === 'XPIDER_SECURE_SESSION_v4_17_5') {
+        isHostVerified = true;
+        isExtensionLocked = false;
+        hostVerificationError = null;
+        console.log('[SECURITY] XPIDER Host Verified via Internal Extension Token.');
+        return true;
+      }
+      _activateDeterministicSecureLock('SECURITY_TOKEN_MISMATCH');
+      return false;
     }
-  } catch(e) {
-    lockExtensionForever();
+    _activateDeterministicSecureLock('CHROME_RUNTIME_UNAVAILABLE');
+    return false;
+  } catch (err) {
+    _activateDeterministicSecureLock('SECURITY_TOKEN_LOAD_FAILED');
+    return false;
   }
 })();
 
 if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message && message.action === 'xpider-check-security-status') {
-      sendResponse({ verified: isHostVerified });
+      hostVerificationPromise
+        .then((verified) => {
+          sendResponse({ verified: Boolean(verified), locked: Boolean(isExtensionLocked), reason: hostVerificationError });
+        })
+        .catch(() => {
+          sendResponse({ verified: false, locked: true, reason: 'SECURITY_VERIFICATION_ERROR' });
+        });
       return true;
     }
   });

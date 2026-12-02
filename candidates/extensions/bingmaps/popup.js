@@ -1,12 +1,17 @@
-// ─── XPIDER EXCLUSIVE SECURE LOCK (UI Script) ───────────────────────────
+// ─── XPIDER EXCLUSIVE SECURE LOCK (Extension UI Script) ──────────────────
 (function _initSecureLock() {
-  function lockExtensionForever() {
-    console.error('[SECURITY] This extension is exclusively compiled for XPIDER Browser. Termination sequence initiated.');
+  let lockApplied = false;
+  function lockExtensionGracefully(reason) {
+    if (lockApplied) return;
+    lockApplied = true;
+    const lockReason = reason || 'SECURITY_TOKEN_INVALID_OR_MISSING';
+    console.error('[SECURITY] XPIDER SECURE LOCK ACTIVE (fail-closed, non-crashing):', lockReason);
     if (typeof document !== 'undefined') {
       const injectWarning = () => {
         if (document.getElementById('xpider-unauthorized-overlay')) return;
         const overlay = document.createElement('div');
         overlay.id = 'xpider-unauthorized-overlay';
+        overlay.setAttribute('data-lock-reason', lockReason);
         overlay.style.position = 'fixed';
         overlay.style.top = '0';
         overlay.style.left = '0';
@@ -20,65 +25,77 @@
         overlay.style.alignItems = 'center';
         overlay.style.zIndex = '2147483647';
         overlay.style.fontFamily = 'sans-serif';
-        overlay.style.fontSize = '16px';
+        overlay.style.fontSize = '15px';
         overlay.style.fontWeight = 'bold';
         overlay.style.textAlign = 'center';
         overlay.style.padding = '20px';
         overlay.style.boxSizing = 'border-box';
-        overlay.innerHTML = `
-          <div style="border: 2px solid #ff3333; padding: 25px; border-radius: 8px; background-color: #000; box-shadow: 0 0 15px rgba(255,0,0,0.5); max-width: 100%;">
-            <h2 style="margin: 0 0 15px 0; font-size: 20px; color: #ff3333;">⚠️ [SECURITY BLOCK]</h2>
-            <p style="margin: 0 0 10px 0; line-height: 1.4; font-size: 13px;">Unauthorized browser environment detected.</p>
-            <p style="margin: 0 0 15px 0; font-size: 11px; color: #aaaaaa; line-height: 1.4;">This premium extension is exclusively designed to run inside the official XPIDER Browser.</p>
-            <div style="font-size: 10px; color: #666; line-height: 1.4;">Use on standard Chromium browsers (Chrome, Edge, Whale) is strictly restricted.</div>
-          </div>
-        `;
-        document.body ? document.body.prepend(overlay) : document.documentElement.prepend(overlay);
+        const box = document.createElement('div');
+        box.style.cssText = 'border:2px solid #ff3333;padding:24px;border-radius:8px;background:#000;max-width:420px;';
+        const title = document.createElement('h2');
+        title.style.cssText = 'margin:0 0 12px 0;font-size:18px;color:#ff3333;';
+        title.textContent = '⚠️ [SECURITY LOCK — FAIL-CLOSED]';
+        const msg = document.createElement('p');
+        msg.style.cssText = 'margin:0 0 10px 0;line-height:1.4;font-size:13px;color:#f8fafc;';
+        msg.textContent = 'Packaged security token is missing or invalid. Operations are blocked fail-closed.';
+        const detail = document.createElement('div');
+        detail.style.cssText = 'font-size:11px;color:#fca5a5;font-family:monospace;margin-top:8px;';
+        detail.textContent = 'Reason: ' + lockReason;
+        box.appendChild(title);
+        box.appendChild(msg);
+        box.appendChild(detail);
+        overlay.appendChild(box);
+        (document.body || document.documentElement).prepend(overlay);
       };
-      if (document.body) { injectWarning(); } else { document.addEventListener('DOMContentLoaded', injectWarning); }
+      if (document.body) injectWarning();
+      else document.addEventListener('DOMContentLoaded', injectWarning);
     }
-    const blockError = () => { throw new Error('XPIDER SECURE LOCK: UNAUTHORIZED BROWSER ENV.'); };
-    setInterval(blockError, 50);
   }
 
   let verified = false;
-  function tryLocalFileFallback() {
+  function tryInternalExtensionTokenCheck() {
     try {
-      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getURL) {
-        const tokenUrl = chrome.runtime.getURL('security-token.json');
-        fetch(tokenUrl)
-          .then(r => r.json())
+      if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getURL === 'function') {
+        fetch(chrome.runtime.getURL('security-token.json'))
+          .then(r => {
+            if (!r || !r.ok) throw new Error('HTTP_' + (r ? r.status : 'ERR'));
+            return r.json();
+          })
           .then(data => {
             if (data && data.token === 'XPIDER_SECURE_SESSION_v4_17_5') {
               verified = true;
-              console.log('[SECURITY] XPIDER 3-Layer Host verified via Local File Fallback.');
+              console.log('[SECURITY] XPIDER Extension UI verified via internal extension token.');
             } else {
-              lockExtensionForever();
+              lockExtensionGracefully('SECURITY_TOKEN_MISMATCH');
             }
           })
-          .catch(() => { lockExtensionForever(); });
+          .catch(() => lockExtensionGracefully('SECURITY_TOKEN_MISSING_OR_UNREADABLE'));
       } else {
-        lockExtensionForever();
+        lockExtensionGracefully('CHROME_RUNTIME_UNAVAILABLE');
       }
-    } catch(e) { lockExtensionForever(); }
+    } catch (e) {
+      lockExtensionGracefully('SECURITY_CHECK_EXCEPTION');
+    }
   }
 
   try {
-    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-      const safetyTimeout = setTimeout(() => { if (!verified) tryLocalFileFallback(); }, 300);
+    if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
+      const safetyTimeout = setTimeout(() => { if (!verified) tryInternalExtensionTokenCheck(); }, 1000);
       chrome.runtime.sendMessage({ action: 'xpider-check-security-status' }, (response) => {
         clearTimeout(safetyTimeout);
         if (response && response.verified === true) {
           verified = true;
-          console.log('[SECURITY] XPIDER 3-Layer Host verified via Background.');
+          console.log('[SECURITY] XPIDER Extension UI verified via Background SW.');
         } else {
-          tryLocalFileFallback();
+          tryInternalExtensionTokenCheck();
         }
       });
     } else {
-      tryLocalFileFallback();
+      tryInternalExtensionTokenCheck();
     }
-  } catch(e) { lockExtensionForever(); }
+  } catch (e) {
+    lockExtensionGracefully('SECURITY_INIT_EXCEPTION');
+  }
 })();
 // ─── END XPIDER EXCLUSIVE SECURE LOCK ──────────────────────────────────────
 
