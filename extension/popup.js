@@ -8241,6 +8241,47 @@ function toggleCaptchaApiVisibility() {
     if (sttGroup) sttGroup.style.display = (enabled && isAudio) ? 'block' : 'none';
 }
 
+function _getPopupUrlDedupeKey(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    try {
+        const hs = getPopupHistoryStore();
+        if (hs && typeof hs.getSiteDedupeKey === 'function') {
+            const key = hs.getSiteDedupeKey(rawUrl);
+            if (key) return key;
+        }
+    } catch (_) { }
+    try {
+        const trimmed = rawUrl.trim();
+        const prefixed = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) ? trimmed : 'https://' + trimmed;
+        const u = new URL(prefixed);
+        const host = u.hostname.toLowerCase().replace(/^www\./, '');
+        if (host === '127.0.0.1' || host === 'localhost' || host === '::1') {
+            const path = (u.pathname || '/').replace(/\/+$/, '');
+            return `url:${u.protocol.toLowerCase()}//${host}${u.port ? ':' + u.port : ''}${path}${u.search || ''}`.toLowerCase();
+        }
+        return `host:${host}`;
+    } catch (_) {
+        return rawUrl.trim().toLowerCase().replace(/\/+$/, '');
+    }
+}
+
+function _dedupePopupUrlList(urls) {
+    const unique = [];
+    const seen = new Set();
+    let removedCount = 0;
+    for (const raw of (Array.isArray(urls) ? urls : [])) {
+        if (!raw || typeof raw !== 'string') continue;
+        const key = _getPopupUrlDedupeKey(raw);
+        if (key && seen.has(key)) {
+            removedCount++;
+            continue;
+        }
+        if (key) seen.add(key);
+        unique.push(raw);
+    }
+    return { unique, removedCount };
+}
+
 function renderUrlsPreview(urls) {
     const previewArea = document.getElementById('file-urls-preview');
     const previewList = document.getElementById('preview-list');
@@ -8252,15 +8293,73 @@ function renderUrlsPreview(urls) {
         return;
     }
 
+    const rowNodes = [];
     urls.forEach(url => {
         const div = document.createElement('div');
         div.className = 'preview-item';
-        div.textContent = url;
+        div.style.display = 'flex';
+        div.style.alignItems = 'center';
+        div.style.justifyContent = 'space-between';
+        div.style.gap = '6px';
+
+        const urlSpan = document.createElement('span');
+        urlSpan.textContent = url;
+        urlSpan.style.overflow = 'hidden';
+        urlSpan.style.textOverflow = 'ellipsis';
+        urlSpan.style.whiteSpace = 'nowrap';
+        div.appendChild(urlSpan);
+
         div.title = url;
         previewList.appendChild(div);
+        rowNodes.push({ url, div });
     });
 
     previewArea.classList.remove('hidden');
+
+    // [RC27] Non-blocking badge decoration showing already-registered/attempted URLs that will auto-skip
+    (async () => {
+        try {
+            const hs = getPopupHistoryStore();
+            if (!hs || typeof hs.checkDuplicateOrSuppressed !== 'function') return;
+            await hs.load();
+            const skipAttemptedEl = document.getElementById('skip-previously-attempted-toggle');
+            const skipPreviouslyAttempted = skipAttemptedEl ? Boolean(skipAttemptedEl.checked) : true;
+            let alreadyRegisteredCount = 0;
+            let previouslyAttemptedCount = 0;
+            for (const item of rowNodes) {
+                const check = hs.checkDuplicateOrSuppressed(item.url, {
+                    skipPreviouslyAttempted,
+                    matchBySiteHost: true
+                });
+                if (!check || !check.blocked) continue;
+                const badge = document.createElement('span');
+                badge.style.flexShrink = '0';
+                badge.style.fontSize = '10px';
+                badge.style.padding = '1px 5px';
+                badge.style.borderRadius = '4px';
+                badge.style.fontWeight = '600';
+                if (check.reason === 'PREVIOUSLY_ATTEMPTED') {
+                    previouslyAttemptedCount++;
+                    badge.textContent = '⏭️ 기시도·스킵';
+                    badge.style.background = 'rgba(245, 158, 11, 0.18)';
+                    badge.style.color = '#fbbf24';
+                    item.div.title = `${item.url} — 이전 시도 기록 존재 (작업 시 자동 스킵)`;
+                } else {
+                    alreadyRegisteredCount++;
+                    badge.textContent = '✅ 기등록·스킵';
+                    badge.style.background = 'rgba(16, 185, 129, 0.18)';
+                    badge.style.color = '#34d399';
+                    item.div.title = `${item.url} — 이미 등록/전송됨 (이중 등록 방지 자동 스킵)`;
+                }
+                item.div.appendChild(badge);
+            }
+            const autoSkipTotal = alreadyRegisteredCount + previouslyAttemptedCount;
+            const countDisplay = document.getElementById('url-count-display');
+            if (countDisplay && autoSkipTotal > 0) {
+                countDisplay.textContent = `${urls.length} URLs (자동 스킵 예정 ${autoSkipTotal}건)`;
+            }
+        } catch (_) { }
+    })();
 }
 
 async function handleFileUpload(e) {
@@ -8332,11 +8431,17 @@ async function handleFileUpload(e) {
             return !blacklist.some(domain => lowerUrl.includes(domain));
         });
 
-    campaignQueue = [...new Set(executionTargets)];
+    // [RC27] Canonical & tenant-safe site-level deduplication inside Uploaded URLs
+    const deduped = _dedupePopupUrlList(executionTargets);
+    campaignQueue = deduped.unique;
 
     totalTargets = campaignQueue.length;
     const countDisplay = document.getElementById('url-count-display');
-    if (countDisplay) countDisplay.textContent = `${totalTargets} URLs found`;
+    if (countDisplay) {
+        countDisplay.textContent = deduped.removedCount > 0
+            ? `${totalTargets} URLs found (중복 ${deduped.removedCount}건 제거)`
+            : `${totalTargets} URLs found`;
+    }
 
     const fileInfo = document.getElementById('file-info');
     if (fileInfo) fileInfo.classList.remove('hidden');
@@ -8344,7 +8449,7 @@ async function handleFileUpload(e) {
     await saveListToStorage(file.name, campaignQueue);
     renderUrlsPreview(campaignQueue);
     chrome.storage.local.set({ xpider_queue: campaignQueue, xpider_total: totalTargets, xpider_success: 0 });
-    addLog(`Loaded ${totalTargets} business URLs from ${rawSourceRows.length} source record(s) (${isCsv ? 'CSV logical records' : 'TXT lines'}).`, 'info');
+    addLog(`Loaded ${totalTargets} unique business URLs from ${rawSourceRows.length} source record(s) (${isCsv ? 'CSV logical records' : 'TXT lines'})${deduped.removedCount > 0 ? ` — ♻️ 중복 URL ${deduped.removedCount}건 자동 제거됨` : ''}.`, 'info');
 }
 
 /**
@@ -8428,8 +8533,9 @@ async function updateSavedListsUI() {
         `;
 
         div.onclick = async () => {
-            // Select this list
-            campaignQueue = [...list.urls];
+            // Select this list (apply RC27 canonical/site-level dedupe cleanly)
+            const dedupedSaved = _dedupePopupUrlList(list.urls);
+            campaignQueue = dedupedSaved.unique;
             totalTargets = campaignQueue.length;
             successCount = 0;
 
@@ -8437,14 +8543,18 @@ async function updateSavedListsUI() {
             div.classList.add('selected');
 
             const countDisplay = document.getElementById('url-count-display');
-            if (countDisplay) countDisplay.textContent = `${campaignQueue.length} URLs found`;
+            if (countDisplay) {
+                countDisplay.textContent = dedupedSaved.removedCount > 0
+                    ? `${campaignQueue.length} URLs found (중복 ${dedupedSaved.removedCount}건 제거)`
+                    : `${campaignQueue.length} URLs found`;
+            }
             document.getElementById('file-info').classList.remove('hidden');
             document.getElementById('status-box').classList.remove('hidden');
 
             // Show URLs Preview in UI
             renderUrlsPreview(campaignQueue);
 
-            addLog(`Loaded saved list: ${list.name} (${list.urls.length} URLs)`, 'info');
+            addLog(`Loaded saved list: ${list.name} (${campaignQueue.length} unique URLs${dedupedSaved.removedCount > 0 ? `, 중복 ${dedupedSaved.removedCount}건 제거` : ''})`, 'info');
             await chrome.storage.local.set({ xpider_queue: campaignQueue, xpider_success: 0, xpider_total: totalTargets });
         };
 
@@ -8599,29 +8709,50 @@ async function addSingleUrl() {
             return;
         }
 
-        // Add to ACTIVE queue
-        if (!campaignQueue.includes(url)) {
-            campaignQueue.push(url);
-            totalTargets = campaignQueue.length;
-            const countDisplay = document.getElementById('url-count-display');
-            if (countDisplay) {
-                const lang = document.getElementById('language-select')?.value || 'en';
-                const dict = i18nData ? (i18nData[lang] || i18nData['en'] || {}) : {};
-                const suffix = dict.remaining_suffix || 'URLs';
-                countDisplay.textContent = `${totalTargets} ${suffix}`;
-            }
-            const fileInfo = document.getElementById('file-info');
-            if (fileInfo) fileInfo.classList.remove('hidden');
-
-            // Show URLs Preview in UI for manually added items as well
-            renderUrlsPreview(campaignQueue);
-
-            // Sync active queue to storage so background can access if needed
-            chrome.storage.local.set({
-                xpider_queue: campaignQueue,
-                xpider_total: totalTargets
-            });
+        // [RC27] Canonical & tenant-safe duplicate check in ACTIVE queue + History & Ledger warning
+        const newKey = _getPopupUrlDedupeKey(url);
+        const alreadyInQueue = campaignQueue.some(existing => existing === url || (newKey && _getPopupUrlDedupeKey(existing) === newKey));
+        if (alreadyInQueue) {
+            addLog(`♻️ 이미 Uploaded URLs 목록에 포함된 중복 URL입니다 (추가 스킵): ${url}`, 'warning');
+            input.value = '';
+            return;
         }
+
+        let historyDupWarning = null;
+        try {
+            const hs = getPopupHistoryStore();
+            if (hs && typeof hs.checkDuplicateOrSuppressed === 'function') {
+                await hs.load();
+                const histCheck = hs.checkDuplicateOrSuppressed(url, { skipPreviouslyAttempted: true, matchBySiteHost: true });
+                if (histCheck && histCheck.blocked) {
+                    historyDupWarning = histCheck.reason === 'PREVIOUSLY_ATTEMPTED'
+                        ? '이전 시도 기록이 있는 URL입니다 (캠페인 실행 시 자동 스킵됨)'
+                        : '이미 History & Ledger에 등록된 사이트입니다 (이중 등록 방지로 작업 시 자동 스킵됨)';
+                }
+            }
+        } catch (_) { }
+
+        // Add to ACTIVE queue
+        campaignQueue.push(url);
+        totalTargets = campaignQueue.length;
+        const countDisplay = document.getElementById('url-count-display');
+        if (countDisplay) {
+            const lang = document.getElementById('language-select')?.value || 'en';
+            const dict = i18nData ? (i18nData[lang] || i18nData['en'] || {}) : {};
+            const suffix = dict.remaining_suffix || 'URLs';
+            countDisplay.textContent = `${totalTargets} ${suffix}`;
+        }
+        const fileInfo = document.getElementById('file-info');
+        if (fileInfo) fileInfo.classList.remove('hidden');
+
+        // Show URLs Preview in UI for manually added items as well
+        renderUrlsPreview(campaignQueue);
+
+        // Sync active queue to storage so background can access if needed
+        chrome.storage.local.set({
+            xpider_queue: campaignQueue,
+            xpider_total: totalTargets
+        });
 
         // [v1.2.1] NEW: Save to Permanent "Manual Entries" List
         const lang = document.getElementById('language-select')?.value || 'en';
@@ -8637,8 +8768,8 @@ async function addSingleUrl() {
             lists.unshift(manualList); // Put at top
         }
 
-        // Avoid duplicate in the manual list
-        if (!manualList.urls.includes(url)) {
+        // Avoid duplicate in the manual list (canonical key aware)
+        if (!manualList.urls.some(existing => existing === url || (newKey && _getPopupUrlDedupeKey(existing) === newKey))) {
             manualList.urls.push(url);
             manualList.date = new Date().toISOString();
         }
@@ -8648,7 +8779,11 @@ async function addSingleUrl() {
             await updateSavedListsUI();
         }
 
-        addLog(`Manual URL saved: ${url}`, 'info');
+        if (historyDupWarning) {
+            addLog(`⚠️ ${historyDupWarning}: ${url}`, 'warning');
+        } else {
+            addLog(`Manual URL saved: ${url}`, 'info');
+        }
         input.value = '';
     } catch (e) {
         console.error("[AddSingleUrl Error]", e);
@@ -9271,6 +9406,8 @@ async function launchCampaign(options = {}) {
                     source,
                     campaignMode: requestedCampaignMode
                 });
+            } else if (startRes?.error === 'ALL_TARGETS_ALREADY_PROCESSED_OR_DUPLICATE') {
+                alert(`⏭️ 중복/기등록 자동 스킵 안내\n\n${reason}`);
             } else {
                 alert(`Start rejected by background engine: ${reason}`);
             }
@@ -11527,9 +11664,17 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
         chrome.storage.onChanged.addListener((changes, area) => {
             if (area && area !== 'local') return;
-            if (changes.xpider_active_campaign_run_id || changes.xpider_isActive || changes.xpider_isPaused || changes.xpider_history_attempts || changes.xpider_history_rows) {
-                console.log('[HISTORY_SCOPE_REFRESH] trigger=' + Object.keys(changes).filter(k => /^xpider_(active_campaign_run_id|isActive|isPaused|history_attempts|history_rows)$/.test(k)).join(','));
+            if (changes.xpider_active_campaign_run_id || changes.xpider_isActive || changes.xpider_isPaused || changes.xpider_history_attempts || changes.xpider_history_rows || changes.xpider_history_targets) {
+                console.log('[HISTORY_SCOPE_REFRESH] trigger=' + Object.keys(changes).filter(k => /^xpider_(active_campaign_run_id|isActive|isPaused|history_attempts|history_rows|history_targets)$/.test(k)).join(','));
                 _renderHistoryPanel();
+                try {
+                    if (typeof renderLedgerUI === 'function') renderLedgerUI();
+                } catch (_) { }
+                try {
+                    if (Array.isArray(campaignQueue) && campaignQueue.length > 0 && (changes.xpider_history_attempts || changes.xpider_history_targets)) {
+                        renderUrlsPreview(campaignQueue);
+                    }
+                } catch (_) { }
             }
         });
     } catch (_) { }

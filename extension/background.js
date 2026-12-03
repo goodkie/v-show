@@ -606,6 +606,8 @@ let campaignState = {
     captchaEpoch: 1, // [Issue #6 R6.9E] Scoped solver epoch
     captchaEpochBlockedErrors: {}, // [Issue #6 R6.9E] Permanent/config error suppression per epoch
     visitedUrls: [],
+    visitedSiteKeys: [],
+    skipPreviouslyAttempted: true,
     successfulUrls: [],
     sessionId: 0,
     isLoopRunning: false,
@@ -7450,7 +7452,7 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
             return true;
 
         case 'CHECK_SUPPRESSION':
-            // [F8/P2A-3] Suppression check — normalize identity before lookup
+            // [F8/P2A-3 + RC27] Suppression & same-site duplicate check — normalize identity before lookup
             (async () => {
                 try {
                     if (!self.__xpiderHistoryStore) {
@@ -7459,8 +7461,22 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     }
                     // [F8] Normalize the raw URL to canonical identity before suppression lookup
                     const normalizedId = self.__xpiderHistoryStore.normalizeTargetIdentity(request.targetUrl);
-                    const isSup = self.__xpiderHistoryStore.isSuppressed(normalizedId || request.targetUrl);
-                    sendResponse({ success: true, isSuppressed: isSup, normalizedId });
+                    const dupCheck = typeof self.__xpiderHistoryStore.checkDuplicateOrSuppressed === 'function'
+                        ? self.__xpiderHistoryStore.checkDuplicateOrSuppressed(request.targetUrl, {
+                            skipPreviouslyAttempted: request.skipPreviouslyAttempted === true
+                        })
+                        : { blocked: self.__xpiderHistoryStore.isSuppressed(normalizedId || request.targetUrl), reason: null, matchType: null, siteKey: normalizedId };
+                    const isSup = self.__xpiderHistoryStore.isSuppressed(normalizedId || request.targetUrl) || Boolean(dupCheck && dupCheck.blocked);
+                    sendResponse({
+                        success: true,
+                        isSuppressed: isSup,
+                        blocked: Boolean(dupCheck && dupCheck.blocked),
+                        reason: dupCheck?.reason || null,
+                        matchType: dupCheck?.matchType || null,
+                        matchedTargetIdentity: dupCheck?.matchedTargetIdentity || null,
+                        siteKey: dupCheck?.siteKey || normalizedId,
+                        normalizedId
+                    });
                 } catch (err) {
                     sendResponse({ success: false, error: err.message });
                 }
@@ -7661,8 +7677,12 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
             (async () => {
                 try {
                     const StoreClass = self.EmailCollectorStore || (typeof EmailCollectorStore !== 'undefined' ? EmailCollectorStore : null);
-                    const store = self.__xpiderEmailStore || (StoreClass ? new StoreClass(chrome.storage.local) : null);
+                    const store = (StoreClass && typeof StoreClass.getInstance === 'function')
+                        ? StoreClass.getInstance(chrome.storage.local)
+                        : (self.__xpiderEmailStore || (StoreClass ? new StoreClass(chrome.storage.local) : null));
                     if (store) {
+                        self.__xpiderEmailStore = store;
+                        if (typeof store.init === 'function') await store.init();
                         const mode = request.mode || 'all';
                         const format = request.format || 'csv';
                         let content = '';
@@ -7692,13 +7712,49 @@ if (typeof global !== 'undefined') global.__dispatchBackgroundMessage = mainBack
 function normalizeUrl(url) {
     if (!url) return '';
     try {
-        const u = new URL(url);
-        // Remove hash, trailing slash on pathname, preserve query string, standardize lowercase
-        const path = u.pathname.replace(/\/$/, '');
-        return (u.origin + path + (u.search || '')).toLowerCase();
+        const raw = String(url).trim();
+        const prefixed = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw) ? raw : 'https://' + raw;
+        const u = new URL(prefixed);
+        const host = u.hostname.toLowerCase().replace(/^www\./, '');
+        const isLoopback = (host === '127.0.0.1' || host === 'localhost' || host === '::1');
+        const proto = isLoopback ? u.protocol.toLowerCase() : 'https:';
+        const port = u.port ? `:${u.port}` : '';
+        const path = (u.pathname || '/').replace(/\/+$/, '');
+        // Strip common tracking query params while preserving meaningful params
+        const cleanParams = new URLSearchParams();
+        for (const [k, v] of u.searchParams.entries()) {
+            const lk = k.toLowerCase();
+            if (lk.startsWith('utm_') || lk === 'fbclid' || lk === 'gclid' || lk === '_ga' || lk === 'mc_cid' || lk === 'mc_eid') {
+                continue;
+            }
+            cleanParams.append(k, v);
+        }
+        cleanParams.sort();
+        const q = cleanParams.toString();
+        return `${proto}//${host}${port}${path}${q ? '?' + q : ''}`.toLowerCase();
     } catch (e) {
         // [v14.0.0] Silent Fallback: Prevent crash if URL is malformed
-        return (url || '').split('#')[0].replace(/\/$/, '').toLowerCase();
+        return String(url || '').split('#')[0].replace(/\/+$/, '').toLowerCase();
+    }
+}
+
+function getTargetSiteDedupeKey(rawUrl, hsInstance = null) {
+    const hs = hsInstance || self.__xpiderHistoryStore || null;
+    if (hs && typeof hs.getSiteDedupeKey === 'function') {
+        const key = hs.getSiteDedupeKey(rawUrl);
+        if (key) return key;
+    }
+    const norm = normalizeUrl(rawUrl);
+    if (!norm) return '';
+    try {
+        const u = new URL(norm);
+        const host = u.hostname.toLowerCase().replace(/^www\./, '');
+        if (host === '127.0.0.1' || host === 'localhost' || host === '::1') {
+            return `url:${norm}`;
+        }
+        return `host:${host}`;
+    } catch (_) {
+        return `url:${norm}`;
     }
 }
 
@@ -7767,13 +7823,14 @@ async function startCampaignOrchestrator(queue, template, delayMs, fillDelayMs =
             logBg(null, "[Boot] CAPTCHA solver state reset (attempts=0, identity=null).", "debug");
         } catch (_) {}
 
-        // [Reliability R1] Queue Normalization & Skip Previously Attempted Filter
+        // [Reliability R1 + RC27] Queue Normalization, Tenant-Safe Same-Site Deduplication & Skip Previously Registered/Attempted Filter
         let executableQueue = [];
         let dupCount = 0;
         let suppressedCount = 0;
         let historySkippedCount = 0;
         const originalInputCount = Array.isArray(queue) ? queue.length : 0;
         const seenInBatch = new Set();
+        const seenSiteKeysInBatch = new Set();
         
         let hs = null;
         try {
@@ -7810,31 +7867,52 @@ async function startCampaignOrchestrator(queue, template, delayMs, fillDelayMs =
 
         for (const rawUrl of (Array.isArray(queue) ? queue : [])) {
             if (!rawUrl || typeof rawUrl !== 'string') continue;
-            const norm = (hs && typeof hs.normalizeTargetIdentity === 'function') ? (hs.normalizeTargetIdentity(rawUrl) || rawUrl) : rawUrl;
-            if (seenInBatch.has(norm)) {
+            const norm = (hs && typeof hs.normalizeTargetIdentity === 'function') ? (hs.normalizeTargetIdentity(rawUrl) || normalizeUrl(rawUrl) || rawUrl) : (normalizeUrl(rawUrl) || rawUrl);
+            const siteKey = getTargetSiteDedupeKey(rawUrl, hs);
+            if (seenInBatch.has(norm) || (siteKey && seenSiteKeysInBatch.has(siteKey))) {
                 dupCount++;
+                logBg(null, `♻️ [DuplicateSkip] Uploaded URLs 내 중복 URL 스킵: ${rawUrl} (key=${siteKey || norm})`, "info");
                 continue;
             }
             seenInBatch.add(norm);
+            if (siteKey) seenSiteKeysInBatch.add(siteKey);
 
-            // Bypass suppression only for authorized Owner Functional Test mode on loopback fixtures
-            if (!allowOwnerTestBypass && hs && typeof hs.isSuppressed === 'function' && hs.isSuppressed(norm)) {
-                suppressedCount++;
-                continue;
-            }
-
-            if (shouldSkipAttempted && hs && typeof hs.hasPriorAttempt === 'function' && hs.hasPriorAttempt(norm)) {
-                historySkippedCount++;
-                logBg(null, `⏭️ [HistorySkip] Skipping previously attempted target: ${norm}`, "info");
-                continue;
+            // Bypass suppression/history check ONLY for authorized Owner Functional Test mode on loopback fixtures
+            if (!allowOwnerTestBypass && hs) {
+                if (typeof hs.checkDuplicateOrSuppressed === 'function') {
+                    const dupCheck = hs.checkDuplicateOrSuppressed(rawUrl, {
+                        skipPreviouslyAttempted: shouldSkipAttempted,
+                        matchBySiteHost: true
+                    });
+                    if (dupCheck && dupCheck.blocked) {
+                        if (dupCheck.reason === 'PREVIOUSLY_ATTEMPTED') {
+                            historySkippedCount++;
+                            logBg(null, `⏭️ [HistorySkip] 기시도 URL 스킵: ${rawUrl} (matched=${dupCheck.matchedTargetIdentity || norm})`, "info");
+                        } else {
+                            suppressedCount++;
+                            logBg(null, `🚫 [AntiDoubleRegister] 기등록/중복 사이트 자동 스킵: ${rawUrl} (${dupCheck.reason}, matched=${dupCheck.matchedTargetIdentity || norm})`, "info");
+                        }
+                        continue;
+                    }
+                } else {
+                    if (typeof hs.isSuppressed === 'function' && hs.isSuppressed(norm)) {
+                        suppressedCount++;
+                        continue;
+                    }
+                    if (shouldSkipAttempted && typeof hs.hasPriorAttempt === 'function' && hs.hasPriorAttempt(norm)) {
+                        historySkippedCount++;
+                        logBg(null, `⏭️ [HistorySkip] Skipping previously attempted target: ${norm}`, "info");
+                        continue;
+                    }
+                }
             }
 
             executableQueue.push(rawUrl);
         }
 
-        logBg(null, `📊 [Queue Filter] Input: ${originalInputCount} | Duplicates: ${dupCount} | Suppressed: ${suppressedCount} | History-Attempted: ${historySkippedCount} | Executable: ${executableQueue.length}`, "info");
+        logBg(null, `📊 [Queue Filter] Input: ${originalInputCount} | Duplicates: ${dupCount} | Already-Registered/Suppressed: ${suppressedCount} | History-Attempted: ${historySkippedCount} | Executable: ${executableQueue.length}`, "info");
         if (executableQueue.length === 0 && originalInputCount > 0) {
-            logBg(null, `⚠️ [Queue Filter] All ${originalInputCount} targets were skipped (historySkipped=${historySkippedCount}, suppressed=${suppressedCount}). If re-testing, disable 'Skip Previously Attempted' or reset history suppression.`, "warning");
+            logBg(null, `⚠️ [Queue Filter] All ${originalInputCount} targets were skipped (duplicates=${dupCount}, registered/suppressed=${suppressedCount}, historySkipped=${historySkippedCount}). If intentionally re-sending, disable 'Skip Previously Attempted' or reset history suppression.`, "warning");
             
             // [Directive E: NO FALSE FINISHED STATE]
             campaignState.isActive = false;
@@ -7843,16 +7921,30 @@ async function startCampaignOrchestrator(queue, template, delayMs, fillDelayMs =
                 chrome.runtime.sendMessage({
                     action: 'OWNER_TEST_PRECONDITION_FAILED_ALL_FILTERED',
                     originalInputCount,
+                    dupCount,
                     historySkippedCount,
                     suppressedCount,
                     reason: 'All targets filtered out by history or suppression'
                 }).catch(() => {});
                 await removeOwnerTestNetworkGuard();
+                return {
+                    success: false,
+                    error: 'OWNER_TEST_PRECONDITION_FAILED_ALL_FILTERED',
+                    dupCount,
+                    suppressedCount,
+                    historySkippedCount,
+                    originalInputCount,
+                    reason: `All ${originalInputCount} targets were filtered out (duplicates=${dupCount}, historySkipped=${historySkippedCount}, suppressed=${suppressedCount})`
+                };
             }
             return {
                 success: false,
-                error: 'OWNER_TEST_PRECONDITION_FAILED_ALL_FILTERED',
-                reason: `All ${originalInputCount} targets were filtered out (historySkipped=${historySkippedCount}, suppressed=${suppressedCount})`
+                error: 'ALL_TARGETS_ALREADY_PROCESSED_OR_DUPLICATE',
+                dupCount,
+                suppressedCount,
+                historySkippedCount,
+                originalInputCount,
+                reason: `업로드된 ${originalInputCount}개 URL이 모두 이미 등록/처리되었거나 중복되어 자동 스킵되었습니다 (중복=${dupCount}, 기등록=${suppressedCount}, 기시도=${historySkippedCount}). 재발송이 필요하면 History & Ledger에서 선택 리셋 후 실행하세요.`
             };
         }
 
@@ -7885,8 +7977,11 @@ async function startCampaignOrchestrator(queue, template, delayMs, fillDelayMs =
         campaignState.counters.remaining = executableQueue.length;
         campaignState.counters.inProgress = 0;
         campaignState.counters.completed = 0;
-        campaignState.visitedUrls = []; 
-        campaignState.successfulUrls = []; 
+        campaignState.counters.skippedHistory = dupCount + suppressedCount + historySkippedCount;
+        campaignState.skipPreviouslyAttempted = shouldSkipAttempted;
+        campaignState.visitedUrls = [];
+        campaignState.visitedSiteKeys = [];
+        campaignState.successfulUrls = [];
         campaignState.captchaLedger = { detected: 0, pendingOwner: 0, autoSuccess: 0, autoFailure: 0, manualSuccess: 0, manualSkip: 0 };
         campaignState.captchaFailuresRecorded = new Set();
         campaignState.outcomeHistogram = {}; // [Directive #6632185580: Zero historical outcome leak on new run]
@@ -8089,7 +8184,11 @@ async function pauseCampaignOrchestrator(saveCheckpoint = true) {
             } else {
                 // Pure pre-submit PREPARING: target was not submitted. Re-queue and remove uncommitted attempt from ledger
                 const normUrl = normalizeUrl(effectiveAtt.url);
+                const requeueSiteKey = getTargetSiteDedupeKey(effectiveAtt.url, hs);
                 campaignState.visitedUrls = campaignState.visitedUrls.filter(u => u !== normUrl && u !== effectiveAtt.url);
+                if (Array.isArray(campaignState.visitedSiteKeys) && requeueSiteKey) {
+                    campaignState.visitedSiteKeys = campaignState.visitedSiteKeys.filter(k => k !== requeueSiteKey);
+                }
                 if (!campaignState.queue.includes(effectiveAtt.url)) {
                     campaignState.queue.unshift(effectiveAtt.url);
                 }
@@ -8169,6 +8268,8 @@ async function pauseCampaignOrchestrator(saveCheckpoint = true) {
             campaignRunId: campaignState.campaignRunId,
             remainingQueue: [...campaignState.queue],
             visitedUrls: [...campaignState.visitedUrls],
+            visitedSiteKeys: [...(campaignState.visitedSiteKeys || [])],
+            skipPreviouslyAttempted: campaignState.skipPreviouslyAttempted !== false,
             successfulUrls: [...campaignState.successfulUrls],
             successCount: campaignState.successCount,
             totalTargets: campaignState.totalTargets,
@@ -8260,8 +8361,12 @@ async function resumeCampaignOrchestrator(options = {}) {
         campaignState.runScopedDirectPrivacy = true;
     }
     campaignState.queue = [...checkpoint.remainingQueue];
+    const hsForResume = await getHistoryStoreInstance();
     const requeuedNorms = new Set(campaignState.queue.map(u => normalizeUrl(typeof u === 'string' ? u : (u?.url || ''))));
+    const requeuedSiteKeys = new Set(campaignState.queue.map(u => getTargetSiteDedupeKey(typeof u === 'string' ? u : (u?.url || ''), hsForResume)).filter(Boolean));
     campaignState.visitedUrls = [...(checkpoint.visitedUrls || [])].filter(u => !requeuedNorms.has(normalizeUrl(u)));
+    campaignState.visitedSiteKeys = [...(checkpoint.visitedSiteKeys || [])].filter(k => !requeuedSiteKeys.has(k));
+    campaignState.skipPreviouslyAttempted = checkpoint.skipPreviouslyAttempted !== undefined ? Boolean(checkpoint.skipPreviouslyAttempted) : true;
     campaignState.successfulUrls = [...(checkpoint.successfulUrls || [])];
     campaignState.successCount = checkpoint.successCount || 0;
     campaignState.totalTargets = checkpoint.totalTargets || campaignState.queue.length;
@@ -8766,15 +8871,64 @@ async function processNextCampaignTarget(loopSessionId, loopGeneration) {
 
             const currentUrl = campaignState.queue.shift();
             const normalized = normalizeUrl(currentUrl);
+            const targetUrl = currentUrl.startsWith('http') ? currentUrl : 'https://' + currentUrl;
+            const hsPreCheck = await getHistoryStoreInstance();
+            const siteKey = getTargetSiteDedupeKey(targetUrl, hsPreCheck);
+            if (!Array.isArray(campaignState.visitedSiteKeys)) campaignState.visitedSiteKeys = [];
 
-            if (campaignState.visitedUrls.includes(normalized)) {
-                logBg(null, `Skipping already visited target: ${currentUrl}`, "info");
+            // [RC27 Runtime In-Loop Duplicate & Anti-Double-Registration Guard]
+            // Prevents registering the same URL or same business domain twice during active campaign execution
+            let runtimeSkipReason = null;
+            let runtimeSkipDetail = null;
+            if (campaignState.visitedUrls.includes(normalized) || (siteKey && campaignState.visitedSiteKeys.includes(siteKey))) {
+                runtimeSkipReason = 'DUPLICATE_IN_RUN_SKIPPED';
+                runtimeSkipDetail = `already processed in current run (key=${siteKey || normalized})`;
+            } else if (!campaignState.ownerFunctionTestMode && hsPreCheck && typeof hsPreCheck.checkDuplicateOrSuppressed === 'function') {
+                const liveDup = hsPreCheck.checkDuplicateOrSuppressed(targetUrl, {
+                    skipPreviouslyAttempted: campaignState.skipPreviouslyAttempted !== false,
+                    matchBySiteHost: true
+                });
+                if (liveDup && liveDup.blocked) {
+                    runtimeSkipReason = liveDup.reason === 'PREVIOUSLY_ATTEMPTED'
+                        ? 'HISTORY_PREVIOUSLY_ATTEMPTED_SKIPPED'
+                        : 'ALREADY_REGISTERED_DUPLICATE_SKIPPED';
+                    runtimeSkipDetail = `${liveDup.reason} (matched=${liveDup.matchedTargetIdentity || normalized})`;
+                }
+            }
+
+            if (runtimeSkipReason) {
+                logBg(null, `⏭️ [DuplicateSkip] 중복/기등록 URL 작업중 자동 스킵: ${targetUrl} (${runtimeSkipReason}: ${runtimeSkipDetail})`, "info");
+                try {
+                    if (hsPreCheck && typeof hsPreCheck.recordAttempt === 'function') {
+                        const skipRec = await hsPreCheck.recordAttempt(targetUrl, {
+                            campaignRunId: campaignState.campaignRunId,
+                            status: 'SKIPPED',
+                            reason: runtimeSkipReason
+                        });
+                        const skipAttId = skipRec?.attemptId || skipRec?.attempt?.attemptId;
+                        if (skipAttId && typeof hsPreCheck.settleCanonicalAttempt === 'function') {
+                            await hsPreCheck.settleCanonicalAttempt(skipAttId, 'SKIPPED', runtimeSkipReason, {}, {
+                                campaignRunId: campaignState.campaignRunId,
+                                resultUrl: targetUrl,
+                                skipReason: runtimeSkipDetail
+                            });
+                        }
+                        await hsPreCheck.persist();
+                        await syncCampaignCountersFromLedger(hsPreCheck);
+                    } else {
+                        campaignState.counters.skipped = (campaignState.counters.skipped || 0) + 1;
+                        campaignState.counters.remaining = Math.max(0, campaignState.queue.length);
+                        await persistCounters();
+                        broadcastCounters();
+                    }
+                } catch (_) {}
                 orchestrationSettled = true;
                 releaseLease();
                 return processNextCampaignTarget(currentSession, campaignState.schedulerGeneration);
             }
+
             campaignState.visitedUrls.push(normalized);
-            const targetUrl = currentUrl.startsWith('http') ? currentUrl : 'https://' + currentUrl;
+            if (siteKey) campaignState.visitedSiteKeys.push(siteKey);
             let targetHost = 'unknown';
             try {
                 targetHost = new URL(targetUrl).hostname;
@@ -9690,15 +9844,26 @@ async function orchestrateSending(urlInput, template, abortSignal = null, execut
 
     const _getHistoryStore = getHistoryStoreInstance;
 
-    // [F8] Step 1: Normalize identity and perform suppression check BEFORE any side effect
+    // [F8 + RC27] Step 1: Normalize identity and perform suppression / same-site anti-double-registration check BEFORE any side effect
     // Fail-closed on error: if check throws, abort before tab open!
     let _canonicalId;
     try {
         const hs = await _getHistoryStore();
         _canonicalId = hs.normalizeTargetIdentity(targetUrl);
-        if (hs.isSuppressed(_canonicalId || targetUrl)) {
-            logBg(null, `🚫 [F8-Suppression] ${targetUrl} is suppressed — aborting before tab open.`, 'warning');
-            return { success: false, reasonCode: 'SUPPRESSED', error: 'Target is suppressed' };
+        if (!campaignState.ownerFunctionTestMode) {
+            if (typeof hs.checkDuplicateOrSuppressed === 'function') {
+                const dupCheck = hs.checkDuplicateOrSuppressed(targetUrl, {
+                    skipPreviouslyAttempted: false,
+                    matchBySiteHost: true
+                });
+                if (dupCheck && dupCheck.blocked) {
+                    logBg(null, `🚫 [F8-AntiDoubleRegister] ${targetUrl} already registered/suppressed (${dupCheck.reason}, matched=${dupCheck.matchedTargetIdentity || _canonicalId}) — aborting before tab open.`, 'warning');
+                    return { success: false, reasonCode: 'SUPPRESSED', error: `Target is suppressed (${dupCheck.reason})` };
+                }
+            } else if (hs.isSuppressed(_canonicalId || targetUrl)) {
+                logBg(null, `🚫 [F8-Suppression] ${targetUrl} is suppressed — aborting before tab open.`, 'warning');
+                return { success: false, reasonCode: 'SUPPRESSED', error: 'Target is suppressed' };
+            }
         }
     } catch (hsErr) {
         logBg(null, `❌ [F8-Suppression] check failed: ${hsErr.message} — aborting to fail closed.`, 'error');
@@ -11178,7 +11343,10 @@ if (typeof module !== 'undefined' && module.exports) {
         resolveManualHoldHandshake,
         evaluateManualHoldEvidence,
         settledManualHoldAttempts,
-        validateActiveExecution
+        validateActiveExecution,
+        normalizeUrl,
+        getTargetSiteDedupeKey,
+        orchestrateSending
     };
 }
 
@@ -11187,6 +11355,9 @@ if (typeof self !== 'undefined') {
     self.pauseCampaignOrchestrator = pauseCampaignOrchestrator;
     self.startCampaignOrchestrator = startCampaignOrchestrator;
     self.resumeCampaignOrchestrator = resumeCampaignOrchestrator;
+    self.orchestrateSending = orchestrateSending;
+    self.normalizeUrl = normalizeUrl;
+    self.getTargetSiteDedupeKey = getTargetSiteDedupeKey;
     self.installOwnerTestNetworkGuard = installOwnerTestNetworkGuard;
     self.removeOwnerTestNetworkGuard = removeOwnerTestNetworkGuard;
     self.reconcileOwnerTestNetworkGuardOnBoot = reconcileOwnerTestNetworkGuardOnBoot;
