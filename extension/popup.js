@@ -1175,34 +1175,174 @@ function bindCriticalControls() {
     return { startBound, saveBound };
 }
 
+function _escapeAssistHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
+function _renderAssistFieldSummary(holdState, fillFeedbackOverride = null) {
+    const summaryEl = document.getElementById('sp-assist-field-summary');
+    if (!summaryEl) return;
+    const isSemiAuto = (holdState && holdState.campaignMode === 'SEMI_AUTO');
+    const fillRes = fillFeedbackOverride || (holdState && holdState.fillFeedback) || null;
+    const chalStr = (holdState && holdState.challengeStatus) || 'NONE';
+
+    if (fillRes) {
+        if (fillRes.isCrossOrigin || fillRes.fieldsDetected === 0) {
+            summaryEl.innerHTML = `
+                <div style="color:#fca5a5;font-weight:700;">🚫 Auto-Fill Unavailable: 0 fields verified</div>
+                <div style="color:#fecaca;font-size:10px;margin-top:2px;">${_escapeAssistHtml(fillRes.reason || 'Form is hosted in an external cross-origin frame.')}</div>
+                <div style="margin-top:4px;">🧩 <strong>Challenge Status:</strong> <span id="sp-assist-challenge-status" style="color:#fbbf24;">${_escapeAssistHtml(chalStr)}</span></div>`;
+            return;
+        }
+        if (fillRes.fieldsFilled > 0) {
+            summaryEl.innerHTML = `
+                <div style="color:#4ade80;font-weight:700;">✅ Applied Template: ${Number(fillRes.fieldsFilled)} filled, ${Number(fillRes.fieldsSkipped || 0)} skipped, ${Number(fillRes.fieldsBlocked || 0)} blocked</div>
+                <div style="color:#a7f3d0;font-size:10px;margin-top:2px;">Form has NOT been submitted. Review and submit on the left tab, then confirm below.</div>
+                <div style="margin-top:4px;">🧩 <strong>Challenge Status:</strong> <span id="sp-assist-challenge-status" style="color:#fbbf24;">${_escapeAssistHtml(chalStr)}</span></div>`;
+            return;
+        }
+        summaryEl.innerHTML = `
+            <div style="color:#fbbf24;font-weight:700;">⚠️ Fill Incomplete</div>
+            <div style="color:#fef08a;font-size:10px;margin-top:2px;">${_escapeAssistHtml(fillRes.reason || 'No compatible fields matched.')}</div>
+            <div style="margin-top:4px;">🧩 <strong>Challenge Status:</strong> <span id="sp-assist-challenge-status" style="color:#fbbf24;">${_escapeAssistHtml(chalStr)}</span></div>`;
+        return;
+    }
+
+    const fieldCount = (holdState && Number.isFinite(Number(holdState.fieldCount))) ? Number(holdState.fieldCount) : null;
+    const isCrossOrigin = Boolean(holdState && (holdState.isCrossOrigin || holdState.validationReason === 'EXTERNAL_CROSS_ORIGIN_FORM'));
+    const isUnavailable = Boolean(holdState && (holdState.isUnavailable || isCrossOrigin || fieldCount === 0));
+    const isValHold = Boolean(holdState && holdState.validationFailed);
+
+    if (isUnavailable) {
+        const detail = isCrossOrigin
+            ? 'Form is hosted in an external cross-origin frame and cannot be automated.'
+            : (holdState?.validationReason || 'No automatable form found.');
+        summaryEl.innerHTML = `
+            <div style="color:#fca5a5;font-weight:700;">🚫 Auto-Fill Unavailable: 0 fields verified</div>
+            <div style="color:#fecaca;font-size:10px;margin-top:2px;">${_escapeAssistHtml(detail)} Please review or submit manually on the page.</div>
+            <div style="margin-top:4px;">🧩 <strong>Challenge Status:</strong> <span id="sp-assist-challenge-status" style="color:#fbbf24;">${_escapeAssistHtml(chalStr)}</span></div>`;
+    } else {
+        const fieldsText = fieldCount !== null
+            ? (isValHold ? `${fieldCount} fields prepared (attention needed)` : `${fieldCount} fields verified ✓`)
+            : (isValHold ? 'Attention needed — review page fields' : 'Prepared for review');
+        const fieldsColor = isValHold ? '#fbbf24' : '#4ade80';
+        const helperText = isSemiAuto
+            ? 'Review and resolve page status on the left tab, then select an action below.'
+            : 'Submit the form on the page when ready, then click I Registered — Continue.';
+        summaryEl.innerHTML = `
+            <div>📋 <strong>Fields Prepared:</strong> <span id="sp-assist-fields-status" style="color:${fieldsColor};">${_escapeAssistHtml(fieldsText)}</span></div>
+            <div>🧩 <strong>Challenge Status:</strong> <span id="sp-assist-challenge-status" style="color:#fbbf24;">${_escapeAssistHtml(chalStr)}</span></div>
+            <div id="sp-assist-helper-note" style="color:#cbd5e1;font-size:10px;margin-top:3px;">${_escapeAssistHtml(helperText)}</div>`;
+    }
+}
+
 function renderSidePanelAssistanceCard(holdState) {
     const card = document.getElementById('side-panel-assistance-card');
     if (!card) return;
-    if (!holdState || !holdState.active || currentCampaignMode === 'AUTO' || holdState.campaignMode === 'AUTO') {
+    if (!holdState || !holdState.active || holdState.campaignMode === 'AUTO') {
         card.style.display = 'none';
         card.classList.add('hidden');
         return;
     }
+
+    const wasHidden = card.style.display === 'none' || card.classList.contains('hidden');
+    const isSemiAuto = holdState.campaignMode === 'SEMI_AUTO';
+    if (holdState.campaignMode && holdState.campaignMode !== 'AUTO') {
+        currentCampaignMode = holdState.campaignMode;
+    }
+
+    card.dataset.mode = isSemiAuto ? 'SEMI_AUTO' : 'MANUAL';
+    card.style.background = isSemiAuto ? '#1e1b4b' : '#0f172a';
+    card.style.borderColor = isSemiAuto ? '#a855f7' : '#38bdf8';
+    card.style.boxShadow = isSemiAuto ? '0 6px 20px rgba(124, 58, 237, 0.35)' : '0 6px 20px rgba(2, 132, 199, 0.35)';
     card.style.display = 'block';
     card.classList.remove('hidden');
+
+    const modeBadge = document.getElementById('sp-assist-mode-badge');
+    const hostLabelEl = document.getElementById('sp-assist-host-label');
     const stageBadge = document.getElementById('sp-assist-stage-badge');
+    const valBanner = document.getElementById('sp-assist-validation-banner');
     const reasonEl = document.getElementById('sp-assist-reason');
     const urlEl = document.getElementById('sp-assist-url');
+    const confirmBtn = document.getElementById('sp-assist-confirm-btn');
+    const retryBtn = document.getElementById('sp-assist-retry-btn');
+    const unknownBtn = document.getElementById('sp-assist-unknown-btn');
+    const skipBtn = document.getElementById('sp-assist-skip-btn');
+
+    if (modeBadge) {
+        modeBadge.textContent = isSemiAuto ? '⚡ SEMI-AUTO — OPERATOR ASSISTANCE' : '🖐️ MANUAL MODE — HOLD FOR REGISTRATION';
+        modeBadge.style.background = isSemiAuto ? '#7c3aed' : '#0284c7';
+    }
+    if (hostLabelEl) {
+        let h = holdState.hostLabel || '';
+        if (!h && (holdState.url || holdState.initialHoldUrl)) {
+            try { h = new URL(holdState.url || holdState.initialHoldUrl).hostname; } catch (_) { h = ''; }
+        }
+        hostLabelEl.textContent = h || 'target';
+        hostLabelEl.title = h || (holdState.url || '');
+    }
     if (stageBadge) {
         stageBadge.textContent = holdState.stage || 'HOLD ACTIVE';
+        stageBadge.style.color = isSemiAuto ? '#c084fc' : '#38bdf8';
+    }
+
+    const showValidationBanner = Boolean(holdState.validationFailed || holdState.validationReason);
+    if (valBanner) {
+        valBanner.style.display = showValidationBanner ? 'block' : 'none';
     }
     if (reasonEl) {
-        const modeLabel = (holdState.campaignMode === 'SEMI_AUTO') ? '⚡ Semi-Auto Hold' : '🖐️ Manual Hold';
-        const reasonText = holdState.validationReason || (holdState.validationFailed ? 'Validation Failed' : 'Awaiting Operator Confirmation');
+        const reasonText = holdState.validationReason || (holdState.validationFailed ? 'REQUIRED_FIELDS_UNRESOLVED' : 'Awaiting Operator Confirmation');
         const unresolved = (holdState.unresolvedFields && holdState.unresolvedFields.length > 0)
             ? ` (Unresolved: ${holdState.unresolvedFields.join(', ')})`
             : '';
-        reasonEl.textContent = `${modeLabel}: ${reasonText}${unresolved}`;
+        reasonEl.textContent = `⚠️ Operator Action Needed: ${reasonText}${unresolved} — please review/complete remaining fields on the page before submitting.`;
     }
+
+    _renderAssistFieldSummary(holdState);
+
     if (urlEl) {
-        urlEl.textContent = holdState.url || holdState.initialHoldUrl || 'Current target';
+        const fullUrl = holdState.url || holdState.initialHoldUrl || 'Current target';
+        urlEl.textContent = fullUrl;
+        urlEl.title = fullUrl;
     }
+
+    const retryCount = Number.isFinite(Number(holdState.retryCount)) ? Number(holdState.retryCount) : 0;
+    const maxRetries = Number.isFinite(Number(holdState.maxRetries)) ? Number(holdState.maxRetries) : 3;
+    if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.style.opacity = '1';
+        confirmBtn.textContent = isSemiAuto ? '✅ Confirm Verified Receipt' : '✅ I Registered — Continue';
+    }
+    if (retryBtn) {
+        const atLimit = retryCount >= maxRetries;
+        retryBtn.disabled = atLimit;
+        retryBtn.style.opacity = atLimit ? '0.55' : '1';
+        retryBtn.textContent = atLimit
+            ? `🔄 Max Retries (${retryCount}/${maxRetries})`
+            : (isSemiAuto ? `🔄 Recheck / Retry (${retryCount}/${maxRetries})` : `🔄 Retry / Edit (${retryCount}/${maxRetries})`);
+    }
+    if (unknownBtn) {
+        unknownBtn.style.display = isSemiAuto ? 'block' : 'none';
+        unknownBtn.disabled = false;
+        unknownBtn.style.opacity = '1';
+    }
+    if (skipBtn) {
+        skipBtn.disabled = false;
+        skipBtn.style.opacity = '1';
+        skipBtn.style.gridColumn = isSemiAuto ? 'span 2' : 'auto';
+        skipBtn.textContent = isSemiAuto ? '⏭️ Skip Target' : '⏭️ Skip';
+    }
+
     updatePersistentModeHud(holdState.campaignMode || currentCampaignMode, 'HOLD', holdState.url || holdState.initialHoldUrl, undefined);
+
+    if (wasHidden) {
+        try { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) { }
+    }
 }
 
 function bindSidePanelAssistanceControls() {
@@ -1218,12 +1358,31 @@ function bindSidePanelAssistanceControls() {
         } catch (_) { return null; }
     };
 
+    const setActionButtonsBusy = (busy) => {
+        ['sp-assist-confirm-btn', 'sp-assist-unknown-btn', 'sp-assist-skip-btn'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.disabled = busy;
+                el.style.opacity = busy ? '0.6' : '1';
+            }
+        });
+    };
+
+    const focusTabBtn = document.getElementById('sp-assist-focus-tab-btn');
     const autofillBtn = document.getElementById('sp-assist-autofill-btn');
     const confirmBtn = document.getElementById('sp-assist-confirm-btn');
     const retryBtn = document.getElementById('sp-assist-retry-btn');
     const unknownBtn = document.getElementById('sp-assist-unknown-btn');
     const skipBtn = document.getElementById('sp-assist-skip-btn');
     const stopBtn = document.getElementById('sp-assist-stop-btn');
+
+    if (focusTabBtn) {
+        focusTabBtn.addEventListener('click', async () => {
+            const hold = await getHoldState();
+            if (!hold || !hold.tabId || typeof chrome === 'undefined' || !chrome.runtime) return;
+            chrome.runtime.sendMessage({ action: 'FOCUS_HOLD_TAB', tabId: hold.tabId });
+        });
+    }
 
     if (autofillBtn) {
         autofillBtn.addEventListener('click', async () => {
@@ -1235,46 +1394,48 @@ function bindSidePanelAssistanceControls() {
             chrome.tabs.sendMessage(hold.tabId, { action: 'EXECUTE_AUTOFILL_NOW', template: tpl }, (resp) => {
                 autofillBtn.disabled = false;
                 autofillBtn.textContent = '🪄 Auto-Fill Form Now / Apply Template';
-                const reasonEl = document.getElementById('sp-assist-reason');
                 if (chrome.runtime.lastError || !resp) {
-                    if (reasonEl) reasonEl.textContent = `Auto-fill error: ${chrome.runtime.lastError ? chrome.runtime.lastError.message : 'No response from tab'}`;
+                    _renderAssistFieldSummary(hold, {
+                        isCrossOrigin: false,
+                        fieldsDetected: 0,
+                        fieldsFilled: 0,
+                        reason: chrome.runtime.lastError ? chrome.runtime.lastError.message : 'No response from target tab'
+                    });
                     return;
                 }
-                if (reasonEl) {
-                    if (resp.isCrossOrigin || resp.fieldsDetected === 0) {
-                        reasonEl.textContent = `🚫 Auto-fill Unavailable: 0 fields verified (${resp.reason || 'Form is in external cross-origin frame'})`;
-                    } else if (resp.fieldsFilled > 0) {
-                        reasonEl.textContent = `✅ Applied Template: ${resp.fieldsFilled} filled, ${resp.fieldsSkipped || 0} skipped, ${resp.fieldsBlocked || 0} blocked. (Form NOT submitted)`;
-                    } else {
-                        reasonEl.textContent = `⚠️ Auto-fill: 0 fields matched (${resp.reason || 'None compatible'})`;
-                    }
-                }
+                _renderAssistFieldSummary(hold, resp);
             });
         });
     }
 
+    const triggerOrResolveAction = async (actionType) => {
+        const hold = await getHoldState();
+        if (!hold) return;
+        setActionButtonsBusy(true);
+        const runBgFallback = () => {
+            chrome.runtime.sendMessage({
+                action: 'RESOLVE_SIDE_PANEL_MANUAL_ACTION',
+                decision: actionType,
+                hold
+            }, () => {
+                setActionButtonsBusy(false);
+            });
+        };
+        if (hold.tabId && typeof chrome !== 'undefined' && chrome.tabs) {
+            chrome.tabs.sendMessage(hold.tabId, { action: 'TRIGGER_MANUAL_ACTION', actionType }, (resp) => {
+                if (chrome.runtime.lastError || !resp || !resp.success) {
+                    runBgFallback();
+                } else {
+                    setActionButtonsBusy(false);
+                }
+            });
+        } else {
+            runBgFallback();
+        }
+    };
+
     if (confirmBtn) {
-        confirmBtn.addEventListener('click', async () => {
-            const hold = await getHoldState();
-            if (!hold) return;
-            if (hold.tabId && typeof chrome !== 'undefined' && chrome.tabs) {
-                chrome.tabs.sendMessage(hold.tabId, { action: 'TRIGGER_MANUAL_ACTION', actionType: 'REGISTERED_CONTINUE' }, (resp) => {
-                    if (chrome.runtime.lastError || !resp || !resp.success) {
-                        chrome.runtime.sendMessage({
-                            action: 'MANUAL_HOLD_RESOLVE',
-                            decision: 'REGISTERED_CONTINUE',
-                            tabId: hold.tabId,
-                            attemptId: hold.attemptId,
-                            targetToken: hold.targetToken,
-                            campaignRunId: hold.campaignRunId,
-                            sessionId: hold.sessionId,
-                            url: hold.url,
-                            initialHoldUrl: hold.initialHoldUrl
-                        });
-                    }
-                });
-            }
-        });
+        confirmBtn.addEventListener('click', () => triggerOrResolveAction('REGISTERED_CONTINUE'));
     }
 
     if (retryBtn) {
@@ -1285,6 +1446,16 @@ function bindSidePanelAssistanceControls() {
                 chrome.tabs.sendMessage(hold.tabId, { action: 'TRIGGER_MANUAL_ACTION', actionType: 'RETRY_EDIT' }, (resp) => {
                     if (chrome.runtime.lastError || !resp || !resp.success) {
                         chrome.tabs.reload(hold.tabId);
+                        return;
+                    }
+                    if (resp.result && typeof resp.result === 'object') {
+                        const nextHold = {
+                            ...hold,
+                            retryCount: Number.isFinite(Number(resp.result.retryCount)) ? Number(resp.result.retryCount) : (Number(hold.retryCount || 0) + 1),
+                            maxRetries: Number.isFinite(Number(resp.result.maxRetries)) ? Number(resp.result.maxRetries) : Number(hold.maxRetries || 3),
+                            ...(resp.result.challengeStatus ? { challengeStatus: resp.result.challengeStatus } : {})
+                        };
+                        renderSidePanelAssistanceCard(nextHold);
                     }
                 });
             }
@@ -1292,57 +1463,19 @@ function bindSidePanelAssistanceControls() {
     }
 
     if (unknownBtn) {
-        unknownBtn.addEventListener('click', async () => {
-            const hold = await getHoldState();
-            if (!hold) return;
-            if (hold.tabId && typeof chrome !== 'undefined' && chrome.tabs) {
-                chrome.tabs.sendMessage(hold.tabId, { action: 'TRIGGER_MANUAL_ACTION', actionType: 'MARK_UNKNOWN' }, (resp) => {
-                    if (chrome.runtime.lastError || !resp || !resp.success) {
-                        chrome.runtime.sendMessage({
-                            action: 'MANUAL_HOLD_RESOLVE',
-                            decision: 'MARK_UNKNOWN',
-                            tabId: hold.tabId,
-                            attemptId: hold.attemptId,
-                            targetToken: hold.targetToken,
-                            campaignRunId: hold.campaignRunId,
-                            sessionId: hold.sessionId,
-                            url: hold.url,
-                            initialHoldUrl: hold.initialHoldUrl
-                        });
-                    }
-                });
-            }
-        });
+        unknownBtn.addEventListener('click', () => triggerOrResolveAction('MARK_UNKNOWN'));
     }
 
     if (skipBtn) {
-        skipBtn.addEventListener('click', async () => {
-            const hold = await getHoldState();
-            if (!hold) return;
-            if (hold.tabId && typeof chrome !== 'undefined' && chrome.tabs) {
-                chrome.tabs.sendMessage(hold.tabId, { action: 'TRIGGER_MANUAL_ACTION', actionType: 'SKIP' }, (resp) => {
-                    if (chrome.runtime.lastError || !resp || !resp.success) {
-                        chrome.runtime.sendMessage({
-                            action: 'MANUAL_HOLD_RESOLVE',
-                            decision: 'SKIP',
-                            tabId: hold.tabId,
-                            attemptId: hold.attemptId,
-                            targetToken: hold.targetToken,
-                            campaignRunId: hold.campaignRunId,
-                            sessionId: hold.sessionId,
-                            url: hold.url,
-                            initialHoldUrl: hold.initialHoldUrl
-                        });
-                    }
-                });
-            }
-        });
+        skipBtn.addEventListener('click', () => triggerOrResolveAction('SKIP'));
     }
 
     if (stopBtn) {
         stopBtn.addEventListener('click', async () => {
             if (typeof chrome !== 'undefined' && chrome.runtime) {
-                chrome.runtime.sendMessage({ action: 'STOP_AND_SAVE_CAMPAIGN' });
+                chrome.runtime.sendMessage({ action: 'STOP_AND_SAVE_CAMPAIGN' }, () => {
+                    renderSidePanelAssistanceCard(null);
+                });
             }
         });
     }
@@ -1818,6 +1951,8 @@ async function hydrateSettings(overrideV2Store = null) {
             }
         } catch (_) { }
 
+        let _localForceProxyDisconnected = false;
+
         // [P0 Actionable Privacy Block Decision Modal & Handlers]
         window.showPrivacyBlockDecisionModal = function (data = {}) {
             const { reason, userMessage, actionSection, source, campaignMode } = data;
@@ -1833,6 +1968,8 @@ async function hydrateSettings(overrideV2Store = null) {
             const codeEl = document.getElementById('privacy-block-reason-code');
             if (codeEl) codeEl.textContent = `Reason Code: ${reason || 'PRIVACY_START_BLOCKED'}`;
 
+            const btnConnectProxy = document.getElementById('privacy-block-action-connect-proxy');
+            const btnDisconnectProxy = document.getElementById('privacy-block-action-disconnect-proxy');
             const btnSetupEgress = document.getElementById('privacy-block-action-setup-egress');
             const btnOverride = document.getElementById('privacy-block-action-override');
             const btnRetry = document.getElementById('privacy-block-action-retry');
@@ -1840,6 +1977,54 @@ async function hydrateSettings(overrideV2Store = null) {
             const btnCancel = document.getElementById('privacy-block-action-cancel');
             const btnCompanion = document.getElementById('privacy-block-action-companion');
             const btnProxy = document.getElementById('privacy-block-action-proxy');
+
+            if (btnConnectProxy) {
+                btnConnectProxy.disabled = false;
+                btnConnectProxy.onclick = async () => {
+                    btnConnectProxy.disabled = true;
+                    const origHtml = btnConnectProxy.innerHTML;
+                    btnConnectProxy.textContent = '⏳ 프록시 연결 및 출구 IP 검증 중...';
+                    try {
+                        const res = (typeof window.xpiderConnectPrivacyProxy === 'function')
+                            ? await window.xpiderConnectPrivacyProxy()
+                            : null;
+                        if (res && res.success) {
+                            privacyBlockModal.style.display = 'none';
+                            privacyBlockModal.classList.add('hidden');
+                            await launchCampaign({ source: source || 'USER_START_BUTTON', campaignMode: campaignMode || currentCampaignMode || 'AUTO' });
+                        }
+                    } finally {
+                        btnConnectProxy.disabled = false;
+                        btnConnectProxy.innerHTML = origHtml;
+                    }
+                };
+            }
+
+            if (btnDisconnectProxy) {
+                btnDisconnectProxy.disabled = false;
+                btnDisconnectProxy.onclick = async () => {
+                    btnDisconnectProxy.disabled = true;
+                    const origHtml = btnDisconnectProxy.innerHTML;
+                    btnDisconnectProxy.textContent = '⏳ 프록시 연결 끊는 중...';
+                    try {
+                        const res = (typeof window.xpiderDisconnectPrivacyProxy === 'function')
+                            ? await window.xpiderDisconnectPrivacyProxy()
+                            : null;
+                        privacyBlockModal.style.display = 'none';
+                        privacyBlockModal.classList.add('hidden');
+                        if (res && res.success && !res.controlledByOtherExtension) {
+                            await launchCampaign({
+                                source: source || 'USER_START_BUTTON',
+                                campaignMode: campaignMode || currentCampaignMode || 'AUTO',
+                                runScopedDirectPrivacy: true
+                            });
+                        }
+                    } finally {
+                        btnDisconnectProxy.disabled = false;
+                        btnDisconnectProxy.innerHTML = origHtml;
+                    }
+                };
+            }
 
             if (btnSetupEgress) {
                 btnSetupEgress.onclick = () => {
@@ -1945,19 +2130,31 @@ async function hydrateSettings(overrideV2Store = null) {
                 }
 
                 if (privPill) {
-                    const st = await chrome.storage.local.get(['xpider_privacy_config', 'xpider_strict_privacy']);
+                    const st = await chrome.storage.local.get([
+                        'xpider_privacy_config',
+                        'xpider_strict_privacy',
+                        'xpider_proxy_disconnected_by_owner',
+                        'xpider_run_scoped_direct_privacy'
+                    ]);
                     const privCfg = st.xpider_privacy_config || {};
                     const isStrict = st.xpider_strict_privacy !== undefined ? st.xpider_strict_privacy : (privCfg.failClosed !== false);
+                    const isOwnerDisconnected = Boolean(_localForceProxyDisconnected || st.xpider_proxy_disconnected_by_owner);
 
-                    if (!isStrict || privCfg.enabled === false) {
-                        privPill.textContent = 'PRIVACY: DIRECT (NORMAL)';
+                    if (isOwnerDisconnected || privCfg.enabled === false || (!isStrict && privCfg.transportMode === 'DIRECT')) {
+                        privPill.textContent = isOwnerDisconnected ? '🔌 PRIVACY: DIRECT (프록시 해제됨)' : 'PRIVACY: DIRECT (NORMAL)';
                         privPill.style.color = '#38bdf8';
+                        if (typeof window.syncProxyConnectionControlUI === 'function') {
+                            window.syncProxyConnectionControlUI({ connected: false, disconnectedByOwner: isOwnerDisconnected });
+                        }
                     } else {
                         chrome.runtime.sendMessage({ action: 'GET_PRIVACY_GATEWAY_STATE' }, (res) => {
                             if (chrome.runtime.lastError || !res || !res.success) {
                                 const err = (res && res.error) || (chrome.runtime.lastError && chrome.runtime.lastError.message) || 'RELAY_OFFLINE';
                                 privPill.textContent = `PRIVACY: BLOCKED — ${err}`;
                                 privPill.style.color = '#f87171';
+                                if (typeof window.syncProxyConnectionControlUI === 'function') {
+                                    window.syncProxyConnectionControlUI({ connected: false, disconnectedByOwner: false });
+                                }
                                 return;
                             }
                             if (res.state?.egressMonitor && typeof window.updateEgressIpMonitorUI === 'function') {
@@ -1966,6 +2163,9 @@ async function hydrateSettings(overrideV2Store = null) {
                             if (res.state?.isGateReady) {
                                 privPill.textContent = `PRIVACY: READY (${res.state.mode || 'ENFORCED'})`;
                                 privPill.style.color = '#22c55e';
+                                if (typeof window.syncProxyConnectionControlUI === 'function') {
+                                    window.syncProxyConnectionControlUI({ connected: true, disconnectedByOwner: false });
+                                }
                             } else if (res.state?.lastPreflight?.verifying || res.state?.lastPreflight?.provisional) {
                                 privPill.textContent = `PRIVACY: VERIFYING...`;
                                 privPill.style.color = '#38bdf8';
@@ -1973,6 +2173,9 @@ async function hydrateSettings(overrideV2Store = null) {
                                 const reason = res.state?.failureReason || 'RELAY_OFFLINE';
                                 privPill.textContent = `PRIVACY: BLOCKED — ${reason}`;
                                 privPill.style.color = '#f87171';
+                                if (typeof window.syncProxyConnectionControlUI === 'function') {
+                                    window.syncProxyConnectionControlUI({ connected: false, disconnectedByOwner: false });
+                                }
                             }
                         });
 
@@ -2012,7 +2215,10 @@ async function hydrateSettings(overrideV2Store = null) {
             const decodoInactive = !decodoStatusStr || ['NOT_SELECTED', 'OFF_BY_OWNER', 'NOT_CONFIGURED', 'UNCONFIGURED'].includes(decodoStatusStr);
             const decodoSelectedUnverified = !decodoInactive && !decodoIsGood && !isBlocked;
             if (dot) {
-                if (isBlocked) {
+                if (_localForceProxyDisconnected) {
+                    dot.style.background = '#38bdf8';
+                    dot.title = 'Proxy disconnected (DIRECT mode)';
+                } else if (isBlocked) {
                     dot.style.background = '#ef4444';
                     dot.title = 'Route blocked / 407 error';
                 } else if (decodoSelectedUnverified) {
@@ -2031,8 +2237,13 @@ async function hydrateSettings(overrideV2Store = null) {
             }
 
             if (routeLabel) {
-                routeLabel.textContent = 'ROUTE: ' + route;
-                routeLabel.style.color = isRouteVerified ? '#38bdf8' : (isBlocked ? '#f87171' : '#cbd5e1');
+                if (_localForceProxyDisconnected) {
+                    routeLabel.textContent = 'ROUTE: DIRECT';
+                    routeLabel.style.color = '#38bdf8';
+                } else {
+                    routeLabel.textContent = 'ROUTE: ' + route;
+                    routeLabel.style.color = isRouteVerified ? '#38bdf8' : (isBlocked ? '#f87171' : '#cbd5e1');
+                }
             }
 
             const activeDisplayIp = showExact
@@ -2040,7 +2251,7 @@ async function hydrateSettings(overrideV2Store = null) {
                 : (bExit.observedIpMasked || data.activeRoute?.egressIpMasked || '...');
 
             if (ipVal) {
-                ipVal.textContent = activeDisplayIp;
+                ipVal.textContent = _localForceProxyDisconnected ? '(프록시 해제됨)' : activeDisplayIp;
             }
 
             if (toggleBtn) {
@@ -2130,6 +2341,204 @@ async function hydrateSettings(overrideV2Store = null) {
         };
 
         let lastKnownResidentialSelected = null;
+        const setProxyQuickFeedback = (kind, msg) => {
+            const box = document.getElementById('proxy-quick-feedback');
+            if (!box) return;
+            if (!msg) { box.style.display = 'none'; box.textContent = ''; return; }
+            box.style.display = 'block';
+            box.style.background = kind === 'error' ? 'rgba(239,68,68,0.16)' : (kind === 'warn' ? 'rgba(245,158,11,0.16)' : 'rgba(34,197,94,0.14)');
+            box.style.border = '1px solid ' + (kind === 'error' ? '#ef4444' : (kind === 'warn' ? '#f59e0b' : '#22c55e'));
+            box.style.color = kind === 'error' ? '#fca5a5' : (kind === 'warn' ? '#fde047' : '#86efac');
+            box.textContent = msg;
+        };
+
+        window.syncProxyConnectionControlUI = function (state = {}) {
+            const pill = document.getElementById('proxy-connection-state-pill');
+            const connectBtn = document.getElementById('proxy-connect-btn');
+            const disconnectBtn = document.getElementById('proxy-disconnect-btn');
+            const isConnected = Boolean(state.connected);
+            const isOtherExt = Boolean(state.controlledByOtherExtension);
+            const isDisconnected = Boolean(state.disconnectedByOwner || _localForceProxyDisconnected);
+
+            if (pill) {
+                if (isOtherExt) {
+                    pill.textContent = '⚠️ 다른 확장 제어 중';
+                    pill.style.background = 'rgba(239, 68, 68, 0.25)';
+                    pill.style.color = '#fca5a5';
+                    pill.style.border = '1px solid #ef4444';
+                } else if (isConnected) {
+                    pill.textContent = '🔒 연결됨 (PROXY ON)';
+                    pill.style.background = 'rgba(34, 197, 94, 0.22)';
+                    pill.style.color = '#4ade80';
+                    pill.style.border = '1px solid #22c55e';
+                } else if (isDisconnected) {
+                    pill.textContent = '🔌 연결 끊김 (DIRECT)';
+                    pill.style.background = 'rgba(56, 189, 248, 0.18)';
+                    pill.style.color = '#38bdf8';
+                    pill.style.border = '1px solid rgba(56, 189, 248, 0.45)';
+                } else {
+                    pill.textContent = '⚠️ 연결 대기';
+                    pill.style.background = 'rgba(245, 158, 11, 0.2)';
+                    pill.style.color = '#fde047';
+                    pill.style.border = '1px solid rgba(245, 158, 11, 0.45)';
+                }
+            }
+            if (connectBtn && !connectBtn.dataset.busy) {
+                connectBtn.style.opacity = isConnected ? '0.78' : '1';
+                connectBtn.style.boxShadow = isConnected ? 'none' : '0 0 10px rgba(34, 197, 94, 0.35)';
+            }
+            if (disconnectBtn && !disconnectBtn.dataset.busy) {
+                disconnectBtn.style.opacity = isDisconnected ? '0.68' : '1';
+                disconnectBtn.style.boxShadow = isConnected ? '0 0 10px rgba(239, 68, 68, 0.3)' : 'none';
+            }
+        };
+
+        const syncPrivacySettingsControlsFromProxyAction = (isConnected) => {
+            const pToggle = document.getElementById('privacy-gateway-toggle');
+            const pFailClosed = document.getElementById('privacy-fail-closed-toggle');
+            const pMode = document.getElementById('privacy-transport-mode-select');
+            const pKeep = document.getElementById('privacy-keep-relay-enforced-toggle');
+            if (pToggle) pToggle.checked = isConnected;
+            if (pFailClosed) pFailClosed.checked = isConnected;
+            if (pMode) pMode.value = isConnected ? 'PRIVACY_RELAY' : 'DIRECT';
+            if (pKeep) pKeep.checked = isConnected;
+            const ind = document.getElementById('privacy-override-indicator');
+            if (ind) {
+                ind.style.display = isConnected ? 'none' : 'none';
+                ind.classList.add('hidden');
+            }
+        };
+
+        window.xpiderConnectPrivacyProxy = async function () {
+            const connectBtn = document.getElementById('proxy-connect-btn');
+            const disconnectBtn = document.getElementById('proxy-disconnect-btn');
+            const tMain = document.getElementById('residential-proxy-toggle');
+            const tCompact = document.getElementById('residential-proxy-toggle-compact');
+            _localForceProxyDisconnected = false;
+            if (connectBtn) { connectBtn.disabled = true; connectBtn.dataset.busy = '1'; connectBtn.textContent = '⏳ 연결 중...'; }
+            if (disconnectBtn) { disconnectBtn.disabled = true; }
+            setProxyQuickFeedback('warn', '⏳ 프록시(Privacy Relay + Residential) 연결 및 출구 IP 검증 중...');
+            setResidentialFeedback('warn', '⏳ 프록시 연결 및 출구 IP 검증 중...');
+
+            const res = await new Promise((resolve) => {
+                try {
+                    chrome.runtime.sendMessage({ action: 'CONNECT_RESIDENTIAL_PROXY', enabled: true, verifyNow: true }, (r) => {
+                        if (chrome.runtime.lastError) return resolve({ success: false, error: chrome.runtime.lastError.message });
+                        resolve(r || { success: false, error: 'EMPTY_RESPONSE' });
+                    });
+                } catch (e) { resolve({ success: false, error: e.message }); }
+            });
+
+            if (connectBtn) { connectBtn.disabled = false; delete connectBtn.dataset.busy; connectBtn.textContent = '🔒 프록시 연결'; }
+            if (disconnectBtn) { disconnectBtn.disabled = false; }
+
+            if (!res || !res.success) {
+                window.syncProxyConnectionControlUI({ connected: false, disconnectedByOwner: false });
+                const errTxt = (res && res.error) || 'COMPANION_OFFLINE';
+                setProxyQuickFeedback('error', `❌ 프록시 연결 실패 (${errTxt}) — Privacy Relay 상태를 확인하세요.`);
+                setResidentialFeedback('error', `❌ 프록시 연결 실패 (${errTxt}).`);
+                addLog(`❌ [PROXY_CONNECT] 연결 실패: ${errTxt}`, 'error');
+                await window.checkAndRefreshPrivacyReadinessHUD();
+                return res;
+            }
+
+            syncPrivacySettingsControlsFromProxyAction(true);
+            if (tMain) tMain.checked = Boolean(res.residentialProxySelected);
+            if (tCompact) tCompact.checked = Boolean(res.residentialProxySelected);
+            if (res.egressMonitor) {
+                window.updateEgressIpMonitorUI(res.egressMonitor);
+            } else {
+                triggerCheckLiveEgressIp(null, true);
+            }
+            await window.checkAndRefreshPrivacyReadinessHUD();
+            window.syncProxyConnectionControlUI({
+                connected: !res.controlledByOtherExtension,
+                disconnectedByOwner: false,
+                controlledByOtherExtension: Boolean(res.controlledByOtherExtension)
+            });
+            const pauseNote = res.pausedActiveCampaign ? ' [진행 중 캠페인 일시정지됨]' : '';
+            if (res.controlledByOtherExtension) {
+                setProxyQuickFeedback('error', '⚠️ 다른 Chrome 확장 프로그램이 프록시를 제어 중입니다! chrome://extensions에서 다른 프록시 확장을 끄세요.');
+            } else {
+                const okVer = Boolean(res.verification && res.verification.verified) || Boolean(res.preflight && res.preflight.ready);
+                const msg = okVer
+                    ? `✅ 프록시 연결 완료 (127.0.0.1:18988 적용 · 출구 IP 검증됨).${pauseNote}`
+                    : `⚠️ 프록시 연결됨 (127.0.0.1:18988 적용 · 출구 IP 검증 상태 확인 필요).${pauseNote}`;
+                setProxyQuickFeedback(okVer ? 'ok' : 'warn', msg);
+                setResidentialFeedback(okVer ? 'ok' : 'warn', msg);
+                addLog(`🔒 [PROXY_CONNECT] ${msg}`, okVer ? 'success' : 'warn');
+            }
+            return res;
+        };
+
+        window.xpiderDisconnectPrivacyProxy = async function () {
+            const connectBtn = document.getElementById('proxy-connect-btn');
+            const disconnectBtn = document.getElementById('proxy-disconnect-btn');
+            const tMain = document.getElementById('residential-proxy-toggle');
+            const tCompact = document.getElementById('residential-proxy-toggle-compact');
+            _localForceProxyDisconnected = true;
+            if (disconnectBtn) { disconnectBtn.disabled = true; disconnectBtn.dataset.busy = '1'; disconnectBtn.textContent = '⏳ 끊는 중...'; }
+            if (connectBtn) { connectBtn.disabled = true; }
+            setProxyQuickFeedback('warn', '⏳ 프록시 연결 해제 및 Chrome 직접 연결(DIRECT) 복구 중...');
+            setResidentialFeedback('warn', '⏳ 프록시 연결 해제 및 Chrome 직접 연결 복구 중...');
+
+            const res = await new Promise((resolve) => {
+                try {
+                    chrome.runtime.sendMessage({ action: 'DISCONNECT_RESIDENTIAL_PROXY' }, (r) => {
+                        if (chrome.runtime.lastError) return resolve({ success: false, error: chrome.runtime.lastError.message });
+                        resolve(r || { success: false, error: 'EMPTY_RESPONSE' });
+                    });
+                } catch (e) { resolve({ success: false, error: e.message }); }
+            });
+
+            if (disconnectBtn) { disconnectBtn.disabled = false; delete disconnectBtn.dataset.busy; disconnectBtn.textContent = '🔌 프록시 끊기'; }
+            if (connectBtn) { connectBtn.disabled = false; }
+
+            if (!res || !res.success) {
+                setProxyQuickFeedback('error', `❌ 프록시 연결 끊기 실패 (${(res && res.error) || 'DISCONNECT_FAILED'}).`);
+                return res;
+            }
+
+            lastKnownResidentialSelected = false;
+            if (tMain) { tMain.disabled = false; tMain.checked = false; }
+            if (tCompact) { tCompact.disabled = false; tCompact.checked = false; }
+            syncPrivacySettingsControlsFromProxyAction(false);
+
+            const badgeCompact = document.getElementById('residential-proxy-badge-compact');
+            if (badgeCompact) { badgeCompact.textContent = 'OFF · DISCONNECTED'; badgeCompact.style.color = '#94a3b8'; }
+            const routeLbl = document.getElementById('egress-route-label');
+            const ipValEl = document.getElementById('egress-ip-val');
+            const dot = document.getElementById('egress-status-dot');
+            if (dot) {
+                dot.style.background = res.controlledByOtherExtension ? '#ef4444' : '#38bdf8';
+                dot.title = res.controlledByOtherExtension ? 'Controlled by another extension' : 'Direct connection (proxy disconnected)';
+            }
+
+            await window.checkAndRefreshPrivacyReadinessHUD();
+            window.syncProxyConnectionControlUI({
+                connected: false,
+                disconnectedByOwner: true,
+                controlledByOtherExtension: Boolean(res.controlledByOtherExtension)
+            });
+
+            const pauseNote = res.pausedActiveCampaign ? ' [진행 중 캠페인 일시정지됨]' : '';
+            if (res.controlledByOtherExtension) {
+                if (routeLbl) routeLbl.textContent = '⚠️ OTHER EXT PROXY:';
+                const warnMsg = '⚠️ 다른 Chrome 확장 프로그램이 프록시를 제어 중입니다! chrome://extensions에서 다른 XPIDER 확장의 프록시를 끄거나 비활성화하세요.';
+                setProxyQuickFeedback('error', warnMsg);
+                setResidentialFeedback('error', warnMsg);
+                addLog(warnMsg, 'error');
+            } else {
+                if (routeLbl) { routeLbl.textContent = 'ROUTE: DIRECT'; routeLbl.style.color = '#38bdf8'; }
+                if (ipValEl) { ipValEl.textContent = '(프록시 해제됨)'; }
+                const okMsg = `🔌 프록시 연결 끊기 완료 — Chrome 프록시 DIRECT 강제 적용됨 (${res.proxyMode || 'direct'}).${pauseNote}`;
+                setProxyQuickFeedback('ok', okMsg);
+                setResidentialFeedback('ok', okMsg);
+                addLog(okMsg, 'info');
+            }
+            return res;
+        };
+
         const setResidentialFeedback = (kind, msg) => {
             const box = document.getElementById('residential-toggle-feedback');
             if (!box) return;
@@ -2144,7 +2553,7 @@ async function hydrateSettings(overrideV2Store = null) {
         const renderResidentialControlState = (data) => {
             if (!data) return;
             const decodo = data.decodoResidential || {};
-            const selected = Boolean(data.residentialProxySelected);
+            const selected = _localForceProxyDisconnected ? false : Boolean(data.residentialProxySelected);
             lastKnownResidentialSelected = selected;
             const tMain = document.getElementById('residential-proxy-toggle');
             const tCompact = document.getElementById('residential-proxy-toggle-compact');
@@ -2169,7 +2578,10 @@ async function hydrateSettings(overrideV2Store = null) {
 
             let label = data.residentialStatusLabel;
             let color = '#94a3b8';
-            if (!selected) {
+            if (_localForceProxyDisconnected) {
+                label = 'RESIDENTIAL: OFF · DISCONNECTED';
+                color = '#94a3b8';
+            } else if (!selected) {
                 label = protVerified ? 'RESIDENTIAL: OFF · PROTECTED EGRESS' : 'RESIDENTIAL: OFF · PRIVACY BLOCKED';
                 color = protVerified ? '#38bdf8' : '#ef4444';
             } else if (isResVerified) {
@@ -2273,6 +2685,9 @@ async function hydrateSettings(overrideV2Store = null) {
             const tMain = document.getElementById('residential-proxy-toggle');
             const tCompact = document.getElementById('residential-proxy-toggle-compact');
             const prevState = lastKnownResidentialSelected;
+            if (targetEnabled) {
+                _localForceProxyDisconnected = false;
+            }
             if (tMain) { tMain.disabled = true; tMain.checked = targetEnabled; }
             if (tCompact) { tCompact.disabled = true; tCompact.checked = targetEnabled; }
             setResidentialFeedback('warn', targetEnabled
@@ -2290,11 +2705,16 @@ async function hydrateSettings(overrideV2Store = null) {
                     setResidentialFeedback('error', `❌ 전환 실패(${res?.error || 'COMPANION_OFFLINE'}) — 이전 상태(${rollbackVal ? 'ON' : 'OFF'})로 복원되었습니다.`);
                     return;
                 }
+                if (targetEnabled) {
+                    syncPrivacySettingsControlsFromProxyAction(true);
+                    window.syncProxyConnectionControlUI({ connected: !res.controlledByOtherExtension, disconnectedByOwner: false, controlledByOtherExtension: Boolean(res.controlledByOtherExtension) });
+                }
                 if (res.egressMonitor) {
                     window.updateEgressIpMonitorUI(res.egressMonitor);
                 } else {
                     triggerCheckLiveEgressIp(null, true);
                 }
+                window.checkAndRefreshPrivacyReadinessHUD();
                 const pauseNote = res.pausedActiveCampaign ? ' [진행 중 캠페인이 안전하게 일시정지·체크포인트 저장됨 — 수동 재개 필요]' : '';
                 if (!res.residentialProxySelected) {
                     const okProt = Boolean(res.verification && res.verification.verified);
@@ -2326,6 +2746,8 @@ async function hydrateSettings(overrideV2Store = null) {
         const bindResidentialAndUsageListeners = () => {
             const tMain = document.getElementById('residential-proxy-toggle');
             const tCompact = document.getElementById('residential-proxy-toggle-compact');
+            const proxyConnectBtn = document.getElementById('proxy-connect-btn');
+            const proxyDisconnectBtn = document.getElementById('proxy-disconnect-btn');
             const refBtn = document.getElementById('decodo-usage-refresh-btn');
             const saveKeyBtn = document.getElementById('decodo-api-key-save-btn');
             const delKeyBtn = document.getElementById('decodo-api-key-delete-btn');
@@ -2334,7 +2756,26 @@ async function hydrateSettings(overrideV2Store = null) {
 
             if (tMain) tMain.onchange = () => handleResidentialToggleChange(Boolean(tMain.checked), tMain);
             if (tCompact) tCompact.onchange = () => handleResidentialToggleChange(Boolean(tCompact.checked), tCompact);
+            if (proxyConnectBtn) proxyConnectBtn.onclick = () => window.xpiderConnectPrivacyProxy();
+            if (proxyDisconnectBtn) proxyDisconnectBtn.onclick = () => window.xpiderDisconnectPrivacyProxy();
             if (refBtn) refBtn.onclick = () => refreshDecodoUsage(true);
+
+            // Hydrate authoritative live Chrome proxy & PrivacyGateway state on boot
+            try {
+                chrome.runtime.sendMessage({ action: 'GET_PROXY_CONTROL_STATE' }, (st) => {
+                    if (chrome.runtime.lastError || !st || !st.success) return;
+                    _localForceProxyDisconnected = Boolean(st.disconnectedByOwner);
+                    window.syncProxyConnectionControlUI(st);
+                    if (st.disconnectedByOwner) {
+                        const routeLbl = document.getElementById('egress-route-label');
+                        const ipValEl = document.getElementById('egress-ip-val');
+                        const dot = document.getElementById('egress-status-dot');
+                        if (routeLbl) { routeLbl.textContent = st.controlledByOtherExtension ? '⚠️ OTHER EXT PROXY:' : 'ROUTE: DIRECT'; routeLbl.style.color = st.controlledByOtherExtension ? '#f87171' : '#38bdf8'; }
+                        if (ipValEl) ipValEl.textContent = '(프록시 해제됨)';
+                        if (dot) dot.style.background = st.controlledByOtherExtension ? '#ef4444' : '#38bdf8';
+                    }
+                });
+            } catch (_) { }
             if (saveKeyBtn && keyInput) {
                 saveKeyBtn.onclick = () => {
                     const val = (keyInput.value || '').trim();
@@ -4773,6 +5214,15 @@ async function renderAuxiliaryUI() {
                 }
             });
 
+            // Reconcile authoritative live manual hold state from background (auto-clears stale holds)
+            try {
+                chrome.runtime.sendMessage({ action: 'GET_ACTIVE_MANUAL_HOLD_STATE' }, (resp) => {
+                    if (!chrome.runtime.lastError && resp && resp.success) {
+                        renderSidePanelAssistanceCard(resp.holdState || null);
+                    }
+                });
+            } catch (_) { }
+
             chrome.storage.onChanged.addListener((changes, area) => {
                 if (area === 'local' && changes.xpider_campaign_counters_v1 && changes.xpider_campaign_counters_v1.newValue) {
                     const c = changes.xpider_campaign_counters_v1.newValue;
@@ -4943,6 +5393,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (!request) return;
                 if (request.action === 'SENDER_LOG') {
                     addLog(request.message, request.logType);
+                } else if (request.action === 'MANUAL_HOLD_STATE_UPDATED') {
+                    renderSidePanelAssistanceCard(request.holdState || null);
                 } else if (request.action === 'PAUSED_NETWORK_RECOVERY') {
                     window.isNetworkRecovery = true;
                     window.networkRecoveryPhase = request.phase || 'CHECKPOINTED';

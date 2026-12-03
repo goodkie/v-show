@@ -80,6 +80,14 @@
                         <div id="privacy-block-reason-code" style="font-size: 10px; color: #fca5a5; font-family: monospace;"></div>
                     </div>
                     <div style="display: flex; flex-direction: column; gap: 8px; width: 100%;">
+                        <button type="button" id="privacy-block-action-connect-proxy" class="primary-btn" style="background: linear-gradient(135deg, #16a34a, #15803d); color: #fff; font-weight: 700; font-size: 11.5px; padding: 9px 12px; text-align: left; border-radius: 6px; cursor: pointer; border: none; display: flex; align-items: center; justify-content: space-between;">
+                            <span>🔒 프록시 연결 / 재연결 (Connect Proxy)</span>
+                            <span style="font-size: 9px; background: rgba(0,0,0,0.25); padding: 2px 6px; border-radius: 4px;">즉시 연결</span>
+                        </button>
+                        <button type="button" id="privacy-block-action-disconnect-proxy" class="primary-btn" style="background: linear-gradient(135deg, #ef4444, #b91c1c); color: #fff; font-weight: 700; font-size: 11.5px; padding: 9px 12px; text-align: left; border-radius: 6px; cursor: pointer; border: none; display: flex; align-items: center; justify-content: space-between;">
+                            <span>🔌 프록시 연결 끊기 (Disconnect Proxy)</span>
+                            <span style="font-size: 9px; background: rgba(0,0,0,0.28); padding: 2px 6px; border-radius: 4px;">즉시 해제</span>
+                        </button>
                         <button type="button" id="privacy-block-action-setup-egress" class="primary-btn" style="background: linear-gradient(135deg, #0284c7, #0369a1); color: #fff; font-weight: 700; font-size: 11px; padding: 9px 12px; text-align: left; border-radius: 6px; cursor: pointer; border: none; display: flex; align-items: center; justify-content: space-between;">
                             <span>🚀 SET UP PRIVATE EGRESS (ULTRA ECONOMY ~$6/mo)</span>
                             <span style="font-size: 9px; background: rgba(255,255,255,0.25); padding: 2px 6px; border-radius: 4px;">RECOMMENDED</span>
@@ -283,6 +291,50 @@
                             ✕ Close
                         </button>
                     </div>
+                </div>
+            </div>
+
+            <!-- [RC26 / Ported from GMaps v1.1.73] Top-Visible 1-Click Proxy Connect / Disconnect Control Bar -->
+            <div id="proxy-connection-control-bar" style="display: flex; flex-direction: column; gap: 5px; margin: 0 0 10px 0; padding: 7px 9px; background: rgba(15, 23, 42, 0.78); border-radius: 8px; border: 1px solid rgba(56, 189, 248, 0.32);">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                    <span style="font-size: 10.5px; font-weight: 800; color: #e2e8f0; letter-spacing: 0.2px;">🌐 프록시 연결 제어</span>
+                    <span id="proxy-connection-state-pill" style="font-size: 9.5px; font-weight: 800; padding: 2px 7px; border-radius: 999px; background: rgba(148, 163, 184, 0.2); color: #cbd5e1; font-family: monospace;">CHECKING...</span>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
+                    <button type="button" id="proxy-connect-btn" style="padding: 6px 8px; font-size: 11px; font-weight: 700; border-radius: 6px; border: 1px solid rgba(74, 222, 128, 0.5); background: linear-gradient(135deg, #16a34a, #15803d); color: #ffffff; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px;" title="Privacy Relay & Residential Proxy 연결 (127.0.0.1:18988 적용 및 출구 IP 검증)">🔒 프록시 연결</button>
+                    <button type="button" id="proxy-disconnect-btn" style="padding: 6px 8px; font-size: 11px; font-weight: 700; border-radius: 6px; border: 1px solid rgba(248, 113, 113, 0.5); background: linear-gradient(135deg, #ef4444, #b91c1c); color: #ffffff; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px;" title="프록시 연결 즉시 해제 및 Chrome 직접 연결(DIRECT) 복구">🔌 프록시 끊기</button>
+                </div>
+                <div id="proxy-quick-feedback" style="display: none; font-size: 10px; padding: 5px 7px; border-radius: 5px; line-height: 1.35; font-family: system-ui, sans-serif;"></div>
+            </div>
+
+            <!-- [RC26] Top-Docked Side-Panel Semi-Auto / Manual Operator Assistance Card (Never obstructs webpage content) -->
+            <div id="side-panel-assistance-card" data-mode="SEMI_AUTO" style="display: none; margin: 0 0 12px 0; background: #1e1b4b; border: 2px solid #a855f7; border-radius: 10px; padding: 12px; color: #f8fafc; box-shadow: 0 6px 20px rgba(124, 58, 237, 0.35);">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 8px; flex-wrap: wrap;">
+                    <span id="sp-assist-mode-badge" style="font-size: 10.5px; font-weight: 800; background: #7c3aed; color: #fff; padding: 3px 8px; border-radius: 4px; letter-spacing: 0.2px;">⚡ SEMI-AUTO — OPERATOR ASSISTANCE</span>
+                    <div style="display: flex; align-items: center; gap: 6px; min-width: 0;">
+                        <span id="sp-assist-host-label" style="font-size: 10px; color: #cbd5e1; font-family: monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 145px;">—</span>
+                        <span id="sp-assist-stage-badge" style="font-size: 9px; color: #c084fc; font-family: monospace; background: rgba(168,85,247,0.18); border: 1px solid rgba(168,85,247,0.45); padding: 1px 5px; border-radius: 4px; flex-shrink: 0;">HOLD ACTIVE</span>
+                    </div>
+                </div>
+                <div id="sp-assist-validation-banner" style="background: rgba(245, 158, 11, 0.18); border: 1px solid #f59e0b; color: #fde68a; border-radius: 6px; padding: 7px 9px; margin-bottom: 8px; font-size: 11px; line-height: 1.4;">
+                    <span id="sp-assist-reason">⚠️ Operator Action Needed — please review/complete remaining fields on the page before submitting.</span>
+                </div>
+                <div id="sp-assist-field-summary" style="background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 6px; padding: 8px 9px; margin-bottom: 8px; font-size: 11px; line-height: 1.5;">
+                    <div>📋 <strong>Fields Prepared:</strong> <span id="sp-assist-fields-status" style="color: #fbbf24;">Checking...</span></div>
+                    <div>🧩 <strong>Challenge Status:</strong> <span id="sp-assist-challenge-status" style="color: #fbbf24;">NONE</span></div>
+                    <div id="sp-assist-helper-note" style="color: #cbd5e1; font-size: 10px; margin-top: 3px;">Review and resolve page status on the left tab, then select an action below.</div>
+                </div>
+                <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 9px;">
+                    <div id="sp-assist-url" style="flex: 1; font-size: 10px; color: #cbd5e1; font-family: monospace; word-break: break-all; background: rgba(0, 0, 0, 0.35); padding: 4px 7px; border-radius: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">URL</div>
+                    <button type="button" id="sp-assist-focus-tab-btn" style="background: rgba(56, 189, 248, 0.18); border: 1px solid rgba(56, 189, 248, 0.45); color: #38bdf8; font-size: 10px; font-weight: 700; padding: 4px 8px; border-radius: 4px; cursor: pointer; white-space: nowrap; flex-shrink: 0;" title="보류 중인 대상 탭으로 이동">🔗 탭 이동</button>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
+                    <button type="button" id="sp-assist-autofill-btn" class="primary-btn" style="grid-column: span 2; background: linear-gradient(135deg, #0ea5e9, #0284c7); color: #fff; font-size: 11px; font-weight: 700; padding: 7px 10px; border-radius: 6px; border: none; cursor: pointer;" title="Populate visible form fields from Message Template without submitting">🪄 Auto-Fill Form Now / Apply Template</button>
+                    <button type="button" id="sp-assist-confirm-btn" class="primary-btn" style="grid-column: span 2; background: #10b981; color: #fff; font-size: 11.5px; font-weight: 700; padding: 8px 10px; border-radius: 6px; border: none; cursor: pointer;">✅ Confirm Verified Receipt</button>
+                    <button type="button" id="sp-assist-retry-btn" class="secondary-btn" style="background: #3b82f6; color: #fff; font-size: 11px; font-weight: 600; padding: 6px 8px; border-radius: 6px; border: none; cursor: pointer;">🔄 Recheck / Retry (0/3)</button>
+                    <button type="button" id="sp-assist-unknown-btn" class="secondary-btn" style="background: #d97706; color: #fff; font-size: 11px; font-weight: 600; padding: 6px 8px; border-radius: 6px; border: none; cursor: pointer;">❓ Mark Delivery Unknown</button>
+                    <button type="button" id="sp-assist-skip-btn" class="secondary-btn" style="grid-column: span 2; background: #64748b; color: #fff; font-size: 11px; font-weight: 600; padding: 6px 8px; border-radius: 6px; border: none; cursor: pointer;">⏭️ Skip Target</button>
+                    <button type="button" id="sp-assist-stop-btn" class="secondary-btn" style="grid-column: span 2; background: rgba(245, 158, 11, 0.18); border: 1px solid #f59e0b; color: #fbbf24; font-size: 11px; font-weight: 600; padding: 6px 8px; border-radius: 6px; cursor: pointer;">⏸️ Stop & Save Checkpoint</button>
                 </div>
             </div>
 
@@ -1333,25 +1385,8 @@
                 </div>
                 <div id="start-buttons-row" style="display: flex; gap: 6px; width: 100%;">
                     <button id="start-btn" data-mode="AUTO" class="primary-btn pulse" style="flex: 1; padding: 9px 4px; font-size: 11px;" title="Fill fields, check verification state, and automatically submit once when verified">🚀 Automatic</button>
-                    <button id="start-semi-auto-btn" data-mode="SEMI_AUTO" class="secondary-btn" style="flex: 1; padding: 9px 4px; font-size: 11px; background: linear-gradient(135deg, #7c3aed, #6d28d9); color: #fff; border: 1px solid #a78bfa; font-weight: 700;" title="Automatic submission when clear; holds at current target with assistance panel on any issue or challenge">⚡ Semi-Auto</button>
-                    <button id="start-manual-btn" data-mode="MANUAL" class="secondary-btn" style="flex: 1; padding: 9px 4px; font-size: 11px; background: linear-gradient(135deg, #0284c7, #0369a1); color: #fff; border: 1px solid #38bdf8; font-weight: 700;" title="Fill fields and hold queue on each site until you register and confirm">🖐️ Manual</button>
-                </div>
-                <!-- Side-Panel Assistance Card (Fallback when page content script cannot render or on assist hold) -->
-                <div id="side-panel-assistance-card" style="display: none; margin-top: 10px; background: #1e1b4b; border: 2px solid #a855f7; border-radius: 8px; padding: 12px; color: #f8fafc;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                        <span style="font-size: 10px; font-weight: 700; background: #7c3aed; color: #fff; padding: 2px 6px; border-radius: 4px;">⚡ OPERATOR ASSISTANCE</span>
-                        <span id="sp-assist-stage-badge" style="font-size: 9px; color: #c084fc; font-family: monospace;">HOLD ACTIVE</span>
-                    </div>
-                    <div id="sp-assist-reason" style="font-size: 11px; color: #fef08a; margin-bottom: 6px; line-height: 1.4;">Issue description</div>
-                    <div id="sp-assist-url" style="font-size: 10px; color: #cbd5e1; font-family: monospace; word-break: break-all; margin-bottom: 10px; background: rgba(0,0,0,0.3); padding: 4px 6px; border-radius: 4px;">URL</div>
-                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px;">
-                        <button type="button" id="sp-assist-autofill-btn" class="primary-btn" style="grid-column: span 2; background: linear-gradient(135deg, #0ea5e9, #0284c7); font-size: 11px; padding: 6px;" title="Populate visible form fields from Message Template without submitting">🪄 Auto-Fill Form Now / Apply Template</button>
-                        <button type="button" id="sp-assist-confirm-btn" class="primary-btn" style="grid-column: span 2; background: #10b981; font-size: 11px; padding: 6px;">✅ Confirm Verified Receipt</button>
-                        <button type="button" id="sp-assist-retry-btn" class="secondary-btn" style="background: #3b82f6; font-size: 11px; padding: 5px;">🔄 Recheck / Retry</button>
-                        <button type="button" id="sp-assist-unknown-btn" class="secondary-btn" style="background: #d97706; font-size: 11px; padding: 5px;">❓ Mark Unknown</button>
-                        <button type="button" id="sp-assist-skip-btn" class="secondary-btn" style="background: #64748b; font-size: 11px; padding: 5px;">⏭️ Skip Target</button>
-                        <button type="button" id="sp-assist-stop-btn" class="secondary-btn" style="grid-column: span 2; background: rgba(239, 68, 68, 0.2); border: 1px solid #ef4444; color: #fca5a5; font-size: 11px; padding: 5px;">⏸️ Stop & Save Checkpoint</button>
-                    </div>
+                    <button id="start-semi-auto-btn" data-mode="SEMI_AUTO" class="secondary-btn" style="flex: 1; padding: 9px 4px; font-size: 11px; background: linear-gradient(135deg, #7c3aed, #6d28d9); color: #fff; border: 1px solid #a78bfa; font-weight: 700;" title="Automatic submission when clear; holds at current target with assistance panel in Side Panel on any issue or challenge">⚡ Semi-Auto</button>
+                    <button id="start-manual-btn" data-mode="MANUAL" class="secondary-btn" style="flex: 1; padding: 9px 4px; font-size: 11px; background: linear-gradient(135deg, #0284c7, #0369a1); color: #fff; border: 1px solid #38bdf8; font-weight: 700;" title="Fill fields and hold queue on each site until you register and confirm in Side Panel">🖐️ Manual</button>
                 </div>
                 <div id="start-btn-helper-text" style="display: none; font-size: 10px; color: #fca5a5; margin-top: 4px; text-align: center; line-height: 1.3;">Strict mode requires Privacy Relay or Managed Proxy. External VPN Monitor alone cannot satisfy Fail-Closed.</div>
                 <div class="multi-actions hidden" id="multi-actions">

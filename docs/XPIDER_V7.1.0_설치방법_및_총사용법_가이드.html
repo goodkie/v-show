@@ -160,8 +160,14 @@ footer{text-align:center;color:var(--muted);font-size:12.5px;margin-top:26px}
       <li><b>실행 모드 선택</b>:
         <ul>
           <li><b>AUTO (자동)</b>: 문의 폼 탐지 → 자동 입력 → 제출 및 완료 검증까지 연속 실행</li>
-          <li><b>SEMI_AUTO (반자동)</b>: 필수 입력 누락·캡차·확인 필요 시 일시 정지해 운영자가 확인 후 수동 완료 처리</li>
+          <li><b>SEMI_AUTO (반자동) / MANUAL (수동) — 사이드 패널 상단 도우미 카드</b>: 필수 입력 누락·캡차·확인 필요 시 <b>대상 웹페이지를 가리지 않고 Chrome 사이드 패널 최상단</b>에 <code>⚡ SEMI-AUTO — OPERATOR ASSISTANCE</code> 도우미 카드가 자동으로 표시됩니다. 좌측 페이지 폼을 가림 없이 직접 확인·제출한 뒤 사이드 패널에서 <code>🪄 Auto-Fill</code> · <code>✅ Confirm Verified Receipt</code> · <code>🔄 Retry</code> · <code>❓ Mark Unknown</code> · <code>⏭️ Skip</code> · <code>🔗 탭 이동</code> 버튼을 사용합니다.</li>
           <li><b>메시지 칸 없는 폼 포함(Opt-In)</b>: 기본 꺼짐. 체크 시 단순 문의/구독형 적격 폼도 포함 (로그인·검색·결제·비동의 폼은 항상 제외)</li>
+        </ul>
+      </li>
+      <li><b>1클릭 프록시 연결 / 끊기 (<code>🔒 프록시 연결</code> · <code>🔌 프록시 끊기</code>)</b>:
+        <ul>
+          <li><b>🔒 프록시 연결</b>: Privacy Relay(<code>127.0.0.1:18988</code>, Email Sidecar <code>18990</code> 우회 보존)와 Decodo 주거용 프록시를 즉시 연결하고 출구 IP를 검증합니다.</li>
+          <li><b>🔌 프록시 끊기</b>: 진행 중 캠페인을 안전하게 일시정지하고 컴패니언 주거용 프록시(자격증명 보존) 및 Privacy Gateway를 해제하며, Chrome 프록시를 <code>DIRECT</code>(직접 연결)로 즉시 강제 복구합니다.</li>
         </ul>
       </li>
       <li><b>일시중지 · 재개 · 복원</b>: 작업 중 일시중지/중지 후 브라우저를 재시작해도 체크포인트와 발송 이력 원장이 유지됩니다.</li>
