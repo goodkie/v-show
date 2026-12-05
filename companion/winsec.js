@@ -127,6 +127,7 @@ function decrypt(cipherRef) {
  * Checks companion directory, workspace roots, and persistent %LOCALAPPDATA%.
  */
 function getGlobalAppDataDir() {
+  if (process.env.XPIDER_DISABLE_GLOBAL_CRED_STORE === '1') return null;
   const localAppData = process.env.LOCALAPPDATA || (process.env.USERPROFILE ? path.join(process.env.USERPROFILE, 'AppData', 'Local') : null);
   if (!localAppData) return null;
   return path.join(localAppData, 'XPIDER_Privacy_Relay');

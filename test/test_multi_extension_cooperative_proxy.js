@@ -29,6 +29,9 @@
  */
 'use strict';
 
+// Isolate tests from host %LOCALAPPDATA%\XPIDER_Privacy_Relay\.local_credentials.json
+process.env.XPIDER_DISABLE_GLOBAL_CRED_STORE = '1';
+
 const assert = require('assert');
 const fs = require('fs');
 const http = require('http');
