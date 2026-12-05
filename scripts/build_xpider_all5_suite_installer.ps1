@@ -272,7 +272,7 @@ try {
 }
 if ($h) {
   $color = if ($h.relayReady) { 'Green' } else { 'Red' }
-  Write-Host ("  status={0} | relayReady={1} | lifecycle={2} | authMode={3} | pid={4}" -f $h.status, $h.relayReady, $h.lifecycleState, $h.residentialAuthMode, $h.pid) -ForegroundColor $color
+  Write-Host ("  status={0} | relayReady={1} | lifecycle={2} | authMode={3} | dpapiDecryptOk={4} | pid={5}" -f $h.status, $h.relayReady, $h.lifecycleState, $h.residentialAuthMode, $h.residentialCredentialDecryptable, $h.pid) -ForegroundColor $color
   Write-Host ("  residentialStatus={0} | detail={1} | ip={2} | runtimeRoot={3}" -f $h.residentialProxy.status, $h.residentialProxy.detail, $h.residentialProxy.observedIpMasked, $h.runtimeRoot) -ForegroundColor $color
 }
 

@@ -588,7 +588,7 @@
                     let browserCanaryRes = null;
                     if (isManagedTransport && proxyEnforced) {
                         try {
-                            browserCanaryRes = await this.probeProxyCanary(this.config.canaryUrl || null, 5000);
+                            browserCanaryRes = await this.probeProxyCanary(this.config.canaryUrl || null, 7500);
                         } catch (err) {
                             browserCanaryRes = { success: false, reason: err.message };
                         }
@@ -2665,9 +2665,9 @@
                             // 2. Configure Chrome Proxy to loopback proxy on 18988
                             await this.applyManagedProxy(PRIVACY_MODES.HTTPS_PROXY, relayHost, relayProxyPort, ['<-loopback>']);
 
-                            // 3. Canary probe through Relay Proxy
+                            // 3. Canary probe through Relay Proxy (7500ms accommodates residential exit latency)
                             const canaryUrl = options.canaryUrl || this.config.canaryUrl || null;
-                            const canaryRes = await this.probeProxyCanary(canaryUrl, 3000);
+                            const canaryRes = await this.probeProxyCanary(canaryUrl, 7500);
 
                             if (!canaryRes.success) {
                                 ready = false;

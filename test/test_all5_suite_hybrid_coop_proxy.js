@@ -858,6 +858,90 @@ async function main() {
     }
   });
 
+  // TEST 13: RC33 Independent Decodo /probe (no DO node) & DPAPI decryptability check
+  await runTest('13. RC33 /probe succeeds on independent Decodo with 0 DO nodes & /health detects DPAPI_DECRYPT_FAILED', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc33_probe_'));
+    const ctrlPort = await getFreePort();
+    const proxyPort = await getFreePort();
+    const cfgPath = path.join(tmpDir, 'egress_pool_config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      version: '1.0.3',
+      nodes: [],
+      residentialProxySelected: true,
+      residentialProxyConfig: { id: 'residential-upstream-primary', host: '127.0.0.1', port: 19999, type: 'HTTP_PROXY', username: 'user-test' },
+      physicalGate: { enabled: false }
+    }, null, 2));
+    // Inject undecryptable DPAPI ciphertext first
+    fs.writeFileSync(path.join(tmpDir, '.local_credentials.json'), JSON.stringify({
+      'residential-upstream-primary': 'dpapi:CORRUPTED_OR_OTHER_USER_BLOB',
+      nodes: { 'residential-upstream-primary': { credentialRef: 'dpapi:CORRUPTED_OR_OTHER_USER_BLOB' } }
+    }, null, 2));
+
+    const svc = new PrivacyRelayService({
+      companionDir: tmpDir,
+      configFile: cfgPath,
+      tokenFile: path.join(tmpDir, '.control_token'),
+      controlPort: ctrlPort,
+      proxyPort,
+      disableAutoMigration: true,
+      enableContinuousHealthMonitor: false,
+      skipStartupResidentialProbe: true
+    });
+    svc.probeResidentialUpstream = async () => {
+      svc.residentialProxyState = {
+        status: 'EGRESS_VERIFIED',
+        detail: 'OK',
+        observedIp: '97.113.90.41',
+        observedIpMasked: '97.113.*.*',
+        residentialVerified: true,
+        sendAllowed: true,
+        checkedAt: new Date().toISOString()
+      };
+      return svc.residentialProxyState;
+    };
+    try {
+      await svc.start();
+      // Force undecryptable DPAPI ciphertext directly on service instance (independent of host %LOCALAPPDATA%)
+      svc.residentialProxyPassword = 'dpapi:CORRUPTED_OR_OTHER_USER_BLOB';
+      if (svc.residentialProxyConfig) svc.residentialProxyConfig.credentialRef = 'dpapi:CORRUPTED_OR_OTHER_USER_BLOB';
+      const hBad = await httpReq({ port: ctrlPort, path: '/health' });
+      assert.strictEqual(hBad.status, 200);
+      assert.strictEqual(hBad.json.residentialAuthMode, 'USERNAME_PASSWORD');
+      assert.strictEqual(hBad.json.residentialCredentialDecryptable, false);
+
+      // Now supply valid ENV: secret and run POST /probe with zero DO nodes
+      process.env.XPIDER_RC33_TEST_PASS = 'test-pass-ok';
+      svc.residentialProxyPassword = 'ENV:XPIDER_RC33_TEST_PASS';
+      const hGood = await httpReq({ port: ctrlPort, path: '/health' });
+      assert.strictEqual(hGood.json.residentialAuthMode, 'USERNAME_PASSWORD');
+      assert.strictEqual(hGood.json.residentialCredentialDecryptable, true);
+
+      const pRes = await httpReq({
+        port: ctrlPort,
+        method: 'POST',
+        path: '/probe',
+        headers: { Authorization: `Bearer ${svc.controlToken}`, 'Content-Type': 'application/json' }
+      });
+      assert.strictEqual(pRes.status, 200, `Expected /probe 200 on independent Decodo without DO node, got ${pRes.status}`);
+      assert.strictEqual(pRes.json.verified, true);
+      assert.strictEqual(pRes.json.independentResidentialMode, true);
+      assert.strictEqual(svc.relayReady, true);
+    } finally {
+      delete process.env.XPIDER_RC33_TEST_PASS;
+      await svc.stop().catch(() => {});
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 14: RC33 Extension HUD race guard, exact failure reason display, and 7.5s canary timeout
+  await runTest('14. RC33 Extension checks: HUD awaits GET_PRIVACY_GATEWAY_STATE, surfaces [원인: ...], and uses >=7000ms canary timeout', async () => {
+    const popupSrc = fs.readFileSync(path.join(ROOT, 'extension', 'popup.js'), 'utf8');
+    const pgSrc = fs.readFileSync(path.join(ROOT, 'extension', 'modules', 'privacy-gateway.js'), 'utf8');
+    assert.strictEqual(popupSrc.includes('await new Promise((resolveHud) =>'), true, 'checkAndRefreshPrivacyReadinessHUD must await message callback');
+    assert.strictEqual(popupSrc.includes('[원인: ${verDetailRaw}]'), true, 'popup.js must surface exact diagnostic reason instead of hiding failure');
+    assert.strictEqual(/probeProxyCanary\(canaryUrl,\s*7[05]00\)/.test(pgSrc), true, 'runPreflight must allow >=7000ms for residential canary');
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

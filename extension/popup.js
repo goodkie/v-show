@@ -2147,38 +2147,40 @@ async function hydrateSettings(overrideV2Store = null) {
                             window.syncProxyConnectionControlUI({ connected: false, disconnectedByOwner: isOwnerDisconnected });
                         }
                     } else {
-                        chrome.runtime.sendMessage({ action: 'GET_PRIVACY_GATEWAY_STATE' }, (res) => {
-                            if (chrome.runtime.lastError || !res || !res.success) {
-                                const err = (res && res.error) || (chrome.runtime.lastError && chrome.runtime.lastError.message) || 'RELAY_OFFLINE';
-                                privPill.textContent = `PRIVACY: BLOCKED — ${err}`;
-                                privPill.style.color = '#f87171';
-                                if (typeof window.syncProxyConnectionControlUI === 'function') {
-                                    window.syncProxyConnectionControlUI({ connected: false, disconnectedByOwner: false });
+                        await new Promise((resolveHud) => {
+                            chrome.runtime.sendMessage({ action: 'GET_PRIVACY_GATEWAY_STATE' }, (res) => {
+                                if (chrome.runtime.lastError || !res || !res.success) {
+                                    const err = (res && res.error) || (chrome.runtime.lastError && chrome.runtime.lastError.message) || 'RELAY_OFFLINE';
+                                    privPill.textContent = `PRIVACY: BLOCKED — ${err}`;
+                                    privPill.style.color = '#f87171';
+                                    if (typeof window.syncProxyConnectionControlUI === 'function') {
+                                        window.syncProxyConnectionControlUI({ connected: false, disconnectedByOwner: false });
+                                    }
+                                    return resolveHud();
                                 }
-                                return;
-                            }
-                            if (res.state?.egressMonitor && typeof window.updateEgressIpMonitorUI === 'function') {
-                                window.updateEgressIpMonitorUI(res.state.egressMonitor);
-                            }
-                            if (res.state?.isGateReady) {
-                                privPill.textContent = `PRIVACY: READY (${res.state.mode || 'ENFORCED'})`;
-                                privPill.style.color = '#22c55e';
-                                if (typeof window.syncProxyConnectionControlUI === 'function') {
-                                    window.syncProxyConnectionControlUI({ connected: true, disconnectedByOwner: false });
+                                if (res.state?.egressMonitor && typeof window.updateEgressIpMonitorUI === 'function') {
+                                    window.updateEgressIpMonitorUI(res.state.egressMonitor);
                                 }
-                            } else if (res.state?.lastPreflight?.verifying || res.state?.lastPreflight?.provisional) {
-                                privPill.textContent = `PRIVACY: VERIFYING...`;
-                                privPill.style.color = '#38bdf8';
-                            } else {
-                                const reason = res.state?.failureReason || 'RELAY_OFFLINE';
-                                privPill.textContent = `PRIVACY: BLOCKED — ${reason}`;
-                                privPill.style.color = '#f87171';
-                                if (typeof window.syncProxyConnectionControlUI === 'function') {
-                                    window.syncProxyConnectionControlUI({ connected: false, disconnectedByOwner: false });
+                                if (res.state?.isGateReady) {
+                                    privPill.textContent = `PRIVACY: READY (${res.state.mode || 'ENFORCED'})`;
+                                    privPill.style.color = '#22c55e';
+                                    if (typeof window.syncProxyConnectionControlUI === 'function') {
+                                        window.syncProxyConnectionControlUI({ connected: true, disconnectedByOwner: false });
+                                    }
+                                } else if (res.state?.lastPreflight?.verifying || res.state?.lastPreflight?.provisional) {
+                                    privPill.textContent = `PRIVACY: VERIFYING...`;
+                                    privPill.style.color = '#38bdf8';
+                                } else {
+                                    const reason = res.state?.failureReason || 'RELAY_OFFLINE';
+                                    privPill.textContent = `PRIVACY: BLOCKED — ${reason}`;
+                                    privPill.style.color = '#f87171';
+                                    if (typeof window.syncProxyConnectionControlUI === 'function') {
+                                        window.syncProxyConnectionControlUI({ connected: false, disconnectedByOwner: false });
+                                    }
                                 }
-                            }
+                                resolveHud();
+                            });
                         });
-
                     }
                 }
             } catch (_) { }
@@ -2475,6 +2477,11 @@ async function hydrateSettings(overrideV2Store = null) {
                 controlledByOtherExtension: isBlockingConflict
             });
             const pauseNote = res.pausedActiveCampaign ? ' [진행 중 캠페인 일시정지됨]' : '';
+            const verDetailRaw = (res.preflight && res.preflight.failureReason)
+                || (res.verification && (res.verification.reason || res.verification.status))
+                || (res.egressMonitor && res.egressMonitor.decodoResidential && res.egressMonitor.decodoResidential.status)
+                || '';
+            const verDetailSuffix = verDetailRaw ? ` [원인: ${verDetailRaw}]` : '';
             if (isBlockingConflict) {
                 const detailMsg = res.ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK'
                     ? '⚠️ 타 확장이 set({mode:"direct"})로 프록시 제어권을 점유 중입니다! 해당 확장에 clear() 협조 패치를 적용하거나 chrome://extensions에서 잠시 끈 뒤 다시 연결하세요.'
@@ -2488,7 +2495,7 @@ async function hydrateSettings(overrideV2Store = null) {
                 const okVer = Boolean(res.verification && res.verification.verified) || Boolean(res.preflight && res.preflight.ready);
                 const msg = okVer
                     ? `🔗 공유 프록시 연결됨 — 타 XPIDER 확장의 공용 Privacy Relay(127.0.0.1:18988)를 충돌 없이 함께 사용 중입니다.${pauseNote}`
-                    : `🔗 공유 프록시(127.0.0.1:18988) 감지됨 — 출구 IP 검증 상태를 확인하세요.${pauseNote}`;
+                    : `🔗 공유 프록시(127.0.0.1:18988) 감지됨 — 출구 IP 검증 상태 확인 필요${verDetailSuffix}.${pauseNote}`;
                 setProxyQuickFeedback(okVer ? 'ok' : 'warn', msg);
                 setResidentialFeedback(okVer ? 'ok' : 'warn', msg);
                 addLog(`🔗 [PROXY_CONNECT] ${msg}`, okVer ? 'success' : 'warn');
@@ -2496,7 +2503,7 @@ async function hydrateSettings(overrideV2Store = null) {
                 const okVer = Boolean(res.verification && res.verification.verified) || Boolean(res.preflight && res.preflight.ready);
                 const msg = okVer
                     ? `✅ 프록시 연결 완료 (127.0.0.1:18988 적용 · 출구 IP 검증됨).${pauseNote}`
-                    : `⚠️ 프록시 연결됨 (127.0.0.1:18988 적용 · 출구 IP 검증 상태 확인 필요).${pauseNote}`;
+                    : `⚠️ 프록시 연결됨 (127.0.0.1:18988 적용 · 출구 IP 검증 상태 확인 필요${verDetailSuffix}).${pauseNote}`;
                 setProxyQuickFeedback(okVer ? 'ok' : 'warn', msg);
                 setResidentialFeedback(okVer ? 'ok' : 'warn', msg);
                 addLog(`🔒 [PROXY_CONNECT] ${msg}`, okVer ? 'success' : 'warn');

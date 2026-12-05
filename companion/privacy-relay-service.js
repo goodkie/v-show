@@ -685,13 +685,36 @@ class PrivacyRelayService {
   getResidentialAuthMode() {
     if (!this.residentialProxyConfig) return 'UNCONFIGURED';
     const hasUser = Boolean(this.residentialProxyConfig.username && String(this.residentialProxyConfig.username).trim());
-    const hasPass = Boolean(
-      (this.residentialProxyPassword && String(this.residentialProxyPassword).trim()) ||
-      (this.residentialProxyConfig.credentialRef && String(this.residentialProxyConfig.credentialRef).trim())
-    );
-    if (hasUser && hasPass) return 'USERNAME_PASSWORD';
+    const rawRef = this.residentialProxyPassword || this.residentialProxyConfig.credentialRef || '';
+    const hasRef = Boolean(rawRef && String(rawRef).trim());
+    if (hasUser && hasRef) return 'USERNAME_PASSWORD';
     if (hasUser) return 'USERNAME_ONLY';
     return 'IP_WHITELIST_ONLY';
+  }
+
+  /**
+   * Returns strict boolean proving whether stored residential credential decrypts to non-empty plaintext
+   * on this Windows user session (cached per ref so /health never repeatedly spawns PowerShell; NEVER exposes plaintext).
+   */
+  isResidentialCredentialDecryptable() {
+    if (!this.residentialProxyConfig) return false;
+    const rawRef = this.residentialProxyPassword || this.residentialProxyConfig.credentialRef || '';
+    const trimmed = String(rawRef || '').trim();
+    if (!trimmed) return false;
+    if (this._resDecryptCache && this._resDecryptCache.ref === trimmed) {
+      return this._resDecryptCache.decryptable;
+    }
+    let decryptable = false;
+    try {
+      const dec = winsec.decrypt(trimmed);
+      decryptable = Boolean(dec && typeof dec === 'string' && dec.length > 0);
+    } catch (_) {
+      decryptable = false;
+    }
+    if (!trimmed.startsWith('ENV:')) {
+      this._resDecryptCache = { ref: trimmed, decryptable };
+    }
+    return decryptable;
   }
 
   /**
@@ -2122,6 +2145,7 @@ class PrivacyRelayService {
           residentialProxySelected: Boolean(this.residentialProxySelected),
           independentResidentialMode,
           residentialAuthMode: this.getResidentialAuthMode(),
+          residentialCredentialDecryptable: this.isResidentialCredentialDecryptable(),
           residentialProxy: this.residentialProxyState,
           service: 'XPIDER Privacy Relay',
           version: this.pool.version || '1.0.3',
@@ -2866,6 +2890,52 @@ class PrivacyRelayService {
             }
           } catch (_) { }
           const active = this.getActiveNode();
+          // [RC33 Independent Layer-2 Probe] When residentialProxySelected=true, probe Decodo independently
+          // WITHOUT failing 503 if DO nodes are empty or firewalled!
+          if (this.residentialProxySelected && this.residentialProxyConfig) {
+            let resProbeRes = null;
+            try {
+              resProbeRes = await this.probeResidentialUpstream();
+            } catch (rErr) {
+              this.log(`[PRIVACY_RELAY_PROBE] residential upstream probe error: ${rErr.message}`);
+            }
+            const isResReady = Boolean(this.residentialProxyState && this.residentialProxyState.sendAllowed && this.residentialProxyState.status === 'EGRESS_VERIFIED');
+            const isPhysReady = !this.physicalGate.enabled || Boolean(this.physicalGate.state && this.physicalGate.state.ready);
+            const ok = Boolean(isResReady && isPhysReady);
+            if (ok) {
+              this.relayReady = true;
+              this.lifecycleState = 'READY';
+              this.reconnectAttempt = 0;
+              this.lastDisconnectReason = null;
+              this.startContinuousHealthMonitor();
+            } else {
+              this.relayReady = false;
+              this.lifecycleState = 'DEGRADED';
+            }
+            const probeReason = ok ? null : (!isPhysReady ? 'PHYSICAL_GATE_FAIL_CLOSED' : (resProbeRes ? `RESIDENTIAL_UPSTREAM_${resProbeRes.status} (${resProbeRes.detail || ''})` : 'RESIDENTIAL_UPSTREAM_NOT_VERIFIED'));
+            const egressId = (active && this.isNodeHealthValid(active)) ? active.id : (this.residentialProxyConfig.id || 'residential-upstream-primary');
+            const obsIp = (this.residentialProxyState && this.residentialProxyState.observedIp) || null;
+            const fp = obsIp ? crypto.createHash('sha256').update(String(obsIp)).digest('hex').substring(0, 16) : null;
+            res.writeHead(ok ? 200 : 503);
+            res.end(JSON.stringify({
+              success: ok,
+              verified: ok,
+              independentResidentialMode: ok,
+              selectedEgressId: egressId,
+              activeNode: egressId,
+              observedEgressIp: obsIp,
+              egressFingerprint: fp,
+              rotationCount: this.rotationCount,
+              transport: this.residentialProxyConfig.type || 'HTTP_PROXY',
+              health: ok ? 'HEALTHY' : 'UNHEALTHY',
+              reason: probeReason,
+              details: probeReason || 'VERIFIED',
+              residentialProxy: this.residentialProxyState,
+              physicalGate: this.physicalGate.state
+            }));
+            return;
+          }
+
           if (!active) {
             res.writeHead(503);
             res.end(JSON.stringify({
