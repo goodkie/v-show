@@ -137,6 +137,49 @@ const DEFAULT_POOL = {
   }
 };
 
+// [RC28 Multi-Extension Cooperative Proxy Suite Allowlist]
+// Strict 32-char [a-p] Chrome extension IDs ONLY (zero wildcards, zero web origins).
+// Supports XPIDER AutoForm + sibling XPIDER suite extensions + optional owner-configured peer IDs via XPIDER_ALLOWED_EXT_IDS.
+const EXTENSION_ID_PATTERN = /^[a-p]{32}$/;
+const XPIDER_SUITE_DEFAULT_EXTENSION_IDS = Object.freeze([
+  'ldlijlaccfeelfdhgnjbibniocefckjj', // XPIDER AutoForm Sender Pro (primary)
+  'cpfhndadffgodcbbckeanecgmcflelji', // XPIDER GMaps Business Finder
+  'pklbchfpmnlhiboaalfccngnlginjcfb', // XPIDER Bing Maps Business Finder
+  'jaapjbjgkmmghkacgpebbjjhhknopaop'  // XPIDER Local Business Data Crawler Pro
+]);
+
+function resolveCompanionAllowedExtensionIds(options = {}, env = process.env, discoveredId = null) {
+  const validIds = [];
+  const addId = (raw) => {
+    if (typeof raw !== 'string') return;
+    const t = raw.trim();
+    if (EXTENSION_ID_PATTERN.test(t) && !validIds.includes(t)) {
+      validIds.push(t);
+    }
+  };
+  if (Array.isArray(options.allowedExtensionIds)) {
+    options.allowedExtensionIds.forEach(addId);
+  } else if (typeof options.allowedExtensionIds === 'string') {
+    options.allowedExtensionIds.split(',').forEach(addId);
+  } else if (typeof options.allowedExtensionId === 'string' && options.allowedExtensionId.trim()) {
+    addId(options.allowedExtensionId);
+    if (options.includeSuiteExtensionIds === true) {
+      XPIDER_SUITE_DEFAULT_EXTENSION_IDS.forEach(addId);
+    }
+    return validIds;
+  } else {
+    if (typeof env.XPIDER_ALLOWED_EXT_IDS === 'string' && env.XPIDER_ALLOWED_EXT_IDS.trim()) {
+      env.XPIDER_ALLOWED_EXT_IDS.split(',').forEach(addId);
+    }
+    if (typeof env.XPIDER_ALLOWED_EXT_ID === 'string' && env.XPIDER_ALLOWED_EXT_ID.trim()) {
+      addId(env.XPIDER_ALLOWED_EXT_ID);
+    }
+    if (discoveredId) addId(discoveredId);
+    XPIDER_SUITE_DEFAULT_EXTENSION_IDS.forEach(addId);
+  }
+  return validIds;
+}
+
 class PrivacyRelayService {
   constructor(options = {}) {
     this.options = options;
@@ -144,7 +187,21 @@ class PrivacyRelayService {
     this.controlPort = options.controlPort || CONTROL_PORT;
     this.proxyPort = options.proxyPort || options.listenPort || PROXY_PORT;
     this.canaryUrl = options.canaryUrl || null;
-    this.allowedExtensionId = options.allowedExtensionId || process.env.XPIDER_ALLOWED_EXT_ID || discoverExtensionId(__dirname) || null;
+    const discoveredId = discoverExtensionId(__dirname) || null;
+    this.allowedExtensionIds = resolveCompanionAllowedExtensionIds(options, process.env, discoveredId);
+    this.allowedExtensionId = this.allowedExtensionIds[0] || discoveredId || null;
+    this.allowedOrigins = new Set(this.allowedExtensionIds.map(id => `chrome-extension://${id}`));
+    // [RC28] Shared cooperative proxy coordination state across all XPIDER suite extensions
+    this.proxyCoordination = {
+      protocol: 'XPIDER_COOP_PROXY_V1',
+      desiredState: 'RELAY_ON',
+      ownerExtensionId: null,
+      requestedBy: null,
+      reason: null,
+      generation: 0,
+      updatedAt: null,
+      knownPeerIds: [...this.allowedExtensionIds]
+    };
     this.healthTtlMs = options.healthTtlMs || 60000;
     this.healthRefreshIntervalMs = options.healthRefreshIntervalMs || null;
     this.enableContinuousHealthMonitor = options.enableContinuousHealthMonitor !== false;
@@ -1806,18 +1863,20 @@ class PrivacyRelayService {
 
       res.setHeader('Content-Type', 'application/json');
 
-      // Restricted CORS: strictly allow only the exact XPIDER extension ID (Blocker 3)
+      // [RC28 Multi-Origin Suite CORS] Strictly allow only exact chrome-extension://<32-char-[a-p]> IDs in allowlist; reject all others with 403
       const origin = req.headers['origin'];
       if (origin && typeof origin === 'string') {
-        const expectedOrigin = this.allowedExtensionId ? `chrome-extension://${this.allowedExtensionId}` : null;
-        if (expectedOrigin && origin === expectedOrigin) {
+        const isAllowedOrigin = this.allowedOrigins && this.allowedOrigins.size > 0
+          ? this.allowedOrigins.has(origin)
+          : Boolean(this.allowedExtensionId && origin === `chrome-extension://${this.allowedExtensionId}`);
+        if (isAllowedOrigin) {
           res.setHeader('Access-Control-Allow-Origin', origin);
           res.setHeader('Vary', 'Origin');
-          res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+          res.setHeader('Access-Control-Allow-Methods', pathname === '/decodo/api-key' ? 'GET, POST, DELETE, OPTIONS' : 'GET, POST, OPTIONS');
           res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
         } else {
-          // Reject rogue extension origins with 403 Forbidden
-          this.log(`[PRIVACY_RELAY_FORBIDDEN_CORS] origin=${origin} expected=${expectedOrigin}`);
+          // Reject rogue extension or web origins with 403 Forbidden
+          this.log(`[PRIVACY_RELAY_FORBIDDEN_CORS] origin=${origin} allowedCount=${this.allowedOrigins ? this.allowedOrigins.size : 0}`);
           res.writeHead(403, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({
             error: 'FORBIDDEN_ORIGIN',
@@ -1890,6 +1949,7 @@ class PrivacyRelayService {
             rootParity
           },
           recovery: coarseRec,
+          proxyCoordination: this.proxyCoordination,
           lastProbe: this.lastProbeResult ? {
             verified: Boolean(this.lastProbeResult.verified),
             reason: this.lastProbeResult.reason,
@@ -1897,6 +1957,13 @@ class PrivacyRelayService {
             totalElapsedMs: this.lastProbeResult.phaseTiming?.totalElapsedMs || 0
           } : null
         }));
+        return;
+      }
+
+      // [RC28] GET /proxy-coordination/state: Public loopback read-only cooperative state (zero secrets)
+      if (pathname === '/proxy-coordination/state' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(this.proxyCoordination));
         return;
       }
 
@@ -1934,6 +2001,40 @@ class PrivacyRelayService {
       }
 
       // GET /recovery-status: Authenticated endpoint exposing full recovery state (V5 Data Minimization)
+      // [RC28] POST /proxy-coordination/intent: Authenticated cooperative multi-extension proxy intent bus
+      if (pathname === '/proxy-coordination/intent' && req.method === 'POST') {
+        let rawBody = '';
+        req.on('data', (c) => {
+          if (rawBody.length < 16384) rawBody += c;
+        });
+        req.on('end', () => {
+          let body = {};
+          try { body = JSON.parse(rawBody || '{}') || {}; } catch (_) { body = {}; }
+          const desiredState = ['RELAY_ON', 'DIRECT_RELEASED', 'CLAIM_RELAY'].includes(body.desiredState)
+            ? body.desiredState
+            : 'DIRECT_RELEASED';
+          const reqExtId = (typeof body.requesterExtensionId === 'string' && EXTENSION_ID_PATTERN.test(body.requesterExtensionId.trim()))
+            ? body.requesterExtensionId.trim()
+            : null;
+          if (reqExtId && !this.proxyCoordination.knownPeerIds.includes(reqExtId) && this.proxyCoordination.knownPeerIds.length < 12) {
+            this.proxyCoordination.knownPeerIds.push(reqExtId);
+          }
+          this.proxyCoordination.desiredState = desiredState;
+          this.proxyCoordination.requestedBy = reqExtId;
+          if (desiredState === 'RELAY_ON' && reqExtId) {
+            this.proxyCoordination.ownerExtensionId = reqExtId;
+          } else if (desiredState === 'DIRECT_RELEASED') {
+            this.proxyCoordination.ownerExtensionId = null;
+          }
+          this.proxyCoordination.reason = typeof body.reason === 'string' ? body.reason.slice(0, 64) : 'API_INTENT';
+          this.proxyCoordination.generation = (this.proxyCoordination.generation || 0) + 1;
+          this.proxyCoordination.updatedAt = new Date().toISOString();
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, ...this.proxyCoordination }));
+        });
+        return;
+      }
+
       if (pathname === '/recovery-status' && req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({

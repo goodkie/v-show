@@ -341,6 +341,13 @@ function createBackgroundHarness() {
             proxySetCalls.push(details.value);
             if (cb) cb();
           },
+          clear: (_details, cb) => {
+            if (proxyLevelOfControl === 'controlled_by_this_extension') {
+              currentProxyValue = { mode: 'direct' };
+              proxyLevelOfControl = 'controllable_by_this_extension';
+            }
+            if (cb) cb();
+          },
           get: (_opts, cb) => {
             if (cb) cb({ value: currentProxyValue, levelOfControl: proxyLevelOfControl });
           }
@@ -413,7 +420,7 @@ function createBackgroundHarness() {
     }
   });
 
-  await runTest('2. DISCONNECT_RESIDENTIAL_PROXY pauses campaign, disables companion, sets DIRECT & forces Chrome direct mode', async () => {
+  await runTest('2. DISCONNECT_RESIDENTIAL_PROXY pauses campaign, disables companion, sets DIRECT & releases Chrome proxy via clear()', async () => {
     const h = createBackgroundHarness();
     h.campaignState.isActive = true;
 
@@ -435,7 +442,9 @@ function createBackgroundHarness() {
 
     assert.strictEqual(h.getProxyValue().mode, 'direct');
     assert.strictEqual(res.proxyMode, 'direct');
+    assert.strictEqual(res.levelOfControl, 'controllable_by_this_extension');
     assert.strictEqual(res.controlledByOtherExtension, false);
+    assert.strictEqual(res.browserIsDirect, true);
 
     assert.strictEqual(h.storageData.xpider_strict_privacy, false);
     assert.strictEqual(h.storageData.xpider_proxy_disconnected_by_owner, true);

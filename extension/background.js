@@ -3152,7 +3152,47 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     const ctrlPort = Number((pg.config && pg.config.relayControlPort) || 18989);
                     const emailSidecarPort = Number((pg.config && pg.config.emailSidecarPort) || 18990);
 
-                    // [RC26 / GMaps v1.1.73 mechanism] Re-enable Privacy Relay config & clear direct override when connecting / switching ON
+                    const readAndClassifyChromeProxy = async () => {
+                        let rawDetails = null;
+                        if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && chrome.proxy.settings.get) {
+                            rawDetails = await new Promise((resolve) => {
+                                try {
+                                    chrome.proxy.settings.get({ incognito: false }, (d) => resolve(d || null));
+                                } catch (_) { resolve(null); }
+                            });
+                        }
+                        if (typeof classifyProxyStateForControl === 'function') {
+                            return classifyProxyStateForControl(rawDetails, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                        }
+                        if (pg && typeof pg.classifyBrowserProxyDetails === 'function') {
+                            return pg.classifyBrowserProxyDetails(rawDetails, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                        }
+                        const loc = (rawDetails && rawDetails.levelOfControl) || 'unknown';
+                        const val = (rawDetails && rawDetails.value) || null;
+                        const mode = (val && val.mode) || 'unknown';
+                        const sp = (val && val.rules && val.rules.singleProxy) || null;
+                        const isRelay = Boolean(mode === 'fixed_servers' && sp && (sp.host === '127.0.0.1' || sp.host === 'localhost' || sp.host === relayHost) && Number(sp.port) === relayProxyPort);
+                        const isOther = loc === 'controlled_by_other_extensions';
+                        const isDirectOrSys = (mode === 'direct' || mode === 'system');
+                        const ownershipStatus = loc === 'not_controllable'
+                            ? 'NOT_CONTROLLABLE'
+                            : (isOther ? (isRelay ? 'SHARED_XPIDER_RELAY' : (isDirectOrSys ? 'OTHER_EXTENSION_DIRECT_LOCK' : 'CONFLICT_FOREIGN_PROXY')) : (isRelay ? 'OWNED_RELAY' : 'FREE_DIRECT_OR_SYSTEM'));
+                        return {
+                            levelOfControl: loc,
+                            mode,
+                            singleProxy: sp,
+                            pointsToXpiderRelay: isRelay,
+                            hasSafeControlBypass: true,
+                            ownershipStatus,
+                            controlledByOtherExtension: isOther,
+                            sharedRelayBySibling: ownershipStatus === 'SHARED_XPIDER_RELAY',
+                            blockingConflict: ownershipStatus === 'CONFLICT_FOREIGN_PROXY' || ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK' || ownershipStatus === 'NOT_CONTROLLABLE',
+                            browserIsDirect: isDirectOrSys,
+                            foreignProxySummary: (ownershipStatus === 'CONFLICT_FOREIGN_PROXY' && sp) ? `${mode} ${sp.host}:${sp.port}` : null
+                        };
+                    };
+
+                    // [RC26 + RC28 Multi-Extension Coexistence] Re-enable Privacy Relay config & clear direct override when connecting / switching ON
                     if (targetEnabled && pg.config) {
                         pg.config.enabled = true;
                         pg.config.failClosed = true;
@@ -3174,6 +3214,17 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     }
 
                     const applyRelayProxyToChrome = async () => {
+                        // [RC28] If another extension holds a stale mode='direct' lock, politely request cooperative release BEFORE setting proxy
+                        let preCls = await readAndClassifyChromeProxy();
+                        let cooperativeRelease = null;
+                        if (preCls.ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK' && typeof broadcastCooperativeProxyRelease === 'function') {
+                            cooperativeRelease = await broadcastCooperativeProxyRelease('CLAIM_RELAY', pg);
+                            await new Promise(r => setTimeout(r, 120));
+                            preCls = await readAndClassifyChromeProxy();
+                        }
+
+                        // If a sibling XPIDER extension already routes Chrome cleanly through 127.0.0.1:18988 with safe bypass,
+                        // still write our own regular preference layer (as seamless fallback if the sibling later calls clear()) without throwing!
                         let applied = false;
                         if (typeof pg.applyManagedProxy === 'function') {
                             try {
@@ -3207,22 +3258,24 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                         if (typeof pg.ensureLoopbackPortBypass === 'function') {
                             try { await pg.ensureLoopbackPortBypass(emailSidecarPort); } catch (_) {}
                         }
-                        let proxyState = { mode: 'unknown', levelOfControl: 'unknown' };
-                        if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && chrome.proxy.settings.get) {
-                            proxyState = await new Promise((resolve) => {
-                                try {
-                                    chrome.proxy.settings.get({ incognito: false }, (d) => resolve({
-                                        mode: (d && d.value && d.value.mode) || 'unknown',
-                                        levelOfControl: (d && d.levelOfControl) || 'unknown'
-                                    }));
-                                } catch (_) { resolve({ mode: 'unknown', levelOfControl: 'unknown' }); }
-                            });
+
+                        const cls = await readAndClassifyChromeProxy();
+                        // Notify Companion coordination bus that relay is active (best-effort)
+                        if ((cls.ownershipStatus === 'OWNED_RELAY' || cls.ownershipStatus === 'SHARED_XPIDER_RELAY') && typeof notifyCompanionProxyCoordination === 'function') {
+                            notifyCompanionProxyCoordination('RELAY_ON', 'USER_CONNECT', pg).catch(() => {});
                         }
                         return {
                             applied,
-                            proxyMode: proxyState.mode,
-                            levelOfControl: proxyState.levelOfControl,
-                            controlledByOtherExtension: proxyState.levelOfControl === 'controlled_by_other_extensions'
+                            proxyMode: cls.mode,
+                            levelOfControl: cls.levelOfControl,
+                            ownershipStatus: cls.ownershipStatus,
+                            sharedRelayBySibling: cls.sharedRelayBySibling,
+                            // [RC28] Only flag controlledByOtherExtension as blocking when another extension actually blocks 127.0.0.1:18988
+                            controlledByOtherExtension: Boolean(cls.blockingConflict),
+                            rawControlledByOtherExtension: Boolean(cls.controlledByOtherExtension),
+                            blockingConflict: Boolean(cls.blockingConflict),
+                            foreignProxySummary: cls.foreignProxySummary || null,
+                            cooperativeRelease
                         };
                     };
 
@@ -3241,8 +3294,8 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                         errCode.includes('UNCONFIGURED')
                     );
 
-                    // [RC26 / GMaps v1.1.73 fallback] If Companion POST rejects Origin or no residential credential is stored yet,
-                    // still enforce local Privacy Relay (127.0.0.1:18988) in Chrome and verify live egress!
+                    // [RC26 + RC28 fallback] If Companion POST rejects Origin or no residential credential is stored yet,
+                    // still enforce local Privacy Relay (127.0.0.1:18988) in Chrome (or share sibling relay) and verify live egress!
                     if ((!toggleRes || !toggleRes.success) && targetEnabled && (isOriginRejected || isNoResidentialNode)) {
                         const proxyInfo = await applyRelayProxyToChrome();
                         try {
@@ -3256,19 +3309,24 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                         } catch (_) {}
                         const egressMonitor = await pg.checkLiveEgressIp(true).catch(() => null);
                         const preflight = await pg.runPreflight().catch(() => null);
-                        logBg(null, `🔒 [PROXY_CONNECT] Reconnected to local Privacy Relay ${relayHost}:${relayProxyPort} (fallback=${errCode || 'RELAY_DIRECT'})`, 'info');
+                        logBg(null, `🔒 [PROXY_CONNECT] Reconnected to local Privacy Relay ${relayHost}:${relayProxyPort} (fallback=${errCode || 'RELAY_DIRECT'}, ownership=${proxyInfo.ownershipStatus})`, 'info');
                         return sendResponse({
                             success: true,
-                            connected: true,
+                            connected: !proxyInfo.blockingConflict,
                             reconnectedDirectToRelay: true,
                             pausedActiveCampaign,
                             proxyMode: proxyInfo.proxyMode,
                             levelOfControl: proxyInfo.levelOfControl,
+                            ownershipStatus: proxyInfo.ownershipStatus,
+                            sharedRelayBySibling: proxyInfo.sharedRelayBySibling,
                             controlledByOtherExtension: proxyInfo.controlledByOtherExtension,
+                            rawControlledByOtherExtension: proxyInfo.rawControlledByOtherExtension,
+                            blockingConflict: proxyInfo.blockingConflict,
+                            foreignProxySummary: proxyInfo.foreignProxySummary,
                             residentialProxySelected: !isNoResidentialNode,
                             residentialDisabledByOwner: isNoResidentialNode,
                             credentialsPreserved: true,
-                            verification: { verified: Boolean(preflight && preflight.ready), mode: 'RELAY_RECONNECTED' },
+                            verification: { verified: Boolean(preflight && preflight.ready), mode: proxyInfo.sharedRelayBySibling ? 'SHARED_RELAY_VERIFIED' : 'RELAY_RECONNECTED' },
                             egressMonitor,
                             preflight
                         });
@@ -3285,7 +3343,16 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                         });
                     }
 
-                    let proxyInfo = { proxyMode: 'unknown', levelOfControl: 'unknown', controlledByOtherExtension: false };
+                    let proxyInfo = {
+                        proxyMode: 'unknown',
+                        levelOfControl: 'unknown',
+                        ownershipStatus: 'UNKNOWN',
+                        sharedRelayBySibling: false,
+                        controlledByOtherExtension: false,
+                        rawControlledByOtherExtension: false,
+                        blockingConflict: false,
+                        foreignProxySummary: null
+                    };
                     if (targetEnabled) {
                         proxyInfo = await applyRelayProxyToChrome();
                     }
@@ -3307,15 +3374,20 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     const egressMonitor = await pg.checkLiveEgressIp(true).catch(() => null);
                     const preflight = await pg.runPreflight().catch(() => null);
                     if (targetEnabled) {
-                        logBg(null, `🔒 [PROXY_CONNECT] Privacy Relay & Residential Proxy connected (${relayHost}:${relayProxyPort}, mode=${proxyInfo.proxyMode})`, 'success');
+                        logBg(null, `🔒 [PROXY_CONNECT] Privacy Relay & Residential Proxy connected (${relayHost}:${relayProxyPort}, mode=${proxyInfo.proxyMode}, ownership=${proxyInfo.ownershipStatus})`, 'success');
                     }
                     sendResponse({
                         success: true,
-                        connected: targetEnabled,
+                        connected: targetEnabled && !proxyInfo.blockingConflict,
                         pausedActiveCampaign,
                         proxyMode: proxyInfo.proxyMode,
                         levelOfControl: proxyInfo.levelOfControl,
+                        ownershipStatus: proxyInfo.ownershipStatus,
+                        sharedRelayBySibling: proxyInfo.sharedRelayBySibling,
                         controlledByOtherExtension: proxyInfo.controlledByOtherExtension,
+                        rawControlledByOtherExtension: proxyInfo.rawControlledByOtherExtension,
+                        blockingConflict: proxyInfo.blockingConflict,
+                        foreignProxySummary: proxyInfo.foreignProxySummary,
                         residentialProxySelected: Boolean(toggleRes.residentialProxySelected),
                         residentialDisabledByOwner: Boolean(toggleRes.residentialDisabledByOwner),
                         credentialsPreserved: Boolean(toggleRes.credentialsPreserved),
@@ -3331,10 +3403,12 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
             return true;
         }
 
-        // [RC26 / Ported from XPIDER_GMapsBusinessFinder_v1.1.73] 1-Click Proxy Disconnect:
-        // Pauses active campaign if running, disables companion residential proxy (preserving credentials),
-        // switches PrivacyGateway to DIRECT (failClosed=false) so preflight/watchdog never re-applies 127.0.0.1:18988,
-        // and actively forces Chrome proxy to DIRECT mode while checking for other-extension proxy ownership.
+        // [RC28 Multi-Extension Zero-Hoard Proxy Disconnect]:
+        // 1. Pauses active campaign if running & disables companion residential proxy (preserving credentials).
+        // 2. Switches PrivacyGateway to DIRECT (failClosed=false) so preflight/watchdog never re-applies 127.0.0.1:18988.
+        // 3. Calls chrome.proxy.settings.clear({ scope: 'regular' }) — NEVER set({ mode: 'direct' }) — so Chrome
+        //    proxy ownership is cleanly released and NEVER locks out sibling extensions!
+        // 4. Broadcasts XPIDER_COOP_PROXY_RELEASE to cooperative sibling extensions & Companion coordination bus.
         case 'DISCONNECT_RESIDENTIAL_PROXY': {
             (async () => {
                 let pausedActiveCampaign = false;
@@ -3345,6 +3419,9 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                         pausedActiveCampaign = true;
                     }
                     const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                    const relayHost = (pg && pg.config && pg.config.relayHost) || '127.0.0.1';
+                    const relayProxyPort = Number((pg && pg.config && pg.config.relayProxyPort) || 18988);
+                    const ctrlPort = Number((pg && pg.config && pg.config.relayControlPort) || 18989);
                     if (pg) {
                         try { await pg.init(); } catch (_) {}
                         if (typeof pg.toggleResidentialProxy === 'function') {
@@ -3371,27 +3448,72 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                         pg.lastEgressMonitor = null;
                     }
 
-                    // Actively force Chrome proxy to DIRECT mode (not just clear, which yields to system/other proxies)
-                    let proxyState = { mode: 'unknown', levelOfControl: 'unknown' };
+                    // [RC28 Zero-Hoard Release] Release our Chrome proxy layer via clear() (NEVER set({ mode: 'direct' })!)
                     if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings) {
-                        if (chrome.proxy.settings.set) {
+                        if (typeof chrome.proxy.settings.clear === 'function') {
                             await new Promise((resolve) => {
-                                try { chrome.proxy.settings.set({ value: { mode: 'direct' }, scope: 'regular' }, () => resolve()); } catch (_) { resolve(); }
-                            });
-                        }
-                        if (chrome.proxy.settings.get) {
-                            proxyState = await new Promise((resolve) => {
-                                try {
-                                    chrome.proxy.settings.get({ incognito: false }, (d) => resolve({
-                                        mode: (d && d.value && d.value.mode) || 'unknown',
-                                        levelOfControl: (d && d.levelOfControl) || 'unknown'
-                                    }));
-                                } catch (_) { resolve({ mode: 'unknown', levelOfControl: 'unknown' }); }
+                                try { chrome.proxy.settings.clear({ scope: 'regular' }, () => resolve()); } catch (_) { resolve(); }
                             });
                         }
                     }
 
-                    const controlledByOtherExtension = proxyState.levelOfControl === 'controlled_by_other_extensions';
+                    // [RC28 Cooperative Release] Ask cooperative sibling XPIDER extensions to also release their proxy layer
+                    let cooperativeRelease = null;
+                    if (typeof broadcastCooperativeProxyRelease === 'function') {
+                        cooperativeRelease = await broadcastCooperativeProxyRelease('USER_DISCONNECT', pg);
+                    }
+
+                    const readProxyDetails = async () => {
+                        if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && chrome.proxy.settings.get) {
+                            return await new Promise((resolve) => {
+                                try {
+                                    chrome.proxy.settings.get({ incognito: false }, (d) => resolve(d || null));
+                                } catch (_) { resolve(null); }
+                            });
+                        }
+                        return null;
+                    };
+
+                    let rawDetails = await readProxyDetails();
+                    if (rawDetails && rawDetails.levelOfControl === 'controlled_by_other_extensions' && rawDetails.value && rawDetails.value.mode !== 'direct' && rawDetails.value.mode !== 'system') {
+                        await new Promise(r => setTimeout(r, 120));
+                        rawDetails = await readProxyDetails();
+                    }
+
+                    let cls;
+                    if (typeof classifyProxyStateForControl === 'function') {
+                        cls = classifyProxyStateForControl(rawDetails, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                    } else if (pg && typeof pg.classifyBrowserProxyDetails === 'function') {
+                        cls = pg.classifyBrowserProxyDetails(rawDetails, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                    } else {
+                        const loc = (rawDetails && rawDetails.levelOfControl) || 'unknown';
+                        const val = (rawDetails && rawDetails.value) || null;
+                        const mode = (val && val.mode) || 'direct';
+                        const sp = (val && val.rules && val.rules.singleProxy) || null;
+                        const isOther = loc === 'controlled_by_other_extensions';
+                        const isDirectOrSys = (mode === 'direct' || mode === 'system');
+                        const isRelay = Boolean(mode === 'fixed_servers' && sp && (sp.host === '127.0.0.1' || sp.host === 'localhost') && Number(sp.port) === relayProxyPort);
+                        const ownershipStatus = loc === 'not_controllable'
+                            ? 'NOT_CONTROLLABLE'
+                            : (isOther ? (isRelay ? 'SHARED_XPIDER_RELAY' : (isDirectOrSys ? 'OTHER_EXTENSION_DIRECT_LOCK' : 'CONFLICT_FOREIGN_PROXY')) : 'FREE_DIRECT_OR_SYSTEM');
+                        cls = {
+                            levelOfControl: loc,
+                            mode,
+                            ownershipStatus,
+                            controlledByOtherExtension: isOther,
+                            sharedRelayBySibling: ownershipStatus === 'SHARED_XPIDER_RELAY',
+                            browserIsDirect: isDirectOrSys,
+                            foreignProxySummary: (ownershipStatus === 'CONFLICT_FOREIGN_PROXY' && sp) ? `${mode} ${sp.host}:${sp.port}` : null
+                        };
+                    }
+
+                    // On Disconnect: if browser is ALREADY direct/system (even if a legacy sibling holds mode='direct'),
+                    // disconnecting succeeded (browserIsDirect=true, blockingConflict=false). Only a sibling still holding
+                    // a fixed_servers/pac proxy blocks becoming direct!
+                    const browserIsDirect = Boolean(cls.browserIsDirect || cls.mode === 'direct' || cls.mode === 'system' || cls.mode === 'unknown');
+                    const blockingConflict = Boolean(cls.controlledByOtherExtension && !browserIsDirect);
+                    const controlledByOtherExtension = blockingConflict;
+
                     if (typeof campaignState !== 'undefined' && campaignState) {
                         campaignState.runScopedDirectPrivacy = true;
                     }
@@ -3404,14 +3526,21 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                             xpider_proxy_disconnected_by_owner: true
                         }).catch(() => {});
                     }
-                    logBg(null, `🔌 [PROXY_DISCONNECT] Proxy disconnected by user — Chrome proxy forced to DIRECT (mode=${proxyState.mode}, level=${proxyState.levelOfControl}).`, 'info');
+                    logBg(null, `🔌 [PROXY_DISCONNECT] Proxy released via clear() (mode=${cls.mode}, level=${cls.levelOfControl}, ownership=${cls.ownershipStatus}, browserIsDirect=${browserIsDirect}).`, 'info');
                     sendResponse({
                         success: true,
                         disconnected: true,
                         companionDisabled,
-                        proxyMode: proxyState.mode,
-                        levelOfControl: proxyState.levelOfControl,
+                        browserIsDirect,
+                        proxyMode: cls.mode,
+                        levelOfControl: cls.levelOfControl,
+                        ownershipStatus: cls.ownershipStatus,
+                        sharedRelayBySibling: Boolean(cls.sharedRelayBySibling),
                         controlledByOtherExtension,
+                        rawControlledByOtherExtension: Boolean(cls.controlledByOtherExtension),
+                        blockingConflict,
+                        foreignProxySummary: cls.foreignProxySummary || null,
+                        cooperativeRelease,
                         residentialProxySelected: false,
                         residentialDisabledByOwner: true,
                         runScopedDirectPrivacy: true,
@@ -3449,40 +3578,76 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     if (pg) {
                         try { await pg.init(); } catch (_) {}
                     }
-                    let proxyState = { mode: 'unknown', levelOfControl: 'unknown', singleProxy: null };
+                    const cfg = (pg && pg.config) ? pg.config : {};
+                    const relayHost = cfg.relayHost || '127.0.0.1';
+                    const relayProxyPort = Number(cfg.relayProxyPort || 18988);
+                    const ctrlPort = Number(cfg.relayControlPort || 18989);
+                    let rawDetails = null;
                     if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && chrome.proxy.settings.get) {
-                        proxyState = await new Promise((resolve) => {
+                        rawDetails = await new Promise((resolve) => {
                             try {
-                                chrome.proxy.settings.get({ incognito: false }, (d) => resolve({
-                                    mode: (d && d.value && d.value.mode) || 'unknown',
-                                    levelOfControl: (d && d.levelOfControl) || 'unknown',
-                                    singleProxy: (d && d.value && d.value.rules && d.value.rules.singleProxy) || null
-                                }));
-                            } catch (_) { resolve({ mode: 'unknown', levelOfControl: 'unknown', singleProxy: null }); }
+                                chrome.proxy.settings.get({ incognito: false }, (d) => resolve(d || null));
+                            } catch (_) { resolve(null); }
                         });
                     }
+                    let cls;
+                    if (typeof classifyProxyStateForControl === 'function') {
+                        cls = classifyProxyStateForControl(rawDetails, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                    } else if (pg && typeof pg.classifyBrowserProxyDetails === 'function') {
+                        cls = pg.classifyBrowserProxyDetails(rawDetails, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                    } else {
+                        const loc = (rawDetails && rawDetails.levelOfControl) || 'unknown';
+                        const val = (rawDetails && rawDetails.value) || null;
+                        const mode = (val && val.mode) || 'unknown';
+                        const sp = (val && val.rules && val.rules.singleProxy) || null;
+                        const isOther = loc === 'controlled_by_other_extensions';
+                        const isDirectOrSys = (mode === 'direct' || mode === 'system');
+                        const isRelay = Boolean(mode === 'fixed_servers' && sp && (sp.host === '127.0.0.1' || sp.host === 'localhost') && Number(sp.port) === relayProxyPort);
+                        const ownershipStatus = loc === 'not_controllable'
+                            ? 'NOT_CONTROLLABLE'
+                            : (isOther ? (isRelay ? 'SHARED_XPIDER_RELAY' : (isDirectOrSys ? 'OTHER_EXTENSION_DIRECT_LOCK' : 'CONFLICT_FOREIGN_PROXY')) : (isRelay ? 'OWNED_RELAY' : 'FREE_DIRECT_OR_SYSTEM'));
+                        cls = {
+                            levelOfControl: loc,
+                            mode,
+                            singleProxy: sp,
+                            pointsToXpiderRelay: isRelay,
+                            hasSafeControlBypass: true,
+                            ownershipStatus,
+                            controlledByOtherExtension: isOther,
+                            sharedRelayBySibling: ownershipStatus === 'SHARED_XPIDER_RELAY',
+                            blockingConflict: ownershipStatus === 'CONFLICT_FOREIGN_PROXY' || ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK' || ownershipStatus === 'NOT_CONTROLLABLE',
+                            browserIsDirect: isDirectOrSys,
+                            foreignProxySummary: (ownershipStatus === 'CONFLICT_FOREIGN_PROXY' && sp) ? `${mode} ${sp.host}:${sp.port}` : null
+                        };
+                    }
+
                     let stored = {};
                     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
                         stored = await chrome.storage.local.get(['xpider_proxy_disconnected_by_owner', 'xpider_run_scoped_direct_privacy', 'xpider_strict_privacy']).catch(() => ({}));
                     }
-                    const cfg = (pg && pg.config) ? pg.config : {};
                     const isDisconnected = Boolean(
                         stored.xpider_proxy_disconnected_by_owner ||
                         cfg.enabled === false ||
                         cfg.transportMode === 'DIRECT'
                     );
-                    const isFixedRelay = Boolean(
-                        proxyState.mode === 'fixed_servers' &&
-                        proxyState.singleProxy &&
-                        (proxyState.singleProxy.host === '127.0.0.1' || proxyState.singleProxy.host === 'localhost')
-                    );
+                    const isRelayActive = (cls.ownershipStatus === 'OWNED_RELAY' || cls.ownershipStatus === 'SHARED_XPIDER_RELAY');
+                    // If user is disconnected AND browser is direct (even with legacy direct lock), do NOT show a false red conflict banner!
+                    const blockingConflict = isDisconnected
+                        ? Boolean(cls.controlledByOtherExtension && !cls.browserIsDirect)
+                        : Boolean(cls.blockingConflict);
                     sendResponse({
                         success: true,
-                        connected: !isDisconnected && (isFixedRelay || Boolean(pg && pg.isPrivacyGateReady && pg.isPrivacyGateReady())),
+                        connected: (!isDisconnected && (isRelayActive || Boolean(pg && pg.isPrivacyGateReady && pg.isPrivacyGateReady()))) || Boolean(!isDisconnected && cls.sharedRelayBySibling),
                         disconnectedByOwner: Boolean(stored.xpider_proxy_disconnected_by_owner),
-                        proxyMode: proxyState.mode,
-                        levelOfControl: proxyState.levelOfControl,
-                        controlledByOtherExtension: proxyState.levelOfControl === 'controlled_by_other_extensions',
+                        proxyMode: cls.mode,
+                        levelOfControl: cls.levelOfControl,
+                        ownershipStatus: cls.ownershipStatus,
+                        sharedRelayBySibling: Boolean(cls.sharedRelayBySibling),
+                        browserIsDirect: Boolean(cls.browserIsDirect),
+                        controlledByOtherExtension: blockingConflict,
+                        rawControlledByOtherExtension: Boolean(cls.controlledByOtherExtension),
+                        blockingConflict,
+                        foreignProxySummary: cls.foreignProxySummary || null,
                         transportMode: cfg.transportMode || 'PRIVACY_RELAY',
                         enabled: cfg.enabled !== false,
                         failClosed: cfg.failClosed !== false
@@ -11230,12 +11395,22 @@ async function restoreCampaignState() {
 
                     markBoot("restore_complete");
 
-                    // [R6.9G.10.1] Auto-recover Privacy Relay companion on background boot if configured (non-blocking)
+                    // [R6.9G.10.1 + RC28] Auto-recover Privacy Relay companion on boot ONLY when not disconnected by owner;
+                    // if disconnected by owner, ensure clear() so we NEVER hold a stale Chrome proxy lock against sibling extensions.
                     try {
                         const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                        let ownerDisconnected = false;
+                        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+                            const disData = await chrome.storage.local.get(['xpider_proxy_disconnected_by_owner']).catch(() => ({}));
+                            ownerDisconnected = Boolean(disData && disData.xpider_proxy_disconnected_by_owner);
+                        }
                         if (pg) {
                             await pg.init();
-                            if (pg.config.transportMode === 'PRIVACY_RELAY') {
+                            if (ownerDisconnected || pg.config.enabled === false || pg.config.transportMode === 'DIRECT') {
+                                if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && typeof chrome.proxy.settings.clear === 'function') {
+                                    chrome.proxy.settings.clear({ scope: 'regular' }, () => {});
+                                }
+                            } else if (pg.config.transportMode === 'PRIVACY_RELAY') {
                                 console.log('[Boot] Privacy Relay configured — checking status and auto-recovering if offline...');
                                 pg.ensureRelayActive(true).catch(e => console.warn('[Boot] Relay auto-recovery non-fatal:', e.message));
                             }
@@ -11346,8 +11521,275 @@ if (typeof module !== 'undefined' && module.exports) {
         validateActiveExecution,
         normalizeUrl,
         getTargetSiteDedupeKey,
-        orchestrateSending
+        orchestrateSending,
+        classifyProxyStateForControl,
+        broadcastCooperativeProxyRelease,
+        notifyCompanionProxyCoordination,
+        handleExternalCooperativeProxyMessage
     };
+}
+
+// ── [RC28 Multi-Extension Cooperative Proxy Protocol v1] ─────────────────────
+const XPIDER_COOP_PROXY_PROTOCOL = 'XPIDER_COOP_PROXY_V1';
+const XPIDER_COOP_SUITE_PEER_IDS = [
+    'ldlijlaccfeelfdhgnjbibniocefckjj', // XPIDER AutoForm Sender Pro
+    'cpfhndadffgodcbbckeanecgmcflelji', // XPIDER GMaps Business Finder
+    'pklbchfpmnlhiboaalfccngnlginjcfb', // XPIDER Bing Maps Business Finder
+    'jaapjbjgkmmghkacgpebbjjhhknopaop'  // XPIDER Local Business Data Crawler Pro
+];
+const XPIDER_COOP_EXT_ID_REGEX = /^[a-p]{32}$/;
+
+function classifyProxyStateForControl(details, opts = {}) {
+    if (typeof PrivacyGateway !== 'undefined' && typeof PrivacyGateway.classifyBrowserProxyDetails === 'function') {
+        return PrivacyGateway.classifyBrowserProxyDetails(details, opts);
+    }
+    const relayHost = String(opts.relayHost || '127.0.0.1').toLowerCase();
+    const relayProxyPort = Number(opts.relayProxyPort || 18988);
+    const relayControlPort = Number(opts.relayControlPort || 18989);
+    const loc = (details && details.levelOfControl) || 'unknown';
+    const val = (details && details.value) || null;
+    const mode = (val && val.mode) || 'unknown';
+    const rules = (val && val.rules) || null;
+    const sp = (rules && (rules.singleProxy || rules.proxyForHttps || rules.proxyForHttp)) || null;
+    const bypassList = (rules && Array.isArray(rules.bypassList)) ? rules.bypassList : [];
+    const spHost = sp && sp.host ? String(sp.host).toLowerCase() : '';
+    const spPort = sp && sp.port !== undefined ? Number(sp.port) : NaN;
+    const isLoopback = (h) => h === '127.0.0.1' || h === 'localhost' || h === '::1';
+    const hostMatch = isLoopback(relayHost) ? isLoopback(spHost) : (spHost === relayHost);
+    const pointsToXpiderRelay = Boolean(mode === 'fixed_servers' && sp && hostMatch && spPort === relayProxyPort);
+    let hasSafeControlBypass = true;
+    if (mode === 'fixed_servers') {
+        const lbIdx = bypassList.indexOf('<-loopback>');
+        const ctrlIdx = bypassList.findIndex(b => typeof b === 'string' && b.includes(String(relayControlPort)));
+        if (lbIdx !== -1) hasSafeControlBypass = ctrlIdx !== -1 && ctrlIdx > lbIdx;
+        else if (bypassList.length > 0) hasSafeControlBypass = ctrlIdx !== -1 || bypassList.includes('<local>') || bypassList.includes('127.0.0.1') || bypassList.includes('localhost');
+    }
+    const isOther = loc === 'controlled_by_other_extensions';
+    const isSelf = loc === 'controlled_by_this_extension';
+    const isNotControllable = loc === 'not_controllable';
+    const isDirectOrSys = (mode === 'direct' || mode === 'system');
+    let ownershipStatus = 'FREE_DIRECT_OR_SYSTEM';
+    let foreignProxySummary = null;
+    if (isNotControllable) {
+        ownershipStatus = 'NOT_CONTROLLABLE';
+        foreignProxySummary = `policy_locked (${mode})`;
+    } else if (isSelf) {
+        ownershipStatus = (pointsToXpiderRelay && hasSafeControlBypass) ? 'OWNED_RELAY' : (isDirectOrSys ? 'OWNED_DIRECT_LOCK' : 'OWNED_OTHER_PROXY');
+    } else if (isOther) {
+        if (pointsToXpiderRelay && hasSafeControlBypass) ownershipStatus = 'SHARED_XPIDER_RELAY';
+        else if (isDirectOrSys) ownershipStatus = 'OTHER_EXTENSION_DIRECT_LOCK';
+        else {
+            ownershipStatus = 'CONFLICT_FOREIGN_PROXY';
+            foreignProxySummary = sp ? `${mode} ${spHost}:${spPort}` : mode;
+        }
+    } else if (pointsToXpiderRelay && hasSafeControlBypass) {
+        ownershipStatus = 'OWNED_RELAY';
+    }
+    return {
+        levelOfControl: loc,
+        mode,
+        singleProxy: sp,
+        bypassList,
+        pointsToXpiderRelay,
+        hasSafeControlBypass,
+        ownershipStatus,
+        controlledByOtherExtension: isOther,
+        sharedRelayBySibling: ownershipStatus === 'SHARED_XPIDER_RELAY',
+        blockingConflict: ownershipStatus === 'CONFLICT_FOREIGN_PROXY' || ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK' || ownershipStatus === 'NOT_CONTROLLABLE',
+        browserIsDirect: isDirectOrSys,
+        foreignProxySummary
+    };
+}
+
+async function discoverCooperativePeerExtensionIds(pg = null) {
+    const selfId = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) || '';
+    const peerSet = new Set(XPIDER_COOP_SUITE_PEER_IDS.filter(id => id && id !== selfId));
+    try {
+        const ctrlPort = Number((pg && pg.config && pg.config.relayControlPort) || 18989);
+        if (typeof fetch === 'function') {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 450);
+            try {
+                const resp = await fetch(`http://127.0.0.1:${ctrlPort}/proxy-coordination/state`, { cache: 'no-store', signal: ctrl.signal });
+                if (resp && resp.ok) {
+                    const data = await resp.json().catch(() => null);
+                    const ids = Array.isArray(data && data.knownPeerIds) ? data.knownPeerIds : [];
+                    for (const id of ids) {
+                        if (typeof id === 'string' && XPIDER_COOP_EXT_ID_REGEX.test(id) && id !== selfId) {
+                            peerSet.add(id);
+                        }
+                    }
+                }
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+    } catch (_) {}
+    return Array.from(peerSet);
+}
+
+async function notifyCompanionProxyCoordination(desiredState, reason = 'USER_ACTION', pg = null) {
+    try {
+        const ctrlPort = Number((pg && pg.config && pg.config.relayControlPort) || 18989);
+        const token = (pg && (pg.ephemeralRelayToken || (pg.config && pg.config.relayControlToken))) || '';
+        if (!token || typeof fetch !== 'function') return { notified: false, reason: 'NO_TOKEN_OR_FETCH' };
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 500);
+        try {
+            const resp = await fetch(`http://127.0.0.1:${ctrlPort}/proxy-coordination/intent`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                },
+                body: JSON.stringify({
+                    protocol: XPIDER_COOP_PROXY_PROTOCOL,
+                    desiredState,
+                    requesterExtensionId: (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) || null,
+                    reason
+                }),
+                signal: ctrl.signal
+            });
+            if (!resp.ok) return { notified: false, status: resp.status };
+            const body = await resp.json().catch(() => ({}));
+            return { notified: true, state: body };
+        } finally {
+            clearTimeout(timer);
+        }
+    } catch (err) {
+        return { notified: false, reason: (err && err.message) || 'COORD_UNREACHABLE' };
+    }
+}
+
+async function broadcastCooperativeProxyRelease(reason = 'USER_DISCONNECT', pg = null) {
+    const selfId = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) || null;
+    const peers = await discoverCooperativePeerExtensionIds(pg);
+    const peerResults = [];
+
+    const companionResult = await notifyCompanionProxyCoordination(
+        reason === 'CLAIM_RELAY' ? 'CLAIM_RELAY' : 'DIRECT_RELEASED',
+        reason,
+        pg
+    );
+
+    if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
+        await Promise.all(peers.map((peerId) => new Promise((resolve) => {
+            let done = false;
+            const timer = setTimeout(() => {
+                if (!done) {
+                    done = true;
+                    peerResults.push({ peerId, released: false, reason: 'TIMEOUT' });
+                    resolve();
+                }
+            }, 250);
+            try {
+                chrome.runtime.sendMessage(peerId, {
+                    action: 'XPIDER_COOP_PROXY_RELEASE',
+                    protocol: XPIDER_COOP_PROXY_PROTOCOL,
+                    requesterExtensionId: selfId,
+                    reason,
+                    ts: Date.now()
+                }, (res) => {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(timer);
+                    if (chrome.runtime && chrome.runtime.lastError) {
+                        peerResults.push({ peerId, released: false, reason: 'PEER_UNAVAILABLE' });
+                    } else {
+                        peerResults.push({
+                            peerId,
+                            released: Boolean(res && res.released),
+                            reason: (res && res.reason) || (res && res.released ? 'RELEASED' : 'NO_ACK')
+                        });
+                    }
+                    resolve();
+                });
+            } catch (_) {
+                if (!done) {
+                    done = true;
+                    clearTimeout(timer);
+                    peerResults.push({ peerId, released: false, reason: 'SEND_ERROR' });
+                    resolve();
+                }
+            }
+        })));
+    }
+
+    const releasedCount = peerResults.filter(r => r.released).length;
+    return {
+        protocol: XPIDER_COOP_PROXY_PROTOCOL,
+        attemptedPeers: peers.length,
+        releasedCount,
+        peerResults,
+        companionNotified: Boolean(companionResult && companionResult.notified)
+    };
+}
+
+function handleExternalCooperativeProxyMessage(request, sender, sendResponse) {
+    if (!request || typeof request !== 'object') return false;
+    if (request.action !== 'XPIDER_COOP_PROXY_RELEASE' && request.action !== 'XPIDER_COOP_PROXY_PING') {
+        return false;
+    }
+    const senderId = sender && typeof sender.id === 'string' ? sender.id.trim() : '';
+    const selfId = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) || '';
+    // Strictly require a valid Chrome extension ID (rejects web pages / null / malformed senders)
+    if (!senderId || !XPIDER_COOP_EXT_ID_REGEX.test(senderId) || senderId === selfId) {
+        sendResponse({ ok: false, released: false, error: 'UNAUTHORIZED_SENDER' });
+        return false;
+    }
+
+    if (request.action === 'XPIDER_COOP_PROXY_PING') {
+        sendResponse({
+            ok: true,
+            protocol: XPIDER_COOP_PROXY_PROTOCOL,
+            extensionId: selfId,
+            hasActiveCampaign: Boolean(typeof campaignState !== 'undefined' && campaignState && campaignState.isActive)
+        });
+        return false;
+    }
+
+    (async () => {
+        try {
+            const reason = String(request.reason || 'PEER_REQUEST');
+            const isCampaignActive = Boolean(typeof campaignState !== 'undefined' && campaignState && campaignState.isActive);
+            if (isCampaignActive && reason === 'CLAIM_RELAY') {
+                sendResponse({ ok: true, released: false, reason: 'ACTIVE_CAMPAIGN_IN_PROGRESS', protocol: XPIDER_COOP_PROXY_PROTOCOL });
+                return;
+            }
+            if (isCampaignActive && reason === 'USER_DISCONNECT' && typeof pauseCampaignOrchestrator === 'function') {
+                try { await pauseCampaignOrchestrator(true); } catch (_) {}
+            }
+            if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && typeof chrome.proxy.settings.clear === 'function') {
+                await new Promise((resolve) => {
+                    try { chrome.proxy.settings.clear({ scope: 'regular' }, () => resolve()); } catch (_) { resolve(); }
+                });
+            }
+            if (reason === 'USER_DISCONNECT') {
+                const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                if (pg && pg.config) {
+                    pg.config.enabled = false;
+                    pg.config.failClosed = false;
+                    pg.config.transportMode = 'DIRECT';
+                    pg.config.keepPrivacyRelayEnforcedBetweenCampaigns = false;
+                    try { await pg.saveConfig(pg.config); } catch (_) {}
+                    pg.isGateReady = false;
+                    pg.isGateActive = false;
+                }
+                if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+                    await chrome.storage.local.set({ xpider_proxy_disconnected_by_owner: true }).catch(() => {});
+                }
+            }
+            logBg(null, `🤝 [COOP_PROXY] Released Chrome proxy ownership via clear() on request from peer ${senderId} (reason=${reason}).`, 'info');
+            sendResponse({ ok: true, released: true, protocol: XPIDER_COOP_PROXY_PROTOCOL, extensionId: selfId });
+        } catch (err) {
+            sendResponse({ ok: false, released: false, error: (err && err.message) || 'RELEASE_FAILED' });
+        }
+    })();
+    return true;
+}
+
+if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessageExternal && typeof chrome.runtime.onMessageExternal.addListener === 'function') {
+    chrome.runtime.onMessageExternal.addListener(handleExternalCooperativeProxyMessage);
 }
 
 if (typeof self !== 'undefined') {
@@ -11358,6 +11800,9 @@ if (typeof self !== 'undefined') {
     self.orchestrateSending = orchestrateSending;
     self.normalizeUrl = normalizeUrl;
     self.getTargetSiteDedupeKey = getTargetSiteDedupeKey;
+    self.classifyProxyStateForControl = classifyProxyStateForControl;
+    self.broadcastCooperativeProxyRelease = broadcastCooperativeProxyRelease;
+    self.handleExternalCooperativeProxyMessage = handleExternalCooperativeProxyMessage;
     self.installOwnerTestNetworkGuard = installOwnerTestNetworkGuard;
     self.removeOwnerTestNetworkGuard = removeOwnerTestNetworkGuard;
     self.reconcileOwnerTestNetworkGuardOnBoot = reconcileOwnerTestNetworkGuardOnBoot;

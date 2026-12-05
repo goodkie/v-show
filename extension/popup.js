@@ -2357,20 +2357,33 @@ async function hydrateSettings(overrideV2Store = null) {
             const connectBtn = document.getElementById('proxy-connect-btn');
             const disconnectBtn = document.getElementById('proxy-disconnect-btn');
             const isConnected = Boolean(state.connected);
-            const isOtherExt = Boolean(state.controlledByOtherExtension);
+            const isSharedRelay = Boolean(state.sharedRelayBySibling || state.ownershipStatus === 'SHARED_XPIDER_RELAY');
+            const isDirectLock = Boolean(state.ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK');
+            const isForeignConflict = Boolean(state.ownershipStatus === 'CONFLICT_FOREIGN_PROXY' || state.ownershipStatus === 'NOT_CONTROLLABLE');
+            const isBlockingOtherExt = Boolean(state.blockingConflict !== undefined ? state.blockingConflict : (state.controlledByOtherExtension && !isSharedRelay));
             const isDisconnected = Boolean(state.disconnectedByOwner || _localForceProxyDisconnected);
 
             if (pill) {
-                if (isOtherExt) {
-                    pill.textContent = '⚠️ 다른 확장 제어 중';
+                if (isBlockingOtherExt && !isDisconnected) {
+                    pill.textContent = isDirectLock ? '⚠️ 타 확장 DIRECT 잠금' : (isForeignConflict ? '⚠️ 외부 프록시 충돌' : '⚠️ 다른 확장 제어 중');
                     pill.style.background = 'rgba(239, 68, 68, 0.25)';
                     pill.style.color = '#fca5a5';
                     pill.style.border = '1px solid #ef4444';
+                } else if (isConnected && isSharedRelay) {
+                    pill.textContent = '🔗 공유 프록시 연결됨';
+                    pill.style.background = 'rgba(20, 184, 166, 0.22)';
+                    pill.style.color = '#5eead4';
+                    pill.style.border = '1px solid #14b8a6';
                 } else if (isConnected) {
                     pill.textContent = '🔒 연결됨 (PROXY ON)';
                     pill.style.background = 'rgba(34, 197, 94, 0.22)';
                     pill.style.color = '#4ade80';
                     pill.style.border = '1px solid #22c55e';
+                } else if (isDisconnected && isBlockingOtherExt) {
+                    pill.textContent = '⚠️ 타 확장 프록시 유지 중';
+                    pill.style.background = 'rgba(245, 158, 11, 0.25)';
+                    pill.style.color = '#fde047';
+                    pill.style.border = '1px solid #f59e0b';
                 } else if (isDisconnected) {
                     pill.textContent = '🔌 연결 끊김 (DIRECT)';
                     pill.style.background = 'rgba(56, 189, 248, 0.18)';
@@ -2451,14 +2464,34 @@ async function hydrateSettings(overrideV2Store = null) {
                 triggerCheckLiveEgressIp(null, true);
             }
             await window.checkAndRefreshPrivacyReadinessHUD();
+            const isSharedRelay = Boolean(res.sharedRelayBySibling || res.ownershipStatus === 'SHARED_XPIDER_RELAY');
+            const isBlockingConflict = Boolean(res.blockingConflict !== undefined ? res.blockingConflict : (res.controlledByOtherExtension && !isSharedRelay));
             window.syncProxyConnectionControlUI({
-                connected: !res.controlledByOtherExtension,
+                connected: !isBlockingConflict,
                 disconnectedByOwner: false,
-                controlledByOtherExtension: Boolean(res.controlledByOtherExtension)
+                sharedRelayBySibling: isSharedRelay,
+                ownershipStatus: res.ownershipStatus || null,
+                blockingConflict: isBlockingConflict,
+                controlledByOtherExtension: isBlockingConflict
             });
             const pauseNote = res.pausedActiveCampaign ? ' [진행 중 캠페인 일시정지됨]' : '';
-            if (res.controlledByOtherExtension) {
-                setProxyQuickFeedback('error', '⚠️ 다른 Chrome 확장 프로그램이 프록시를 제어 중입니다! chrome://extensions에서 다른 프록시 확장을 끄세요.');
+            if (isBlockingConflict) {
+                const detailMsg = res.ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK'
+                    ? '⚠️ 타 확장이 set({mode:"direct"})로 프록시 제어권을 점유 중입니다! 해당 확장에 clear() 협조 패치를 적용하거나 chrome://extensions에서 잠시 끈 뒤 다시 연결하세요.'
+                    : (res.ownershipStatus === 'CONFLICT_FOREIGN_PROXY'
+                        ? `⚠️ 외부 프록시 확장(${res.foreignProxySummary || res.proxyMode || 'unknown'})이 Chrome 프록시를 제어 중입니다! chrome://extensions에서 해당 확장을 끄세요.`
+                        : '⚠️ 다른 Chrome 확장 프로그램이 프록시를 제어 중입니다! chrome://extensions에서 다른 프록시 확장을 끄세요.');
+                setProxyQuickFeedback('error', detailMsg);
+                setResidentialFeedback('error', detailMsg);
+                addLog(`⚠️ [PROXY_CONNECT] ${detailMsg}`, 'error');
+            } else if (isSharedRelay) {
+                const okVer = Boolean(res.verification && res.verification.verified) || Boolean(res.preflight && res.preflight.ready);
+                const msg = okVer
+                    ? `🔗 공유 프록시 연결됨 — 타 XPIDER 확장의 공용 Privacy Relay(127.0.0.1:18988)를 충돌 없이 함께 사용 중입니다.${pauseNote}`
+                    : `🔗 공유 프록시(127.0.0.1:18988) 감지됨 — 출구 IP 검증 상태를 확인하세요.${pauseNote}`;
+                setProxyQuickFeedback(okVer ? 'ok' : 'warn', msg);
+                setResidentialFeedback(okVer ? 'ok' : 'warn', msg);
+                addLog(`🔗 [PROXY_CONNECT] ${msg}`, okVer ? 'success' : 'warn');
             } else {
                 const okVer = Boolean(res.verification && res.verification.verified) || Boolean(res.preflight && res.preflight.ready);
                 const msg = okVer
@@ -2509,29 +2542,42 @@ async function hydrateSettings(overrideV2Store = null) {
             const routeLbl = document.getElementById('egress-route-label');
             const ipValEl = document.getElementById('egress-ip-val');
             const dot = document.getElementById('egress-status-dot');
+            const isBlockingDisconnect = Boolean(res.blockingConflict !== undefined ? res.blockingConflict : res.controlledByOtherExtension);
+            const hasLegacyDirectLock = Boolean(!isBlockingDisconnect && res.ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK');
             if (dot) {
-                dot.style.background = res.controlledByOtherExtension ? '#ef4444' : '#38bdf8';
-                dot.title = res.controlledByOtherExtension ? 'Controlled by another extension' : 'Direct connection (proxy disconnected)';
+                dot.style.background = isBlockingDisconnect ? '#ef4444' : '#38bdf8';
+                dot.title = isBlockingDisconnect ? 'Controlled by another extension' : 'Direct connection (proxy released)';
             }
 
             await window.checkAndRefreshPrivacyReadinessHUD();
             window.syncProxyConnectionControlUI({
                 connected: false,
                 disconnectedByOwner: true,
-                controlledByOtherExtension: Boolean(res.controlledByOtherExtension)
+                ownershipStatus: res.ownershipStatus || null,
+                blockingConflict: isBlockingDisconnect,
+                controlledByOtherExtension: isBlockingDisconnect
             });
 
             const pauseNote = res.pausedActiveCampaign ? ' [진행 중 캠페인 일시정지됨]' : '';
-            if (res.controlledByOtherExtension) {
+            if (isBlockingDisconnect) {
                 if (routeLbl) routeLbl.textContent = '⚠️ OTHER EXT PROXY:';
-                const warnMsg = '⚠️ 다른 Chrome 확장 프로그램이 프록시를 제어 중입니다! chrome://extensions에서 다른 XPIDER 확장의 프록시를 끄거나 비활성화하세요.';
+                const warnMsg = res.ownershipStatus === 'SHARED_XPIDER_RELAY'
+                    ? '⚠️ XPIDER 프록시는 해제했으나, 다른 XPIDER 확장이 아직 127.0.0.1:18988 프록시를 유지 중입니다. 해당 확장에서도 "프록시 끊기"를 누르거나 공용 clear() 패치를 적용하세요.'
+                    : `⚠️ XPIDER 프록시는 해제했으나, 외부 확장(${res.foreignProxySummary || res.proxyMode || 'unknown'})이 Chrome 프록시를 유지 중입니다.`;
                 setProxyQuickFeedback('error', warnMsg);
                 setResidentialFeedback('error', warnMsg);
                 addLog(warnMsg, 'error');
+            } else if (hasLegacyDirectLock) {
+                if (routeLbl) { routeLbl.textContent = 'ROUTE: DIRECT'; routeLbl.style.color = '#38bdf8'; }
+                if (ipValEl) { ipValEl.textContent = '(프록시 해제됨)'; }
+                const infoMsg = `🔌 프록시 해제 완료 — 브라우저는 이미 DIRECT 상태입니다. (참고: 타 확장이 구버전 direct 설정을 점유 중이므로 재연결 시 해당 확장의 clear() 패치가 권장됩니다)${pauseNote}`;
+                setProxyQuickFeedback('warn', infoMsg);
+                setResidentialFeedback('warn', infoMsg);
+                addLog(infoMsg, 'info');
             } else {
                 if (routeLbl) { routeLbl.textContent = 'ROUTE: DIRECT'; routeLbl.style.color = '#38bdf8'; }
                 if (ipValEl) { ipValEl.textContent = '(프록시 해제됨)'; }
-                const okMsg = `🔌 프록시 연결 끊기 완료 — Chrome 프록시 DIRECT 강제 적용됨 (${res.proxyMode || 'direct'}).${pauseNote}`;
+                const okMsg = `🔌 프록시 연결 끊기 완료 — Chrome 프록시 소유권을 깔끔하게 반환했습니다 (${res.proxyMode || 'system/direct'}). 타 확장과 충돌 없이 사용 가능합니다.${pauseNote}`;
                 setProxyQuickFeedback('ok', okMsg);
                 setResidentialFeedback('ok', okMsg);
                 addLog(okMsg, 'info');
@@ -2766,13 +2812,22 @@ async function hydrateSettings(overrideV2Store = null) {
                     if (chrome.runtime.lastError || !st || !st.success) return;
                     _localForceProxyDisconnected = Boolean(st.disconnectedByOwner);
                     window.syncProxyConnectionControlUI(st);
+                    if (st.sharedRelayBySibling && !st.disconnectedByOwner) {
+                        setProxyQuickFeedback('ok', '🔗 다른 XPIDER 확장의 공용 Privacy Relay(127.0.0.1:18988)를 충돌 없이 공유 사용 중입니다.');
+                    } else if (st.blockingConflict && !st.disconnectedByOwner) {
+                        const msg = st.ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK'
+                            ? '⚠️ 타 확장이 구버전 direct 설정을 점유 중입니다. "🔒 프록시 연결" 클릭 시 자동 해제 협조를 시도합니다 (미업데이트 확장은 clear() 패치 또는 잠시 OFF 필요).'
+                            : `⚠️ 외부 프록시(${st.foreignProxySummary || st.proxyMode || 'unknown'})가 Chrome 프록시를 제어 중입니다.`;
+                        setProxyQuickFeedback('error', msg);
+                    }
                     if (st.disconnectedByOwner) {
                         const routeLbl = document.getElementById('egress-route-label');
                         const ipValEl = document.getElementById('egress-ip-val');
                         const dot = document.getElementById('egress-status-dot');
-                        if (routeLbl) { routeLbl.textContent = st.controlledByOtherExtension ? '⚠️ OTHER EXT PROXY:' : 'ROUTE: DIRECT'; routeLbl.style.color = st.controlledByOtherExtension ? '#f87171' : '#38bdf8'; }
+                        const hasBlocking = Boolean(st.blockingConflict);
+                        if (routeLbl) { routeLbl.textContent = hasBlocking ? '⚠️ OTHER EXT PROXY:' : 'ROUTE: DIRECT'; routeLbl.style.color = hasBlocking ? '#f87171' : '#38bdf8'; }
                         if (ipValEl) ipValEl.textContent = '(프록시 해제됨)';
-                        if (dot) dot.style.background = st.controlledByOtherExtension ? '#ef4444' : '#38bdf8';
+                        if (dot) dot.style.background = hasBlocking ? '#ef4444' : '#38bdf8';
                     }
                 });
             } catch (_) { }
