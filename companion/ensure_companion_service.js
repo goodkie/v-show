@@ -21,7 +21,7 @@ const path = require('path');
 const { spawn, execSync } = require('child_process');
 const crypto = require('crypto');
 
-const EXPECTED_BUILD_ID = 'V7.0.0-RC16-20261031-PROVENANCE-INJECTION-AND-CONTROLS-RESTORE';
+const { COMPANION_BUILD_ID: EXPECTED_BUILD_ID } = require('./privacy-relay-service');
 const REQUIRED_CAPABILITIES = ['verify-plan', 'provision-egress', 'provision-progress', 'recovery-status'];
 
 const COMPANION_DIR = __dirname;
@@ -275,8 +275,11 @@ function ensureWatchdogSupervisor() {
       } catch (_) {}
 
       const watchdogScript = path.join(COMPANION_DIR, 'companion-watchdog.js');
-      const bundledNode = path.join(ROOT_DIR, 'runtime', 'node', 'node.exe');
-      const nodeBin = fs.existsSync(bundledNode) ? bundledNode : (fs.existsSync(process.execPath) ? process.execPath : 'node');
+      const bundledNodePrimary = path.join(ROOT_DIR, 'runtime', 'node.exe');
+      const bundledNodeLegacy = path.join(ROOT_DIR, 'runtime', 'node', 'node.exe');
+      const nodeBin = fs.existsSync(bundledNodePrimary)
+        ? bundledNodePrimary
+        : (fs.existsSync(bundledNodeLegacy) ? bundledNodeLegacy : (fs.existsSync(process.execPath) ? process.execPath : 'node'));
       const child = spawn(nodeBin, [watchdogScript], {
         cwd: ROOT_DIR,
         detached: true,

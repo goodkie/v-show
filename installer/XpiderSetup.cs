@@ -433,6 +433,43 @@ namespace XpiderSetup
                 {
                     log("Warning restarting Sidecar: " + scStartEx.Message);
                 }
+
+                // [RC31] Also auto-start Privacy Relay Companion (18988/18989) so brand-new PCs are READY immediately!
+                try
+                {
+                    string ensureRelayJs = Path.Combine(installDir, "companion", "ensure_companion_service.js");
+                    if (File.Exists(ensureRelayJs))
+                    {
+                        ProcessStartInfo rPsi = new ProcessStartInfo
+                        {
+                            FileName = nodeExe,
+                            Arguments = "\"" + ensureRelayJs + "\"",
+                            WorkingDirectory = installDir,
+                            UseShellExecute = false,
+                            RedirectStandardOutput = true,
+                            RedirectStandardError = true,
+                            CreateNoWindow = true
+                        };
+                        using (Process rp = Process.Start(rPsi))
+                        {
+                            string rOut = rp.StandardOutput.ReadToEnd();
+                            string rErr = rp.StandardError.ReadToEnd();
+                            rp.WaitForExit(15000);
+                            log("PRIVACY_RELAY_START_EXIT=" + rp.ExitCode);
+                            if (!string.IsNullOrWhiteSpace(rOut))
+                            {
+                                foreach (string ln in rOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                                    log("[RELAY] " + ln.Trim());
+                            }
+                            if (rp.ExitCode != 0 && !string.IsNullOrWhiteSpace(rErr))
+                                log("[RELAY_WARN] " + rErr.Trim());
+                        }
+                    }
+                }
+                catch (Exception rStartEx)
+                {
+                    log("Warning starting Privacy Relay Companion: " + rStartEx.Message);
+                }
             }
 
             if (!skipBrowser)
@@ -672,12 +709,20 @@ namespace XpiderSetup
                 try
                 {
                     RunInstall(txtInstallDir.Text.Trim(), stateDir, false, false, false, true, false, AppendLog);
-                    string extPath = Path.Combine(txtInstallDir.Text.Trim(), "extension");
+                    string xpiderParent = Path.GetDirectoryName(txtInstallDir.Text.Trim().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                    string suiteExtPath = Path.Combine(xpiderParent ?? txtInstallDir.Text.Trim(), "Extensions");
+                    bool hasSuite = Directory.Exists(Path.Combine(suiteExtPath, "01_XPIDER_AutoForm_Sender_Pro"));
+                    string extPath = hasSuite ? suiteExtPath : Path.Combine(txtInstallDir.Text.Trim(), "extension");
                     try { Clipboard.SetText(extPath); } catch { }
+                    string doneMsg = hasSuite
+                        ? ("XPIDER 5종 통합 스위트 설치 및 Privacy Relay 기동이 완료되었습니다!\n\n" +
+                           "Chrome에서 chrome://extensions (개발자 모드 ON) → '압축해제된 확장 프로그램을 로드합니다'를 클릭하고 아래 폴더(클립보드 자동 복사됨) 안의 01~05 폴더를 로드하세요:\n\n" +
+                           extPath)
+                        : ("설치가 완료되었습니다!\n\n" +
+                           "Chrome 또는 Edge에서 chrome://extensions (개발자 모드 ON) → '압축해제된 확장 프로그램을 로드합니다'를 클릭하고 아래 폴더를 선택하세요 (클립보드에 자동 복사됨):\n\n" +
+                           extPath + "\n\n고정 확장 ID: " + EXTENSION_ID);
                     MessageBox.Show(
-                        "설치가 완료되었습니다!\n\n" +
-                        "Chrome 또는 Edge에서 chrome://extensions (개발자 모드 ON) → '압축해제된 확장 프로그램을 로드합니다'를 클릭하고 아래 폴더를 선택하세요 (클립보드에 자동 복사됨):\n\n" +
-                        extPath + "\n\n고정 확장 ID: " + EXTENSION_ID,
+                        doneMsg,
                         APP_NAME + " 설치 완료",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information);

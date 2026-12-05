@@ -897,6 +897,40 @@ class PrivacyRelayService {
   }
 
   /**
+   * [RC31 Fast Network-Switch Residential Recovery]
+   * When a transient network change (e.g., unplugging GL-SFT1200 and switching to regular Wi-Fi/LAN)
+   * marks residentialProxyState as PROXY_UNREACHABLE, immediately kick off a bounded single-flight
+   * health refresh + fast reconnect instead of returning 502 for 20-45s until the slow timer ticks.
+   * Strictly Fail-Closed: NEVER triggers on AUTH_FAILED (HTTP 407), PAUSED, UNCONFIGURED, or PHYSICAL_GATE blocks.
+   */
+  triggerFastResidentialRecovery(reason = 'RESIDENTIAL_SOCKET_ERROR') {
+    if (!this.residentialProxySelected || !this.residentialProxyConfig || this.isPaused) return null;
+    const st = this.residentialProxyState && this.residentialProxyState.status;
+    if (st === 'AUTH_FAILED' || st === 'TRAFFIC_LIMIT_EXHAUSTED' || st === 'UNCONFIGURED') return null;
+    if (!this.reconnectTimer) {
+      this.scheduleSelfHealingReconnect(reason);
+    }
+    const now = Date.now();
+    if (this._inFlightFastResidentialRecovery) {
+      return this._inFlightFastResidentialRecovery;
+    }
+    if (this._lastFastResidentialRecoveryAt && (now - this._lastFastResidentialRecoveryAt) < 1500) {
+      return null;
+    }
+    this._lastFastResidentialRecoveryAt = now;
+    this._inFlightFastResidentialRecovery = (async () => {
+      try {
+        return await this.refreshActiveNodeHealth();
+      } catch (_) {
+        return { verified: false };
+      } finally {
+        this._inFlightFastResidentialRecovery = null;
+      }
+    })();
+    return this._inFlightFastResidentialRecovery;
+  }
+
+  /**
    * [RC3.14 CC1] Single-flight active node canary refresh probe
    */
   async refreshActiveNodeHealth() {
@@ -3892,67 +3926,103 @@ class PrivacyRelayService {
           res.end('RESIDENTIAL_UPSTREAM_FAIL_CLOSED: IPV6_LITERAL_BLOCKED');
           return;
         }
+        const forwardResidentialHttp = () => {
+          const resCfg = this.residentialProxyConfig;
+          const resPass = this.residentialProxyPassword ? winsec.decrypt(this.residentialProxyPassword) : '';
+          const isResTls = resCfg.type === 'HTTPS_PROXY';
+          const resOptions = {
+            hostname: resCfg.host,
+            port: Number(resCfg.port),
+            path: req.url,
+            method: req.method,
+            headers: { ...req.headers }
+          };
+          if (resCfg.username) {
+            const auth = Buffer.from(`${resCfg.username}:${resPass}`).toString('base64');
+            resOptions.headers['Proxy-Authorization'] = `Basic ${auth}`;
+          }
+          const resHttpModule = isResTls ? https : http;
+          if (isResTls) {
+            resOptions.rejectUnauthorized = true;
+            resOptions.servername = resCfg.host;
+            if (resCfg.ca) resOptions.ca = resCfg.ca;
+          }
+          const resProxyReq = resHttpModule.request(resOptions, (proxyRes) => {
+            if (proxyRes.statusCode === 407 || proxyRes.statusCode === 401) {
+              this.residentialProxyState = residentialAdapter.status('AUTH_FAILED', `HTTP_${proxyRes.statusCode}`);
+              this.trafficStats.failClosedDrops++;
+              res.writeHead(502, { 'Content-Type': 'text/plain' });
+              res.end(`RESIDENTIAL_UPSTREAM_FAIL_CLOSED: AUTH_FAILED_${proxyRes.statusCode}`);
+              try { proxyRes.destroy(); } catch (_) { }
+              return;
+            }
+            try {
+              res.writeHead(proxyRes.statusCode, proxyRes.headers);
+              proxyRes.pipe(res);
+            } catch (_) { }
+            proxyRes.on('error', () => { try { res.destroy(); } catch (_) { } });
+          });
+          let httpClientAborted = false;
+          req.on('error', () => { httpClientAborted = true; try { resProxyReq.destroy(); } catch (_) { } });
+          res.on('error', () => { httpClientAborted = true; try { resProxyReq.destroy(); } catch (_) { } });
+          req.on('close', () => { if (!res.writableEnded) httpClientAborted = true; });
+          resProxyReq.on('error', (err) => {
+            if (httpClientAborted) return;
+            this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
+            this.trafficStats.failClosedDrops++;
+            this.triggerFastResidentialRecovery(`HTTP_UPSTREAM_ERROR_${err.code || 'ERR'}`);
+            try {
+              if (!res.headersSent) {
+                res.writeHead(502, { 'Content-Type': 'text/plain' });
+                res.end(`RESIDENTIAL_UPSTREAM_FAIL_CLOSED: ${err.message}`);
+              } else {
+                res.destroy();
+              }
+            } catch (_) { }
+          });
+          req.pipe(resProxyReq);
+        };
+
         if (!this.residentialProxyState || !this.residentialProxyState.sendAllowed || this.residentialProxyState.status !== 'EGRESS_VERIFIED') {
-          this.trafficStats.failClosedDrops++;
           const st = this.residentialProxyState ? this.residentialProxyState.status : 'UNVERIFIED';
+          if (st === 'PROXY_UNREACHABLE' || st === 'PROXY_READY') {
+            const recPromise = this.triggerFastResidentialRecovery(`HTTP_INLINE_REVERIFY_${st}`);
+            if (recPromise) {
+              Promise.race([recPromise, new Promise(r => setTimeout(() => r(null), 4000))])
+                .then(() => {
+                  if (this.residentialProxyState && this.residentialProxyState.sendAllowed && this.residentialProxyState.status === 'EGRESS_VERIFIED') {
+                    forwardResidentialHttp();
+                    return;
+                  }
+                  this.trafficStats.failClosedDrops++;
+                  const stAfter = this.residentialProxyState ? this.residentialProxyState.status : st;
+                  this.log(`[RESIDENTIAL_UPSTREAM_BLOCK] reason=RESIDENTIAL_UPSTREAM_NOT_VERIFIED status=${stAfter}`);
+                  try {
+                    if (!res.headersSent) {
+                      res.writeHead(502, { 'Content-Type': 'text/plain' });
+                      res.end(`RESIDENTIAL_UPSTREAM_FAIL_CLOSED: ${stAfter}`);
+                    }
+                  } catch (_) { }
+                })
+                .catch(() => {
+                  this.trafficStats.failClosedDrops++;
+                  try {
+                    if (!res.headersSent) {
+                      res.writeHead(502, { 'Content-Type': 'text/plain' });
+                      res.end(`RESIDENTIAL_UPSTREAM_FAIL_CLOSED: ${st}`);
+                    }
+                  } catch (_) { }
+                });
+              return;
+            }
+          }
+          this.trafficStats.failClosedDrops++;
           this.log(`[RESIDENTIAL_UPSTREAM_BLOCK] reason=RESIDENTIAL_UPSTREAM_NOT_VERIFIED status=${st}`);
           res.writeHead(502, { 'Content-Type': 'text/plain' });
           res.end(`RESIDENTIAL_UPSTREAM_FAIL_CLOSED: ${st}`);
           return;
         }
-        const resCfg = this.residentialProxyConfig;
-        const resPass = this.residentialProxyPassword ? winsec.decrypt(this.residentialProxyPassword) : '';
-        const isResTls = resCfg.type === 'HTTPS_PROXY';
-        const resOptions = {
-          hostname: resCfg.host,
-          port: Number(resCfg.port),
-          path: req.url,
-          method: req.method,
-          headers: { ...req.headers }
-        };
-        if (resCfg.username) {
-          const auth = Buffer.from(`${resCfg.username}:${resPass}`).toString('base64');
-          resOptions.headers['Proxy-Authorization'] = `Basic ${auth}`;
-        }
-        const resHttpModule = isResTls ? https : http;
-        if (isResTls) {
-          resOptions.rejectUnauthorized = true;
-          resOptions.servername = resCfg.host;
-          if (resCfg.ca) resOptions.ca = resCfg.ca;
-        }
-        const resProxyReq = resHttpModule.request(resOptions, (proxyRes) => {
-          if (proxyRes.statusCode === 407 || proxyRes.statusCode === 401) {
-            this.residentialProxyState = residentialAdapter.status('AUTH_FAILED', `HTTP_${proxyRes.statusCode}`);
-            this.trafficStats.failClosedDrops++;
-            res.writeHead(502, { 'Content-Type': 'text/plain' });
-            res.end(`RESIDENTIAL_UPSTREAM_FAIL_CLOSED: AUTH_FAILED_${proxyRes.statusCode}`);
-            try { proxyRes.destroy(); } catch (_) { }
-            return;
-          }
-          try {
-            res.writeHead(proxyRes.statusCode, proxyRes.headers);
-            proxyRes.pipe(res);
-          } catch (_) { }
-          proxyRes.on('error', () => { try { res.destroy(); } catch (_) { } });
-        });
-        let httpClientAborted = false;
-        req.on('error', () => { httpClientAborted = true; try { resProxyReq.destroy(); } catch (_) { } });
-        res.on('error', () => { httpClientAborted = true; try { resProxyReq.destroy(); } catch (_) { } });
-        req.on('close', () => { if (!res.writableEnded) httpClientAborted = true; });
-        resProxyReq.on('error', (err) => {
-          if (httpClientAborted) return;
-          this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
-          this.trafficStats.failClosedDrops++;
-          try {
-            if (!res.headersSent) {
-              res.writeHead(502, { 'Content-Type': 'text/plain' });
-              res.end(`RESIDENTIAL_UPSTREAM_FAIL_CLOSED: ${err.message}`);
-            } else {
-              res.destroy();
-            }
-          } catch (_) { }
-        });
-        req.pipe(resProxyReq);
+        forwardResidentialHttp();
         return;
       }
 
@@ -4101,9 +4171,181 @@ class PrivacyRelayService {
           } catch (_) { }
           return;
         }
+        const forwardResidentialConnect = () => {
+          const resCfg = this.residentialProxyConfig;
+          const resPass = this.residentialProxyPassword ? winsec.decrypt(this.residentialProxyPassword) : '';
+          const isResTls = resCfg.type === 'HTTPS_PROXY';
+          let resConnectReq = `CONNECT ${req.url} HTTP/1.1\r\nHost: ${req.url}\r\n`;
+          if (resCfg.username) {
+            const auth = Buffer.from(`${resCfg.username}:${resPass}`).toString('base64');
+            resConnectReq += `Proxy-Authorization: Basic ${auth}\r\n`;
+          }
+          resConnectReq += '\r\n';
+
+          let clientClosed = false;
+          clientSocket.once('close', () => {
+            clientClosed = true;
+          });
+
+          const setupResidentialTunnel = (upstreamSocket) => {
+            let handshakeDone = false;
+            try { upstreamSocket.setKeepAlive(true, 10000); } catch (_) { }
+            upstreamSocket.on('error', (err) => {
+              if (clientClosed) return;
+              this.log(`[RESIDENTIAL_TUNNEL_SOCKET_ERROR] ${err.code || err.message}`);
+              if (!handshakeDone) {
+                handshakeDone = true;
+                this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
+                this.trafficStats.failClosedDrops++;
+                this.triggerFastResidentialRecovery(`CONNECT_SOCKET_ERROR_${err.code || 'ERR'}`);
+                try { clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n'); } catch (_) { }
+              }
+              try { clientSocket.destroy(); } catch (_) { }
+            });
+            clientSocket.on('close', () => {
+              clientClosed = true;
+              handshakeDone = true;
+              try { upstreamSocket.destroy(); } catch (_) { }
+            });
+            upstreamSocket.on('close', () => {
+              if (clientClosed) return;
+              if (!handshakeDone) {
+                handshakeDone = true;
+                this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', 'CONNECTION_CLOSED');
+                this.trafficStats.failClosedDrops++;
+                this.triggerFastResidentialRecovery('CONNECT_UPSTREAM_CLOSED');
+                this.log(`[RESIDENTIAL_TUNNEL_DROPPED] Upstream closed before CONNECT response`);
+                try { clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n'); } catch (_) { }
+                try { clientSocket.destroy(); } catch (_) { }
+              } else {
+                try { clientSocket.end(); } catch (_) { }
+              }
+            });
+
+            upstreamSocket.write(resConnectReq);
+            upstreamSocket.once('data', (data) => {
+              handshakeDone = true;
+              const responseStr = data.toString('utf8');
+              const firstLine = responseStr.split('\r\n')[0] || '';
+              const statusCode = parseInt((firstLine.split(' ')[1] || ''), 10);
+              if (statusCode === 407 || statusCode === 401) {
+                this.residentialProxyState = residentialAdapter.status('AUTH_FAILED', `HTTP_${statusCode}`);
+                this.trafficStats.failClosedDrops++;
+                this.log(`[RESIDENTIAL_CONNECT_AUTH_FAILED] ${firstLine}`);
+                try {
+                  clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+                  clientSocket.destroy();
+                } catch (_) { }
+                try { upstreamSocket.destroy(); } catch (_) { }
+                return;
+              }
+              if (statusCode === 200) {
+                if (isCampaignTarget) {
+                  this.lastCampaignConnectAt = Date.now();
+                  this.campaignConnectTunnels = (this.campaignConnectTunnels || 0) + 1;
+                }
+                try {
+                  if (this.activeTunnelSockets) {
+                    this.activeTunnelSockets.add(clientSocket);
+                    this.activeTunnelSockets.add(upstreamSocket);
+                    clientSocket.once('close', () => { try { this.activeTunnelSockets.delete(clientSocket); } catch (_) { } });
+                    upstreamSocket.once('close', () => { try { this.activeTunnelSockets.delete(upstreamSocket); } catch (_) { } });
+                  }
+                  clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+                  if (head && head.length > 0) upstreamSocket.write(head);
+                  upstreamSocket.pipe(clientSocket);
+                  clientSocket.pipe(upstreamSocket);
+                } catch (_) {
+                  try { clientSocket.destroy(); } catch (__) { }
+                  try { upstreamSocket.destroy(); } catch (__) { }
+                }
+              } else if (statusCode >= 400 && statusCode < 600) {
+                this.trafficStats.failClosedDrops++;
+                this.log(`[RESIDENTIAL_CONNECT_TARGET_BLOCKED] ${firstLine}`);
+                try {
+                  clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+                  clientSocket.destroy();
+                } catch (_) { }
+                try { upstreamSocket.destroy(); } catch (_) { }
+              } else {
+                this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', `HTTP_${statusCode || 'BAD'}`);
+                this.trafficStats.failClosedDrops++;
+                this.triggerFastResidentialRecovery(`CONNECT_REJECTED_${statusCode || 'BAD'}`);
+                this.log(`[RESIDENTIAL_CONNECT_REJECTED] ${firstLine}`);
+                try {
+                  clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+                  clientSocket.destroy();
+                } catch (_) { }
+                try { upstreamSocket.destroy(); } catch (_) { }
+              }
+            });
+          };
+
+          if (isResTls) {
+            const tlsOptions = {
+              host: resCfg.host,
+              port: Number(resCfg.port),
+              rejectUnauthorized: true
+            };
+            if (!net.isIP(resCfg.host)) tlsOptions.servername = resCfg.host;
+            if (resCfg.ca) tlsOptions.ca = resCfg.ca;
+            const tlsSocket = tls.connect(tlsOptions, () => setupResidentialTunnel(tlsSocket));
+            tlsSocket.on('error', (err) => {
+              this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
+              this.trafficStats.failClosedDrops++;
+              this.triggerFastResidentialRecovery(`CONNECT_TLS_ERROR_${err.code || 'ERR'}`);
+              this.log(`[RESIDENTIAL_TLS_CONNECT_ERROR] ${err.message}`);
+              try {
+                clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+                clientSocket.destroy();
+              } catch (_) { }
+            });
+          } else {
+            const upstreamSocket = net.connect(Number(resCfg.port), resCfg.host, () => setupResidentialTunnel(upstreamSocket));
+            upstreamSocket.on('error', (err) => {
+              this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
+              this.trafficStats.failClosedDrops++;
+              this.triggerFastResidentialRecovery(`CONNECT_NET_ERROR_${err.code || 'ERR'}`);
+              this.log(`[RESIDENTIAL_CONNECT_ERROR] ${err.message}`);
+              try {
+                clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+                clientSocket.destroy();
+              } catch (_) { }
+            });
+          }
+        };
+
         if (!this.residentialProxyState || !this.residentialProxyState.sendAllowed || this.residentialProxyState.status !== 'EGRESS_VERIFIED') {
-          this.trafficStats.failClosedDrops++;
           const st = this.residentialProxyState ? this.residentialProxyState.status : 'UNVERIFIED';
+          if (st === 'PROXY_UNREACHABLE' || st === 'PROXY_READY') {
+            const recPromise = this.triggerFastResidentialRecovery(`CONNECT_INLINE_REVERIFY_${st}`);
+            if (recPromise) {
+              Promise.race([recPromise, new Promise(r => setTimeout(() => r(null), 4000))])
+                .then(() => {
+                  if (clientSocket.destroyed) return;
+                  if (this.residentialProxyState && this.residentialProxyState.sendAllowed && this.residentialProxyState.status === 'EGRESS_VERIFIED') {
+                    forwardResidentialConnect();
+                    return;
+                  }
+                  this.trafficStats.failClosedDrops++;
+                  const stAfter = this.residentialProxyState ? this.residentialProxyState.status : st;
+                  this.log(`[RESIDENTIAL_UPSTREAM_BLOCK] reason=RESIDENTIAL_UPSTREAM_NOT_VERIFIED_CONNECT status=${stAfter}`);
+                  try {
+                    clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+                    clientSocket.destroy();
+                  } catch (_) { }
+                })
+                .catch(() => {
+                  this.trafficStats.failClosedDrops++;
+                  try {
+                    clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+                    clientSocket.destroy();
+                  } catch (_) { }
+                });
+              return;
+            }
+          }
+          this.trafficStats.failClosedDrops++;
           this.log(`[RESIDENTIAL_UPSTREAM_BLOCK] reason=RESIDENTIAL_UPSTREAM_NOT_VERIFIED_CONNECT status=${st}`);
           try {
             clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
@@ -4111,142 +4353,7 @@ class PrivacyRelayService {
           } catch (_) { }
           return;
         }
-        const resCfg = this.residentialProxyConfig;
-        const resPass = this.residentialProxyPassword ? winsec.decrypt(this.residentialProxyPassword) : '';
-        const isResTls = resCfg.type === 'HTTPS_PROXY';
-        let resConnectReq = `CONNECT ${req.url} HTTP/1.1\r\nHost: ${req.url}\r\n`;
-        if (resCfg.username) {
-          const auth = Buffer.from(`${resCfg.username}:${resPass}`).toString('base64');
-          resConnectReq += `Proxy-Authorization: Basic ${auth}\r\n`;
-        }
-        resConnectReq += '\r\n';
-
-        let clientClosed = false;
-        clientSocket.once('close', () => {
-          clientClosed = true;
-        });
-
-        const setupResidentialTunnel = (upstreamSocket) => {
-          let handshakeDone = false;
-          try { upstreamSocket.setKeepAlive(true, 10000); } catch (_) { }
-          upstreamSocket.on('error', (err) => {
-            if (clientClosed) return;
-            this.log(`[RESIDENTIAL_TUNNEL_SOCKET_ERROR] ${err.code || err.message}`);
-            if (!handshakeDone) {
-              handshakeDone = true;
-              this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
-              this.trafficStats.failClosedDrops++;
-              try { clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n'); } catch (_) { }
-            }
-            try { clientSocket.destroy(); } catch (_) { }
-          });
-          clientSocket.on('close', () => {
-            clientClosed = true;
-            handshakeDone = true;
-            try { upstreamSocket.destroy(); } catch (_) { }
-          });
-          upstreamSocket.on('close', () => {
-            if (clientClosed) return;
-            if (!handshakeDone) {
-              handshakeDone = true;
-              this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', 'CONNECTION_CLOSED');
-              this.trafficStats.failClosedDrops++;
-              this.log(`[RESIDENTIAL_TUNNEL_DROPPED] Upstream closed before CONNECT response`);
-              try { clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n'); } catch (_) { }
-              try { clientSocket.destroy(); } catch (_) { }
-            } else {
-              try { clientSocket.end(); } catch (_) { }
-            }
-          });
-
-          upstreamSocket.write(resConnectReq);
-          upstreamSocket.once('data', (data) => {
-            handshakeDone = true;
-            const responseStr = data.toString('utf8');
-            const firstLine = responseStr.split('\r\n')[0] || '';
-            const statusCode = parseInt((firstLine.split(' ')[1] || ''), 10);
-            if (statusCode === 407 || statusCode === 401) {
-              this.residentialProxyState = residentialAdapter.status('AUTH_FAILED', `HTTP_${statusCode}`);
-              this.trafficStats.failClosedDrops++;
-              this.log(`[RESIDENTIAL_CONNECT_AUTH_FAILED] ${firstLine}`);
-              try {
-                clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
-                clientSocket.destroy();
-              } catch (_) { }
-              try { upstreamSocket.destroy(); } catch (_) { }
-              return;
-            }
-            if (statusCode === 200) {
-              if (isCampaignTarget) {
-                this.lastCampaignConnectAt = Date.now();
-                this.campaignConnectTunnels = (this.campaignConnectTunnels || 0) + 1;
-              }
-              try {
-                if (this.activeTunnelSockets) {
-                  this.activeTunnelSockets.add(clientSocket);
-                  this.activeTunnelSockets.add(upstreamSocket);
-                  clientSocket.once('close', () => { try { this.activeTunnelSockets.delete(clientSocket); } catch (_) { } });
-                  upstreamSocket.once('close', () => { try { this.activeTunnelSockets.delete(upstreamSocket); } catch (_) { } });
-                }
-                clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-                if (head && head.length > 0) upstreamSocket.write(head);
-                upstreamSocket.pipe(clientSocket);
-                clientSocket.pipe(upstreamSocket);
-              } catch (_) {
-                try { clientSocket.destroy(); } catch (__) { }
-                try { upstreamSocket.destroy(); } catch (__) { }
-              }
-            } else if (statusCode >= 400 && statusCode < 600) {
-              this.trafficStats.failClosedDrops++;
-              this.log(`[RESIDENTIAL_CONNECT_TARGET_BLOCKED] ${firstLine}`);
-              try {
-                clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
-                clientSocket.destroy();
-              } catch (_) { }
-              try { upstreamSocket.destroy(); } catch (_) { }
-            } else {
-              this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', `HTTP_${statusCode || 'BAD'}`);
-              this.trafficStats.failClosedDrops++;
-              this.log(`[RESIDENTIAL_CONNECT_REJECTED] ${firstLine}`);
-              try {
-                clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
-                clientSocket.destroy();
-              } catch (_) { }
-              try { upstreamSocket.destroy(); } catch (_) { }
-            }
-          });
-        };
-
-        if (isResTls) {
-          const tlsOptions = {
-            host: resCfg.host,
-            port: Number(resCfg.port),
-            rejectUnauthorized: true
-          };
-          if (!net.isIP(resCfg.host)) tlsOptions.servername = resCfg.host;
-          if (resCfg.ca) tlsOptions.ca = resCfg.ca;
-          const tlsSocket = tls.connect(tlsOptions, () => setupResidentialTunnel(tlsSocket));
-          tlsSocket.on('error', (err) => {
-            this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
-            this.trafficStats.failClosedDrops++;
-            this.log(`[RESIDENTIAL_TLS_CONNECT_ERROR] ${err.message}`);
-            try {
-              clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
-              clientSocket.destroy();
-            } catch (_) { }
-          });
-        } else {
-          const upstreamSocket = net.connect(Number(resCfg.port), resCfg.host, () => setupResidentialTunnel(upstreamSocket));
-          upstreamSocket.on('error', (err) => {
-            this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
-            this.trafficStats.failClosedDrops++;
-            this.log(`[RESIDENTIAL_CONNECT_ERROR] ${err.message}`);
-            try {
-              clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
-              clientSocket.destroy();
-            } catch (_) { }
-          });
-        }
+        forwardResidentialConnect();
         return;
       }
 
@@ -4506,47 +4613,13 @@ class PrivacyRelayService {
       this.log(`[FIREWALL_GUARDIAN] init error: ${gErr.message}`);
     }
 
-    // Verify initial sticky active node before marking relay ready (Fail-Closed)
+    // [RC31 Fast Independent Layer-2 Startup]
+    // When Residential Proxy is selected, verify Decodo FIRST without blocking 5+ seconds on a
+    // potentially firewalled/absent Layer-1 DigitalOcean node (critical on brand-new PCs / regular Wi-Fi!).
     const active = this.getActiveNode();
-    if (active && active.active !== false) {
-      this.log(`[PRIVACY_RELAY_STARTUP_PROBE] Checking sticky active node=${active.id}`);
-      const vRes = await this.verifyNodeEgress(active, this.pool.healthCheckTimeoutMs || 5000);
-      if (vRes.verified) {
-        this.relayReady = true;
-        this.lifecycleState = 'READY';
-        this.reconnectAttempt = 0;
-        this.log(`[PRIVACY_RELAY_STARTUP_PROBE] Sticky active node=${active.id} verified HEALTHY`);
-        this.startContinuousHealthMonitor();
-      } else {
-        this.relayReady = false;
-        this.lifecycleState = 'DEGRADED';
-        this.lastDisconnectReason = vRes.reason;
-        this.lastDisconnectTime = Date.now();
-        this.log(`[PRIVACY_RELAY_STARTUP_PROBE] Sticky active node=${active.id} probe FAILED: ${vRes.reason} (phase=${vRes.phase || 'UNKNOWN'})`);
-        let failoverSucceeded = false;
-        if (this.pool.rotationMode === 'HEALTH_FAILOVER' && this.pool.nodes && this.pool.nodes.length > 1) {
-          this.log(`[PRIVACY_RELAY_STARTUP_FAILOVER] Attempting failover to another healthy node...`);
-          const rotRes = await this.rotateEgress('HEALTH_FAILOVER');
-          if (rotRes && rotRes.success) {
-            failoverSucceeded = true;
-          }
-        } else if (this.pool.rotationMode === 'FIXED' || this.pool.rotationMode === 'MANUAL') {
-          this.log(`[PRIVACY_RELAY_FAIL_CLOSED] rotationMode=${this.pool.rotationMode} sticky node failed, maintaining fail-closed without silent switching`);
-        }
-
-        // [RC3.57 P0 FIX] If failover was not possible or candidate failed, schedule self-healing reconnect
-        // so the companion retries with bounded backoff and automatically recovers to READY when network is ready
-        if (!failoverSucceeded && !this.reconnectTimer) {
-          this.scheduleSelfHealingReconnect(vRes.reason);
-        }
-      }
-    } else {
-      this.relayReady = false;
-    }
-
-    // [RC3.60 + RC29 Independent Layer-2 Startup] Verify persisted Residential Upstream independently of DO node!
-    if (this.residentialProxySelected && this.residentialProxyConfig && !(this.options && this.options.skipStartupResidentialProbe)) {
-      this.log(`[PRIVACY_RELAY_STARTUP_PROBE] Checking independent Layer-2 residential upstream id=${this.residentialProxyConfig.id || 'residential-upstream'}`);
+    const prioritizeResidential = Boolean(this.residentialProxySelected && this.residentialProxyConfig && !(this.options && this.options.skipStartupResidentialProbe));
+    if (prioritizeResidential) {
+      this.log(`[PRIVACY_RELAY_STARTUP_PROBE] Checking independent Layer-2 residential upstream FIRST id=${this.residentialProxyConfig.id || 'residential-upstream'}`);
       try {
         const resSt = await this.probeResidentialUpstream();
         if (resSt && resSt.sendAllowed && resSt.status === 'EGRESS_VERIFIED') {
@@ -4577,6 +4650,38 @@ class PrivacyRelayService {
           this.scheduleSelfHealingReconnect(this.lastDisconnectReason);
         }
       }
+    } else if (active && active.active !== false) {
+      this.log(`[PRIVACY_RELAY_STARTUP_PROBE] Checking sticky active node=${active.id}`);
+      const vRes = await this.verifyNodeEgress(active, this.pool.healthCheckTimeoutMs || 5000);
+      if (vRes.verified) {
+        this.relayReady = true;
+        this.lifecycleState = 'READY';
+        this.reconnectAttempt = 0;
+        this.log(`[PRIVACY_RELAY_STARTUP_PROBE] Sticky active node=${active.id} verified HEALTHY`);
+        this.startContinuousHealthMonitor();
+      } else {
+        this.relayReady = false;
+        this.lifecycleState = 'DEGRADED';
+        this.lastDisconnectReason = vRes.reason;
+        this.lastDisconnectTime = Date.now();
+        this.log(`[PRIVACY_RELAY_STARTUP_PROBE] Sticky active node=${active.id} probe FAILED: ${vRes.reason} (phase=${vRes.phase || 'UNKNOWN'})`);
+        let failoverSucceeded = false;
+        if (this.pool.rotationMode === 'HEALTH_FAILOVER' && this.pool.nodes && this.pool.nodes.length > 1) {
+          this.log(`[PRIVACY_RELAY_STARTUP_FAILOVER] Attempting failover to another healthy node...`);
+          const rotRes = await this.rotateEgress('HEALTH_FAILOVER');
+          if (rotRes && rotRes.success) {
+            failoverSucceeded = true;
+          }
+        } else if (this.pool.rotationMode === 'FIXED' || this.pool.rotationMode === 'MANUAL') {
+          this.log(`[PRIVACY_RELAY_FAIL_CLOSED] rotationMode=${this.pool.rotationMode} sticky node failed, maintaining fail-closed without silent switching`);
+        }
+
+        if (!failoverSucceeded && !this.reconnectTimer) {
+          this.scheduleSelfHealingReconnect(vRes.reason);
+        }
+      }
+    } else {
+      this.relayReady = false;
     }
 
     // Evaluate Physical Router Security Gate if enabled (Issue #6 R6.9G.10.3.7.1)

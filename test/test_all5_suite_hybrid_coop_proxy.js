@@ -630,6 +630,163 @@ async function main() {
     }
   });
 
+  // TEST 9: RC31 Build-ID Parity Lock & New-PC Auto-Start Verification
+  await runTest('9. RC31 Build-ID Parity: ensure_companion_service, xpider_native_host, watchdog & XpiderSetup stay 100% synced', async () => {
+    const { COMPANION_BUILD_ID } = require(path.join(ROOT, 'companion', 'privacy-relay-service.js'));
+    const ensureSrc = fs.readFileSync(path.join(ROOT, 'companion', 'ensure_companion_service.js'), 'utf8');
+    const nhSrc = fs.readFileSync(path.join(ROOT, 'companion', 'native_host', 'xpider_native_host.js'), 'utf8');
+    const wdSrc = fs.readFileSync(path.join(ROOT, 'companion', 'companion-watchdog.js'), 'utf8');
+    const csSrc = fs.readFileSync(SETUP_CS_PATH, 'utf8');
+
+    assert.strictEqual(Boolean(COMPANION_BUILD_ID && COMPANION_BUILD_ID.startsWith('V7.')), true);
+    assert.strictEqual(ensureSrc.includes('RC16-20261031'), false, 'ensure_companion_service must NOT hardcode stale RC16 build ID');
+    assert.strictEqual(nhSrc.includes('RC16-20261031'), false, 'xpider_native_host must NOT hardcode stale RC16 build ID');
+    assert.strictEqual(ensureSrc.includes("require('./privacy-relay-service')"), true);
+    assert.strictEqual(nhSrc.includes("require(path.join(RELAY_DIR, 'privacy-relay-service'))"), true);
+    assert.strictEqual(ensureSrc.includes("'runtime', 'node.exe'"), true);
+    assert.strictEqual(wdSrc.includes("'runtime', 'node.exe'"), true);
+    assert.strictEqual(csSrc.includes('ensure_companion_service.js'), true, 'XpiderSetup.cs must auto-start Privacy Relay on GUI install');
+  });
+
+  // TEST 10: RC31 Fast Independent Layer-2 Startup without blocking on dead/firewalled DO node
+  await runTest('10. RC31 Fast Startup: independent Decodo boots READY immediately without blocking on dead DO node', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc31_faststart_'));
+    const ctrlPort = await getFreePort();
+    const proxyPort = await getFreePort();
+    const cfgPath = path.join(tmpDir, 'egress_pool_config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      version: '1.0.3',
+      healthCheckTimeoutMs: 4000,
+      nodes: [{ id: 'dead-do-node', host: '192.0.2.1', port: 9999, type: 'HTTP_PROXY', active: true }],
+      selectedEgressId: 'dead-do-node',
+      residentialProxySelected: true,
+      residentialProxyConfig: { id: 'residential-upstream-primary', host: '127.0.0.1', port: 19999, type: 'HTTP_PROXY', username: 'user-test' },
+      physicalGate: { enabled: false }
+    }, null, 2));
+
+    const svc = new PrivacyRelayService({
+      companionDir: tmpDir,
+      configFile: cfgPath,
+      tokenFile: path.join(tmpDir, '.control_token'),
+      controlPort: ctrlPort,
+      proxyPort,
+      disableAutoMigration: true,
+      enableContinuousHealthMonitor: false
+    });
+    let doProbeCalled = false;
+    svc.verifyNodeEgress = async () => {
+      doProbeCalled = true;
+      await new Promise(r => setTimeout(r, 3500));
+      return { verified: false, reason: 'TIMEOUT' };
+    };
+    svc.probeResidentialUpstream = async () => {
+      svc.residentialProxyState = {
+        status: 'EGRESS_VERIFIED',
+        detail: 'OK',
+        observedIp: '97.113.90.41',
+        observedIpMasked: '97.113.*.*',
+        residentialVerified: true,
+        sendAllowed: true,
+        checkedAt: new Date().toISOString()
+      };
+      return svc.residentialProxyState;
+    };
+    try {
+      const t0 = Date.now();
+      await svc.start();
+      const elapsed = Date.now() - t0;
+      assert.strictEqual(doProbeCalled, false, 'Must NOT block startup probing dead DO node when residentialProxySelected=true');
+      assert.strictEqual(elapsed < 1500, true, `Expected fast startup <1500ms, got ${elapsed}ms`);
+      assert.strictEqual(svc.relayReady, true);
+      assert.strictEqual(svc.lifecycleState, 'READY');
+    } finally {
+      await svc.stop().catch(() => {});
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 11: RC31 Inline Fast Recovery on PROXY_UNREACHABLE vs Strict Fail-Closed on AUTH_FAILED (407)
+  await runTest('11. RC31 Network-Switch Inline Recovery: heals PROXY_UNREACHABLE on first CONNECT while AUTH_FAILED 407 stays Fail-Closed', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc31_recover_'));
+    const ctrlPort = await getFreePort();
+    const proxyPort = await getFreePort();
+    const mockUpPort = await getFreePort();
+
+    // Local mock residential proxy accepting HTTP CONNECT
+    const mockUpstream = net.createServer((sock) => {
+      sock.once('data', () => {
+        sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        sock.end();
+      });
+    });
+    await new Promise(r => mockUpstream.listen(mockUpPort, '127.0.0.1', r));
+
+    const cfgPath = path.join(tmpDir, 'egress_pool_config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      version: '1.0.3',
+      nodes: [],
+      residentialProxySelected: true,
+      residentialProxyConfig: { id: 'residential-upstream-primary', host: '127.0.0.1', port: mockUpPort, type: 'HTTP_PROXY', username: 'user-test' },
+      physicalGate: { enabled: false }
+    }, null, 2));
+
+    const svc = new PrivacyRelayService({
+      companionDir: tmpDir,
+      configFile: cfgPath,
+      tokenFile: path.join(tmpDir, '.control_token'),
+      controlPort: ctrlPort,
+      proxyPort,
+      disableAutoMigration: true,
+      enableContinuousHealthMonitor: false,
+      skipStartupResidentialProbe: true
+    });
+    let reverifyCalls = 0;
+    svc.probeResidentialUpstream = async () => {
+      reverifyCalls++;
+      svc.residentialProxyState = {
+        status: 'EGRESS_VERIFIED',
+        detail: 'OK',
+        observedIp: '97.113.90.41',
+        observedIpMasked: '97.113.*.*',
+        residentialVerified: true,
+        sendAllowed: true,
+        checkedAt: new Date().toISOString()
+      };
+      return svc.residentialProxyState;
+    };
+
+    const sendRawConnect = () => new Promise((resolve, reject) => {
+      const s = net.connect(proxyPort, '127.0.0.1', () => {
+        s.write('CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n');
+      });
+      let buf = '';
+      s.on('data', (c) => { buf += c.toString('utf8'); });
+      s.on('end', () => resolve(buf.split('\r\n')[0] || ''));
+      s.on('error', reject);
+      s.setTimeout(3000, () => { s.destroy(); reject(new Error('CONNECT_TIMEOUT')); });
+    });
+
+    try {
+      await svc.start();
+      // Simulate router unplug leaving PROXY_UNREACHABLE
+      svc.residentialProxyState = { status: 'PROXY_UNREACHABLE', detail: 'ENETUNREACH', sendAllowed: false };
+      const firstLineOk = await sendRawConnect();
+      assert.strictEqual(firstLineOk.includes('200 Connection Established'), true, `Expected inline recovery 200, got: ${firstLineOk}`);
+      assert.strictEqual(reverifyCalls >= 1, true, 'Inline recovery probe must have executed');
+
+      // Now verify AUTH_FAILED (HTTP 407) NEVER auto-bypasses (strict Fail-Closed!)
+      const callsBefore407 = reverifyCalls;
+      svc.residentialProxyState = { status: 'AUTH_FAILED', detail: 'HTTP_407', sendAllowed: false };
+      const firstLine407 = await sendRawConnect();
+      assert.strictEqual(firstLine407.includes('502 Bad Gateway'), true, `Expected strict fail-closed 502 on 407, got: ${firstLine407}`);
+      assert.strictEqual(reverifyCalls, callsBefore407, 'Must NEVER auto-reprobe inline on AUTH_FAILED 407');
+    } finally {
+      await svc.stop().catch(() => {});
+      await new Promise(r => mockUpstream.close(r));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

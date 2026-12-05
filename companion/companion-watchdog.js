@@ -131,9 +131,12 @@ function releaseLock() {
 async function triggerSelfHeal(reason) {
   log(`[SELF_HEAL_TRIGGERED] Reason: ${reason}. Launching ensure_companion_service.js...`);
   try {
-    // Find node executable
-    const bundledNode = path.join(ROOT_DIR, 'runtime', 'node', 'node.exe');
-    const nodeBin = fs.existsSync(bundledNode) ? bundledNode : process.execPath;
+    // Find node executable (supports both V7.1 runtime\node.exe and legacy runtime\node\node.exe)
+    const bundledNodePrimary = path.join(ROOT_DIR, 'runtime', 'node.exe');
+    const bundledNodeLegacy = path.join(ROOT_DIR, 'runtime', 'node', 'node.exe');
+    const nodeBin = fs.existsSync(bundledNodePrimary)
+      ? bundledNodePrimary
+      : (fs.existsSync(bundledNodeLegacy) ? bundledNodeLegacy : process.execPath);
 
     // Run ensure_companion_service.js synchronously
     const out = execSync(`"${nodeBin}" "${ENSURE_SCRIPT}"`, {
