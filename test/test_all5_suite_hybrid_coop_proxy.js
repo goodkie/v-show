@@ -787,6 +787,77 @@ async function main() {
     }
   });
 
+  // TEST 12: RC32 Existing-PC Upgrade Fix (overwriting old blank-username IP-whitelist Decodo config even when overwriteExisting=false!)
+  await runTest('12. RC32 Personal Seed Upgrade: overwrites old IP-whitelist/blank-username Decodo config on existing PC even with overwriteExisting=false', async () => {
+    const { packPersonalSeed, applyPersonalSeed } = require(path.join(ROOT, 'companion', 'xpider-personal-migration.js'));
+    const fakeBox = {
+      encrypt: (p) => 'testbox:' + Buffer.from(String(p), 'utf8').toString('base64'),
+      decrypt: (c) => Buffer.from(String(c).replace(/^testbox:/, ''), 'base64').toString('utf8')
+    };
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc32_seed_upg_'));
+    try {
+      // Source main PC (has authenticated Decodo USERNAME_PASSWORD + 1 DO node)
+      const srcState = path.join(tmp, 'srcState');
+      const srcPriv = path.join(tmp, 'srcPriv');
+      fs.mkdirSync(srcState, { recursive: true });
+      fs.mkdirSync(srcPriv, { recursive: true });
+      fs.writeFileSync(path.join(srcPriv, 'egress_pool_config.json'), JSON.stringify({
+        nodes: [{ id: 'do-old-node', host: '1.2.3.4', port: 443, type: 'HTTPS_PROXY' }],
+        residentialProxySelected: true,
+        residentialProxyConfig: { id: 'residential-upstream-primary', host: 'us.decodo.com', port: 10001, type: 'HTTP_PROXY', username: 'user-decodo-auth' },
+        physicalGate: { enabled: false }
+      }, null, 2));
+      fs.writeFileSync(path.join(srcPriv, '.local_credentials.json'), JSON.stringify({
+        'do-old-node': fakeBox.encrypt('do-secret'),
+        'residential-upstream-primary': fakeBox.encrypt('decodo-new-pass'),
+        nodes: {
+          'do-old-node': { credentialRef: fakeBox.encrypt('do-secret') },
+          'residential-upstream-primary': { credentialRef: fakeBox.encrypt('decodo-new-pass') }
+        }
+      }, null, 2));
+
+      const seedFile = path.join(tmp, 'seed.bin');
+      packPersonalSeed({ sourceStateDir: srcState, sourcePrivacyDir: srcPriv, outSeedPath: seedFile, cryptoBox: fakeBox });
+
+      // Existing OTHER PC (already had OLD RC28/RC29 config with DO node + BLANK Decodo username + residentialProxySelected=false!)
+      const dstState = path.join(tmp, 'dstState');
+      const dstPriv = path.join(tmp, 'dstPriv');
+      const dstComp = path.join(tmp, 'dstComp');
+      fs.mkdirSync(dstState, { recursive: true });
+      fs.mkdirSync(dstPriv, { recursive: true });
+      fs.mkdirSync(dstComp, { recursive: true });
+      const oldPool = JSON.stringify({
+        nodes: [{ id: 'do-old-node', host: '1.2.3.4', port: 443, type: 'HTTPS_PROXY' }],
+        residentialProxySelected: false,
+        residentialProxyConfig: { id: 'residential-upstream-primary', host: 'us.decodo.com', port: 10001, type: 'HTTP_PROXY', username: '' },
+        physicalGate: { enabled: false }
+      }, null, 2);
+      fs.writeFileSync(path.join(dstPriv, 'egress_pool_config.json'), oldPool);
+      fs.writeFileSync(path.join(dstComp, 'egress_pool_config.json'), oldPool);
+
+      // Apply seed with overwriteExisting: false (exact GUI Install behavior!)
+      applyPersonalSeed({
+        seedPath: seedFile,
+        targetStateDir: dstState,
+        targetPrivacyDir: dstPriv,
+        targetCompanionDir: dstComp,
+        overwriteExisting: false,
+        trustedTestMode: true,
+        cryptoBox: fakeBox
+      });
+
+      for (const dir of [dstPriv, dstComp]) {
+        const upgPool = JSON.parse(fs.readFileSync(path.join(dir, 'egress_pool_config.json'), 'utf8'));
+        assert.strictEqual(upgPool.residentialProxySelected, true, `residentialProxySelected must be upgraded in ${dir}`);
+        assert.strictEqual(upgPool.residentialProxyConfig.username, 'user-decodo-auth', `Decodo username must be upgraded in ${dir}`);
+        const upgCreds = JSON.parse(fs.readFileSync(path.join(dir, '.local_credentials.json'), 'utf8'));
+        assert.strictEqual(fakeBox.decrypt(upgCreds['residential-upstream-primary']), 'decodo-new-pass', `Decodo password must be resealed in ${dir}`);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

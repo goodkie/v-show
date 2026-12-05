@@ -443,7 +443,7 @@ namespace XpiderSetup
                         ProcessStartInfo rPsi = new ProcessStartInfo
                         {
                             FileName = nodeExe,
-                            Arguments = "\"" + ensureRelayJs + "\"",
+                            Arguments = "\"" + ensureRelayJs + "\" --force-restart",
                             WorkingDirectory = installDir,
                             UseShellExecute = false,
                             RedirectStandardOutput = true,

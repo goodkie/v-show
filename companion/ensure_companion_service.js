@@ -315,6 +315,7 @@ async function main() {
     console.warn(`   [STATE_MIGRATION] State migration notice: ${migErr.message}`);
   }
 
+  const forceRestart = Array.isArray(process.argv) && process.argv.includes('--force-restart');
   const health = await probeHealth(1500);
 
   if (health.ok && health.data && health.data.service === 'XPIDER Privacy Relay') {
@@ -326,7 +327,7 @@ async function main() {
     const currentToken = getControlToken();
     const authStatus = await probeAuthenticatedStatus(currentToken, 1500);
 
-    if (hasRequiredCaps && isCurrentBuild && isCurrentRoot && currentToken && authStatus.ok) {
+    if (!forceRestart && hasRequiredCaps && isCurrentBuild && isCurrentRoot && currentToken && authStatus.ok) {
       console.log(`   [OK] Privacy Relay Companion is ALREADY RUNNING and verified current and authenticated (Build: ${d.companionBuildId}, PID: ${d.pid || 'unknown'}).`);
       if (d.recovery && d.recovery.recoveryRequired) {
         console.warn(`   [RECOVERY_ALERT] Incomplete private-egress transaction found in journal (${d.recovery.transactionTag}, stage: ${d.recovery.stage}). Cleanup/recovery required.`);
@@ -335,7 +336,9 @@ async function main() {
       process.exit(0);
     }
 
-    if (isCurrentBuild && isCurrentRoot && currentToken && authStatus.statusCode === 401) {
+    if (forceRestart) {
+      console.log(`   [FORCE_RESTART] Reloading Privacy Relay Companion (PID ${d.pid || 'unknown'}) so freshly installed config & DPAPI credentials take effect...`);
+    } else if (isCurrentBuild && isCurrentRoot && currentToken && authStatus.statusCode === 401) {
       console.log(`   [TOKEN_DESYNC] Running companion (PID ${d.pid || 'unknown'}) rejected package .control_token (HTTP 401).`);
       console.log(`   [TOKEN_DESYNC] Restarting local companion to synchronize in-memory control token with package state...`);
     } else {

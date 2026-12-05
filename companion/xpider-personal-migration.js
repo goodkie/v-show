@@ -378,11 +378,26 @@ function applyPersonalSeed({
     if (targetPrivacyDir) prTargets.push({ label: 'XPIDER_Privacy_Relay', dir: targetPrivacyDir });
     if (targetCompanionDir) prTargets.push({ label: 'App/companion', dir: targetCompanionDir });
 
+    const seedPoolParsed = (() => {
+      try { return pr.egressPoolConfig ? JSON.parse(pr.egressPoolConfig) : null; } catch (_) { return null; }
+    })();
+    const seedResCfg = seedPoolParsed && seedPoolParsed.residentialProxyConfig ? seedPoolParsed.residentialProxyConfig : null;
+    const seedHasResAuth = Boolean(seedResCfg && seedResCfg.host && seedResCfg.username && String(seedResCfg.username).trim().length > 0);
+    const seedResNodeId = (seedResCfg && seedResCfg.id) || 'residential-upstream-primary';
+
     const shouldRestorePoolFile = (destPath) => {
       if (overwriteExisting || !fs.existsSync(destPath)) return true;
       try {
         const parsed = JSON.parse(fs.readFileSync(destPath, 'utf8'));
-        return !parsed || !Array.isArray(parsed.nodes) || parsed.nodes.length === 0;
+        if (!parsed) return true;
+        // [RC32 Upgrade Fix] If personal seed carries authenticated Decodo/residential credentials (USERNAME_PASSWORD),
+        // ALWAYS upgrade an existing PC whose pool config lacks residential username or still has residential disabled!
+        const curRes = parsed.residentialProxyConfig || null;
+        const curHasResAuth = Boolean(curRes && curRes.host && curRes.username && String(curRes.username).trim().length > 0);
+        if (seedHasResAuth && (!curHasResAuth || (seedPoolParsed.residentialProxySelected && !parsed.residentialProxySelected))) {
+          return true;
+        }
+        return (!Array.isArray(parsed.nodes) || parsed.nodes.length === 0) && !curHasResAuth;
       } catch (_) {
         return true;
       }
@@ -425,7 +440,9 @@ function applyPersonalSeed({
         if (!merged.nodes || typeof merged.nodes !== 'object') merged.nodes = {};
         let updatedCount = 0;
         for (const [nodeId, cipherRef] of Object.entries(resealedCredsMap)) {
-          if (overwriteExisting || !merged[nodeId] || !merged.nodes[nodeId]) {
+          // Always refresh re-sealed residential upstream credential when seed carries authenticated residential config
+          const isResUpgrade = seedHasResAuth && (nodeId === seedResNodeId || nodeId === 'residential-upstream-primary');
+          if (overwriteExisting || isResUpgrade || !merged[nodeId] || !merged.nodes[nodeId]) {
             merged[nodeId] = cipherRef;
             merged.nodes[nodeId] = { credentialRef: cipherRef };
             updatedCount++;

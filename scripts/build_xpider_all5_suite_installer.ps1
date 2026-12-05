@@ -219,14 +219,107 @@ try {
 "@
   [System.IO.File]::WriteAllText((Join-Path $newPcStage "DO_NOT_UPLOAD_TO_GITHUB.txt"), $warnTxt, (New-Object System.Text.UTF8Encoding $false))
 
+  $diagPs1 = @'
+$ErrorActionPreference = 'Continue'
+Write-Host "============================================================================" -ForegroundColor Cyan
+Write-Host "  XPIDER 5종 스위트 실시간 프록시 자가 진단 (비밀번호/키 출력 없음)" -ForegroundColor Cyan
+Write-Host "============================================================================" -ForegroundColor Cyan
+
+$appDir = Join-Path $env:LOCALAPPDATA 'XPIDER\App'
+$nodeExe = Join-Path $appDir 'runtime\node.exe'
+$ensureJs = Join-Path $appDir 'companion\ensure_companion_service.js'
+$nhPath = Join-Path $env:LOCALAPPDATA 'XPIDER\Sidecar\native_host\com.xpider.privacy_relay.json'
+$privDir = Join-Path $env:LOCALAPPDATA 'XPIDER_Privacy_Relay'
+$poolPath = Join-Path $privDir 'egress_pool_config.json'
+$credPath = Join-Path $privDir '.local_credentials.json'
+
+Write-Host "`n[1/5] 로컬 설정 및 5종 Native Host 점검..." -ForegroundColor Yellow
+if (Test-Path -LiteralPath $poolPath) {
+  $p = Get-Content -LiteralPath $poolPath -Raw | ConvertFrom-Json
+  $rc = $p.residentialProxyConfig
+  $hasU = [bool]($rc -and $rc.username -and $rc.username.Trim().Length -gt 0)
+  Write-Host ("  egress_pool_config: resSelected={0}, host={1}:{2}, hasUsername={3}, physGate={4}" -f $p.residentialProxySelected, $rc.host, $rc.port, $hasU, ($p.physicalGate.enabled))
+} else {
+  Write-Host "  [경고] egress_pool_config.json 없음!" -ForegroundColor Red
+}
+if (Test-Path -LiteralPath $credPath) {
+  $c = Get-Content -LiteralPath $credPath -Raw | ConvertFrom-Json
+  $hasResCred = [bool]($c.'residential-upstream-primary' -or ($c.nodes -and $c.nodes.'residential-upstream-primary'))
+  Write-Host ("  .local_credentials: hasResidentialDpapiCred={0}" -f $hasResCred)
+} else {
+  Write-Host "  [경고] .local_credentials.json 없음!" -ForegroundColor Red
+}
+if (Test-Path -LiteralPath $nhPath) {
+  $nh = Get-Content -LiteralPath $nhPath -Raw | ConvertFrom-Json
+  Write-Host ("  com.xpider.privacy_relay.json: allowed_origins={0}개" -f $nh.allowed_origins.Count)
+} else {
+  Write-Host "  [경고] Native Host 매니페스트 없음!" -ForegroundColor Red
+}
+
+Write-Host "`n[2/5] Privacy Relay(127.0.0.1:18989) 상태 확인..." -ForegroundColor Yellow
+$h = $null
+try {
+  $h = Invoke-RestMethod -Uri 'http://127.0.0.1:18989/health' -TimeoutSec 3
+} catch {
+  Write-Host "  18989 미응답 -> 자동 기동(ensure_companion_service.js --force-restart) 시도..." -ForegroundColor Magenta
+  if ((Test-Path -LiteralPath $nodeExe) -and (Test-Path -LiteralPath $ensureJs)) {
+    & $nodeExe $ensureJs --force-restart
+    Start-Sleep -Seconds 2
+    try { $h = Invoke-RestMethod -Uri 'http://127.0.0.1:18989/health' -TimeoutSec 4 } catch {
+      Write-Host ("  [실패] 기동 후에도 18989 응답 없음: {0}" -f $_.Exception.Message) -ForegroundColor Red
+    }
+  }
+}
+if ($h) {
+  $color = if ($h.relayReady) { 'Green' } else { 'Red' }
+  Write-Host ("  status={0} | relayReady={1} | lifecycle={2} | authMode={3} | pid={4}" -f $h.status, $h.relayReady, $h.lifecycleState, $h.residentialAuthMode, $h.pid) -ForegroundColor $color
+  Write-Host ("  residentialStatus={0} | detail={1} | ip={2} | runtimeRoot={3}" -f $h.residentialProxy.status, $h.residentialProxy.detail, $h.residentialProxy.observedIpMasked, $h.runtimeRoot) -ForegroundColor $color
+}
+
+Write-Host "`n[3/5] 이 PC 인터넷 -> Decodo(us.decodo.com:10001) TCP 연결 점검..." -ForegroundColor Yellow
+$tcp = Test-NetConnection -ComputerName us.decodo.com -Port 10001 -WarningAction SilentlyContinue
+if ($tcp.TcpTestSucceeded) {
+  Write-Host ("  [통과] us.decodo.com:10001 TCP 연결 성공 ({0})" -f $tcp.RemoteAddress) -ForegroundColor Green
+} else {
+  Write-Host "  [실패] 이 PC의 인터넷/방화벽이 us.decodo.com:10001 접속을 차단 중입니다!" -ForegroundColor Red
+}
+
+Write-Host "`n[4/5] 로컬 프록시(127.0.0.1:18988) 실제 HTTPS 통과 테스트..." -ForegroundColor Yellow
+$curlOut = & curl.exe -sS --max-time 10 -x http://127.0.0.1:18988 "https://api.ipify.org?format=json" 2>&1
+if ($LASTEXITCODE -eq 0 -and ($curlOut -match '\d+\.\d+\.\d+\.\d+')) {
+  Write-Host ("  [통과] 127.0.0.1:18988 실통신 성공 -> {0}" -f ($curlOut -join ' ')) -ForegroundColor Green
+} else {
+  Write-Host ("  [실패] 127.0.0.1:18988 실통신 실패 (exit={0}): {1}" -f $LASTEXITCODE, ($curlOut -join ' ')) -ForegroundColor Red
+}
+
+Write-Host "`n[5/5] 5종 확장 폴더 존재 여부..." -ForegroundColor Yellow
+$extRoot = Join-Path $env:LOCALAPPDATA 'XPIDER\Extensions'
+if (Test-Path -LiteralPath $extRoot) {
+  Get-ChildItem -LiteralPath $extRoot -Directory | ForEach-Object { Write-Host ("  OK: {0}" -f $_.Name) -ForegroundColor Green }
+} else {
+  Write-Host "  [경고] %LOCALAPPDATA%\XPIDER\Extensions 폴더 없음" -ForegroundColor Red
+}
+Write-Host "`n진단 완료! 문제가 계속되면 이 화면을 캡처해서 보여주세요." -ForegroundColor Cyan
+'@
+  [System.IO.File]::WriteAllText((Join-Path $newPcStage "diagnose_proxy_this_pc.ps1"), $diagPs1, (New-Object System.Text.UTF8Encoding $false))
+
+  $diagCmd = @"
+@echo off
+chcp 65001 >nul
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0diagnose_proxy_this_pc.ps1"
+pause
+"@
+  [System.IO.File]::WriteAllText((Join-Path $newPcStage "02_DIAGNOSE_PROXY_THIS_PC.cmd"), $diagCmd, (New-Object System.Text.UTF8Encoding $false))
+
   $cmdTxt = @"
 @echo off
 chcp 65001 >nul
 setlocal
 echo ============================================================================
-echo   XPIDER 5종 통합 프록시 스위트 일괄 설치 런처 (RC30 / $gitShort)
+echo   XPIDER 5종 통합 프록시 스위트 일괄 설치 런처 (RC32 / $gitShort)
 echo   - AutoForm 마스터 + 4종 폴백 하이브리드(충돌 0%%)
-echo   - Decodo 계정/비번 DPAPI 자동 복원 + 5종 401 토큰 일괄 등록
+echo   - Decodo 계정/비번 DPAPI 자동 복원/업그레이드 + 5종 401 토큰 일괄 등록
+echo   - Privacy Relay 자동 재기동 + 설치 직후 실시간 프록시 자가 진단
 echo ============================================================================
 echo.
 set "BASE_DIR=%~dp0"
@@ -245,6 +338,8 @@ if exist "%SUITE_DIR%\01_XPIDER_AutoForm_Sender_Pro\manifest.json" (
   echo.
   echo Chrome -^> chrome://extensions ^(개발자 모드 ON^) -^> [압축해제된 확장 로드]
   echo 위 경로^(Ctrl+V^) 안의 01~05 폴더를 순서대로 로드하세요!
+  echo.
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%BASE_DIR%diagnose_proxy_this_pc.ps1"
 )
 pause
 "@
