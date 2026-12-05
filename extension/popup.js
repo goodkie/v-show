@@ -2655,8 +2655,30 @@ async function hydrateSettings(overrideV2Store = null) {
                 localRelayEl.style.color = localReady ? '#22c55e' : '#ef4444';
             }
             if (protEgressEl) {
-                protEgressEl.textContent = protVerified ? 'PROTECTED EGRESS: VERIFIED' : 'PROTECTED EGRESS: BLOCKED';
-                protEgressEl.style.color = protVerified ? '#22c55e' : '#f87171';
+                protEgressEl.textContent = data.independentResidentialMode
+                    ? 'PROTECTED EGRESS: LAYER-2 INDEPENDENT'
+                    : (protVerified ? 'PROTECTED EGRESS: VERIFIED' : 'PROTECTED EGRESS: BLOCKED');
+                protEgressEl.style.color = (protVerified || data.independentResidentialMode) ? '#22c55e' : '#f87171';
+            }
+            const authModeEl = document.getElementById('res-status-auth-mode');
+            if (authModeEl && data.residentialAuthMode) {
+                if (data.residentialAuthMode === 'USERNAME_PASSWORD') {
+                    authModeEl.textContent = 'AUTH: USER/PASS (라우터 IP 독립 ✅)';
+                    authModeEl.style.color = '#34d399';
+                } else if (data.residentialAuthMode === 'IP_WHITELIST_ONLY') {
+                    authModeEl.textContent = 'AUTH: IP 화이트리스트 전용 (라우터 IP 변경 시 407 주의 ⚠️)';
+                    authModeEl.style.color = '#fbbf24';
+                } else {
+                    authModeEl.textContent = `AUTH: ${data.residentialAuthMode}`;
+                    authModeEl.style.color = '#94a3b8';
+                }
+            }
+            const ep = data.residentialEndpoint;
+            if (ep) {
+                const hEl = document.getElementById('res-cfg-host');
+                const pEl = document.getElementById('res-cfg-port');
+                if (hEl && !hEl.value && ep.host) hEl.value = ep.host;
+                if (pEl && !pEl.value && ep.port) pEl.value = String(ep.port);
             }
             if (selected && is407) {
                 const msg407 = data.http407Classification === 'TRAFFIC_EXHAUSTED'
@@ -2860,6 +2882,51 @@ async function hydrateSettings(overrideV2Store = null) {
                         if (res && res.success) {
                             if (keyStatus) { keyStatus.style.color = '#fde047'; keyStatus.textContent = '🗑️ 저장된 Decodo Public API 키가 삭제되었습니다.'; }
                             if (res.usage) renderDecodoUsageUI(res.usage);
+                        }
+                    });
+                };
+            }
+            const resCfgSaveBtn = document.getElementById('res-cfg-save-btn');
+            if (resCfgSaveBtn) {
+                resCfgSaveBtn.onclick = () => {
+                    const hostEl = document.getElementById('res-cfg-host');
+                    const portEl = document.getElementById('res-cfg-port');
+                    const userEl = document.getElementById('res-cfg-username');
+                    const passEl = document.getElementById('res-cfg-password');
+                    const stEl = document.getElementById('res-cfg-status');
+                    const host = (hostEl?.value || '').trim();
+                    const port = Number(portEl?.value || 0);
+                    const username = (userEl?.value || '').trim();
+                    const password = (passEl?.value || '').trim();
+                    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+                        if (stEl) { stEl.style.color = '#fca5a5'; stEl.textContent = '⚠️ 유효한 호스트(예: gate.decodo.com)와 포트를 입력하세요.'; }
+                        return;
+                    }
+                    resCfgSaveBtn.disabled = true;
+                    if (stEl) { stEl.style.color = '#fde047'; stEl.textContent = '⏳ DPAPI 저장 및 독립 출구 IP 검증 중...'; }
+                    chrome.runtime.sendMessage({
+                        action: 'CONFIGURE_RESIDENTIAL_PROXY',
+                        host,
+                        port,
+                        type: 'HTTP_PROXY',
+                        username,
+                        password,
+                        selected: true,
+                        runProbe: true
+                    }, (res) => {
+                        resCfgSaveBtn.disabled = false;
+                        if (passEl) passEl.value = ''; // Never leave password in DOM input
+                        if (res && res.success) {
+                            const ok = Boolean(res.residentialProxy && res.residentialProxy.sendAllowed && res.residentialProxy.status === 'EGRESS_VERIFIED');
+                            if (stEl) {
+                                stEl.style.color = ok ? '#86efac' : '#fde047';
+                                stEl.textContent = ok
+                                    ? `✅ DPAPI 저장 & 독립 2차 프록시 검증 완료 (${res.residentialProxy.observedIpMasked || 'VERIFIED'})!`
+                                    : `⚠️ 저장 완료 — 검증 상태: ${res.residentialProxy?.status || 'UNVERIFIED'} (${res.residentialProxy?.detail || ''})`;
+                            }
+                            triggerCheckLiveEgressIp(null, true);
+                        } else {
+                            if (stEl) { stEl.style.color = '#fca5a5'; stEl.textContent = `❌ 저장 실패: ${res?.error || res?.reason || 'COMPANION_OFFLINE'}`; }
                         }
                     });
                 };

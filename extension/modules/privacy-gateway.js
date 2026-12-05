@@ -709,6 +709,9 @@
                         protectedEgressVerified: companionStatusRaw ? Boolean(companionStatusRaw.protectedEgressVerified ?? (relayReady && bStatus === 'BROWSER_VERIFIED')) : false,
                         residentialProxySelected: residentialSelected,
                         residentialDisabledByOwner: Boolean(companionStatusRaw && companionStatusRaw.residentialDisabledByOwner),
+                        independentResidentialMode: Boolean(companionStatusRaw && companionStatusRaw.independentResidentialMode),
+                        residentialAuthMode: (companionStatusRaw && companionStatusRaw.residentialAuthMode) || null,
+                        residentialEndpoint: (companionStatusRaw && companionStatusRaw.residentialEndpoint) || null,
                         residentialStatusLabel: (companionStatusRaw && companionStatusRaw.residentialStatusLabel) || null,
                         http407Classification: (companionStatusRaw && companionStatusRaw.http407Classification) || null,
                         decodoUsage: (companionStatusRaw && companionStatusRaw.decodoUsage) || null,
@@ -1621,6 +1624,41 @@
         async getDecodoUsage({ refresh = false, fetch = false } = {}) {
             const qs = `?refresh=${refresh ? '1' : '0'}&fetch=${fetch ? '1' : '0'}`;
             return await this._relayControlFetch(`/decodo/usage${qs}`, { method: 'GET' });
+        }
+
+        /**
+         * [RC29 Independent Layer-2 Residential Config (DPAPI encrypted in Companion)]
+         * Configures Decodo (or any HTTP/HTTPS rotating residential proxy) with username+password so it works
+         * 100% independently even when the hardware router rotates or changes its Layer-1 VPN IP.
+         * Passwords are NEVER stored in chrome.storage.
+         */
+        async configureResidentialProxy(cfg = {}) {
+            const payload = {
+                selected: cfg.selected !== undefined ? Boolean(cfg.selected) : true,
+                runProbe: cfg.runProbe !== false,
+                config: {
+                    id: cfg.id || 'residential-upstream-primary',
+                    host: String(cfg.host || '').trim(),
+                    port: Number(cfg.port),
+                    type: cfg.type === 'HTTPS_PROXY' ? 'HTTPS_PROXY' : 'HTTP_PROXY',
+                    username: String(cfg.username || '').trim()
+                }
+            };
+            if (typeof cfg.password === 'string' && cfg.password.trim().length > 0) {
+                payload.password = cfg.password.trim();
+            }
+            const res = await this._relayControlFetch('/residential-proxy/configure', {
+                method: 'POST',
+                body: payload
+            });
+            if (res && res.success) {
+                this.lastEgressMonitor = null;
+                this._lastEgressCheckTime = 0;
+                if (this.config) {
+                    this.config.residentialProxyEnabled = Boolean(res.residentialProxySelected);
+                }
+            }
+            return res;
         }
 
         async saveDecodoApiKey(apiKey) {
@@ -3127,11 +3165,20 @@
                         }
                     } catch (_) { }
                 }
-                if (!rStatus.relayReady || rStatus.health === 'EXPIRED' || rStatus.health === 'NO_NODES') {
+                const hasIndependentResidential = Boolean(
+                    rStatus.residentialProxySelected &&
+                    rStatus.relayReady &&
+                    rStatus.residentialProxy &&
+                    rStatus.residentialProxy.sendAllowed &&
+                    rStatus.residentialProxy.status === 'EGRESS_VERIFIED'
+                );
+                const effectiveEgressId = rStatus.selectedEgressId || (hasIndependentResidential ? 'residential-upstream-primary' : null);
+
+                if (!rStatus.relayReady || (!hasIndependentResidential && (rStatus.health === 'EXPIRED' || rStatus.health === 'NO_NODES'))) {
                     let failReason = 'PRIVACY_RELAY_NOT_READY';
-                    if (rStatus.health === 'EXPIRED') {
+                    if (!hasIndependentResidential && rStatus.health === 'EXPIRED') {
                         failReason = 'PRIVACY_RELAY_HEALTH_EXPIRED';
-                    } else if (rStatus.health === 'NO_NODES' || !rStatus.selectedEgressId) {
+                    } else if (!hasIndependentResidential && (rStatus.health === 'NO_NODES' || !effectiveEgressId)) {
                         failReason = 'PRIVACY_RELAY_NO_NODES';
                     } else if (rStatus.residentialProxySelected && (!rStatus.residentialProxy || !rStatus.residentialProxy.sendAllowed || rStatus.residentialProxy.status !== 'EGRESS_VERIFIED')) {
                         let detail = rStatus.residentialProxy ? (rStatus.residentialProxy.detail || rStatus.residentialProxy.status) : 'UNCONFIGURED';
@@ -3161,7 +3208,7 @@
                     return { ready: false, reason: failReason };
                 }
 
-                if (!rStatus.selectedEgressId) {
+                if (!effectiveEgressId) {
                     const failReason = 'PRIVACY_RELAY_NO_SELECTED_EGRESS';
                     this.invalidateGateReadiness(failReason);
                     return { ready: false, reason: failReason };
@@ -3179,18 +3226,19 @@
                 this.isGateActive = true;
                 this.failureReason = null;
                 this.ephemeralEgressFingerprint = rStatus.egressFingerprint || this.ephemeralEgressFingerprint;
-                this.config.selectedEgressId = rStatus.selectedEgressId;
+                this.config.selectedEgressId = effectiveEgressId;
                 this.lastPreflightResult = {
                     ready: true,
                     provisional: false,
                     mode: PRIVACY_MODES.PRIVACY_RELAY,
                     lastCheck: new Date().toISOString(),
-                    selectedEgressId: rStatus.selectedEgressId,
+                    selectedEgressId: effectiveEgressId,
+                    independentResidentialMode: hasIndependentResidential,
                     egressFingerprint: this.ephemeralEgressFingerprint,
                     failureReason: null
                 };
 
-                return { ready: true, mode: PRIVACY_MODES.PRIVACY_RELAY, egressId: rStatus.selectedEgressId };
+                return { ready: true, mode: PRIVACY_MODES.PRIVACY_RELAY, egressId: effectiveEgressId, independentResidentialMode: hasIndependentResidential };
             }
 
             if (this.config.transportMode === PRIVACY_MODES.SOCKS5 || this.config.transportMode === PRIVACY_MODES.HTTPS_PROXY) {
