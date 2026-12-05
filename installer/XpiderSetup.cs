@@ -15,6 +15,14 @@ namespace XpiderSetup
         private const string APP_NAME = "XPIDER AutoForm Sender Pro";
         private const string APP_VERSION = "7.1.0";
         private const string EXTENSION_ID = "ldlijlaccfeelfdhgnjbibniocefckjj";
+        private static readonly string[] PRIVACY_RELAY_SUITE_EXTENSION_IDS = new[]
+        {
+            "ldlijlaccfeelfdhgnjbibniocefckjj", // 01 XPIDER AutoForm Sender Pro (Master)
+            "cpfhndadffgodcbbckeanecgmcflelji", // 02 XPIDER GMaps Business Finder
+            "pklbchfpmnlhiboaalfccngnlginjcfb", // 03 XPIDER Bing Maps Business Finder
+            "jaapjbjgkmmghkacgpebbjjhhknopaop", // 04 XPIDER Local Business Data Crawler Pro
+            "bmblbofjlnicclobmkneinmlndfomcph"  // 05 XPIDER BizFinder Pro (Pinned)
+        };
         private const string PAYLOAD_RESOURCE = "XPIDER_PAYLOAD.zip";
         private const string PERSONAL_SEED_RESOURCE = "XPIDER_PERSONAL_SEED.bin";
         private const string UNINSTALL_REG_KEY = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\XPIDER_AutoForm_Sender_Pro";
@@ -309,14 +317,37 @@ namespace XpiderSetup
                 string relayBatPath = Path.Combine(nhDir, "xpider_privacy_relay_host.bat");
                 relayManifestPath = Path.Combine(nhDir, RELAY_HOST_NAME + ".json");
                 File.WriteAllText(relayBatPath, "@echo off\r\n\"" + nodeExe + "\" \"" + relayHostScript + "\"\r\n", Encoding.ASCII);
+                StringBuilder originsSb = new StringBuilder();
+                for (int oi = 0; oi < PRIVACY_RELAY_SUITE_EXTENSION_IDS.Length; oi++)
+                {
+                    if (oi > 0) originsSb.Append(",\r\n    ");
+                    originsSb.Append("\"chrome-extension://" + PRIVACY_RELAY_SUITE_EXTENSION_IDS[oi] + "/\"");
+                }
                 string relayManifestJson = "{\r\n" +
                     "  \"name\": \"" + RELAY_HOST_NAME + "\",\r\n" +
-                    "  \"description\": \"XPIDER Privacy Relay Native Messaging Host\",\r\n" +
+                    "  \"description\": \"XPIDER Privacy Relay Native Messaging Host (All-5 Suite Shared)\",\r\n" +
                     "  \"path\": \"" + EscapeJson(relayBatPath) + "\",\r\n" +
                     "  \"type\": \"stdio\",\r\n" +
-                    "  \"allowed_origins\": [\"chrome-extension://" + EXTENSION_ID + "/\"]\r\n" +
+                    "  \"allowed_origins\": [\r\n    " + originsSb.ToString() + "\r\n  ]\r\n" +
                     "}\r\n";
                 File.WriteAllText(relayManifestPath, relayManifestJson, new UTF8Encoding(false));
+            }
+
+            // Optional 5-Extension Suite deployment (%LOCALAPPDATA%\XPIDER\Extensions\01..05)
+            string bundledSuiteSrc = Path.Combine(installDir, "extensions_suite");
+            string suiteExtensionsDir = null;
+            if (Directory.Exists(bundledSuiteSrc))
+            {
+                string xpiderParent = Path.GetDirectoryName(installDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                suiteExtensionsDir = Path.Combine(xpiderParent ?? installDir, "Extensions");
+                Directory.CreateDirectory(suiteExtensionsDir);
+                foreach (string subDir in Directory.GetDirectories(bundledSuiteSrc))
+                {
+                    string folderName = Path.GetFileName(subDir);
+                    string targetSubDir = Path.Combine(suiteExtensionsDir, folderName);
+                    CopyDirectoryRecursive(subDir, targetSubDir);
+                    log("SUITE_EXTENSION_DEPLOYED: " + targetSubDir);
+                }
             }
 
             if (!skipRegistry)
@@ -357,6 +388,13 @@ namespace XpiderSetup
                         Path.Combine(startMenuDir, "Open XPIDER Extension Folder.url"),
                         "[InternetShortcut]\r\nURL=file:///" + Path.Combine(installDir, "extension").Replace('\\', '/') + "\r\n",
                         Encoding.UTF8);
+                    if (!string.IsNullOrEmpty(suiteExtensionsDir) && Directory.Exists(suiteExtensionsDir))
+                    {
+                        File.WriteAllText(
+                            Path.Combine(startMenuDir, "Open XPIDER 5-Extension Suite Folder.url"),
+                            "[InternetShortcut]\r\nURL=file:///" + suiteExtensionsDir.Replace('\\', '/') + "\r\n",
+                            Encoding.UTF8);
+                    }
                 }
                 catch (Exception scEx)
                 {
@@ -366,6 +404,10 @@ namespace XpiderSetup
 
             log("INSTALL_COMPLETE: " + installDir);
             log("EXTENSION_LOAD_DIR: " + Path.Combine(installDir, "extension"));
+            if (!string.IsNullOrEmpty(suiteExtensionsDir) && Directory.Exists(suiteExtensionsDir))
+            {
+                log("SUITE_EXTENSIONS_DIR: " + suiteExtensionsDir);
+            }
             log("NOTE: Per Chrome/Edge policy, Secure Preferences is NOT modified. Load the unpacked extension folder once in chrome://extensions or edge://extensions (pinned ID " + EXTENSION_ID + ").");
 
             if (restartSidecar)
@@ -397,9 +439,27 @@ namespace XpiderSetup
             {
                 try
                 {
-                    Process.Start("explorer.exe", Path.Combine(installDir, "extension"));
+                    string folderToOpen = (!string.IsNullOrEmpty(suiteExtensionsDir) && Directory.Exists(suiteExtensionsDir))
+                        ? suiteExtensionsDir
+                        : Path.Combine(installDir, "extension");
+                    Process.Start("explorer.exe", folderToOpen);
                 }
                 catch { }
+            }
+        }
+
+        private static void CopyDirectoryRecursive(string sourceDir, string targetDir)
+        {
+            Directory.CreateDirectory(targetDir);
+            foreach (string file in Directory.GetFiles(sourceDir))
+            {
+                string destFile = Path.Combine(targetDir, Path.GetFileName(file));
+                File.Copy(file, destFile, true);
+            }
+            foreach (string dir in Directory.GetDirectories(sourceDir))
+            {
+                string destSub = Path.Combine(targetDir, Path.GetFileName(dir));
+                CopyDirectoryRecursive(dir, destSub);
             }
         }
 

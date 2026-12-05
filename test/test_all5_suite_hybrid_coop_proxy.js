@@ -1,0 +1,642 @@
+#!/usr/bin/env node
+/**
+ * RC30 All-5 XPIDER Suite Hybrid Cooperative Proxy Regression Suite
+ *
+ * Verifies Hybrid Mode A (AutoForm Master-First Delegation) + Mode B (Safe Fallback)
+ * across all 5 XPIDER extensions:
+ *   01 AutoForm Sender Pro       (ldlijlaccfeelfdhgnjbibniocefckjj) [MASTER]
+ *   02 GMaps Business Finder     (cpfhndadffgodcbbckeanecgmcflelji)
+ *   03 Bing Maps Business Finder (pklbchfpmnlhiboaalfccngnlginjcfb)
+ *   04 LocalBusiness Crawler Pro (jaapjbjgkmmghkacgpebbjjhhknopaop)
+ *   05 BizFinder Pro             (bmblbofjlnicclobmkneinmlndfomcph)
+ */
+'use strict';
+
+const assert = require('assert');
+const fs = require('fs');
+const http = require('http');
+const net = require('net');
+const os = require('os');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.resolve(__dirname, '..');
+const BRIDGE_PATH = path.join(ROOT, 'scripts', 'xpider-coop-proxy-bridge.js');
+const PATCHER_PATH = path.join(ROOT, 'scripts', 'patch_sibling_coop_proxy.js');
+const BACKGROUND_PATH = path.join(ROOT, 'extension', 'background.js');
+const MANIFEST_PATH = path.join(ROOT, 'extension', 'manifest.json');
+const SETUP_CS_PATH = path.join(ROOT, 'installer', 'XpiderSetup.cs');
+const { PrivacyRelayService } = require(path.join(ROOT, 'companion', 'privacy-relay-service.js'));
+const { SUITE_IDS, ALL_SUITE_ID_LIST, computeExtensionIdFromKey, patchStagedSiblingExtension } = require(PATCHER_PATH);
+
+const results = [];
+async function runTest(name, fn) {
+  try {
+    await fn();
+    results.push({ name, pass: true });
+    console.log(`✅ PASS: ${name}`);
+  } catch (err) {
+    results.push({ name, pass: false, error: err && err.message ? err.message : String(err) });
+    console.error(`❌ FAIL: ${name}\n   ${err && err.stack ? err.stack : err}`);
+  }
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
+    s.on('error', reject);
+  });
+}
+
+function httpReq({ port, method = 'GET', path: reqPath = '/', headers = {} }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname: '127.0.0.1', port, method, path: reqPath, headers }, (res) => {
+      let data = '';
+      res.on('data', c => { data += c; });
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(data); } catch (_) {}
+        resolve({ status: res.statusCode, headers: res.headers, json, raw: data });
+      });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/**
+ * Simulated Chrome Browser Proxy Preference Stack supporting multiple concurrent extensions.
+ * Models Chrome's real per-extension precedence stack (highest-precedence non-cleared layer wins).
+ */
+function createMultiExtensionChromeBus({ relayHealthy = true } = {}) {
+  const precedenceOrder = []; // later-registered extension has higher Chrome precedence
+  const layers = new Map();   // extId -> proxy value object
+  const externalListeners = new Map(); // extId -> fn(req, sender, sendResponse)
+  const rawSetLog = [];
+  const rawClearLog = [];
+  let relayHealthOk = relayHealthy;
+  let policyLock = null;
+
+  function computeEffective(viewerId) {
+    if (policyLock) {
+      return { levelOfControl: 'not_controllable', value: JSON.parse(JSON.stringify(policyLock)) };
+    }
+    let winnerId = null;
+    for (let i = precedenceOrder.length - 1; i >= 0; i--) {
+      const id = precedenceOrder[i];
+      if (layers.has(id)) {
+        winnerId = id;
+        break;
+      }
+    }
+    if (!winnerId) {
+      return { levelOfControl: 'controllable_by_this_extension', value: { mode: 'system' } };
+    }
+    return {
+      levelOfControl: winnerId === viewerId ? 'controlled_by_this_extension' : 'controlled_by_other_extensions',
+      value: JSON.parse(JSON.stringify(layers.get(winnerId)))
+    };
+  }
+
+  function registerExtension(extId, { enabled = true } = {}) {
+    if (!precedenceOrder.includes(extId)) precedenceOrder.push(extId);
+    const extState = { extId, enabled };
+
+    const chromeMock = {
+      runtime: {
+        id: extId,
+        lastError: null,
+        onMessageExternal: {
+          addListener(fn) { externalListeners.set(extId, fn); }
+        },
+        sendMessage(targetId, payload, cb) {
+          const targetListener = externalListeners.get(targetId);
+          if (!targetListener || !extStates.get(targetId)?.enabled) {
+            chromeMock.runtime.lastError = { message: 'Could not establish connection. Receiving end does not exist.' };
+            if (typeof cb === 'function') cb(undefined);
+            chromeMock.runtime.lastError = null;
+            return;
+          }
+          let responded = false;
+          const sendResp = (resp) => {
+            if (responded) return;
+            responded = true;
+            chromeMock.runtime.lastError = null;
+            if (typeof cb === 'function') cb(resp);
+          };
+          try {
+            targetListener(payload, { id: extId }, sendResp);
+          } catch (err) {
+            chromeMock.runtime.lastError = { message: err.message };
+            if (typeof cb === 'function') cb(undefined);
+            chromeMock.runtime.lastError = null;
+          }
+        }
+      },
+      proxy: {
+        settings: {
+          get(_details, cb) {
+            const eff = computeEffective(extId);
+            if (typeof cb === 'function') cb(eff);
+          },
+          set(details, cb) {
+            rawSetLog.push({ extId, value: JSON.parse(JSON.stringify(details.value)) });
+            layers.set(extId, JSON.parse(JSON.stringify(details.value)));
+            if (typeof cb === 'function') cb();
+          },
+          clear(_details, cb) {
+            rawClearLog.push({ extId });
+            layers.delete(extId);
+            if (typeof cb === 'function') cb();
+          }
+        }
+      },
+      privacy: {
+        network: {
+          webRTCIPHandlingPolicy: {
+            set: (_d, cb) => { if (cb) cb(); },
+            clear: (_d, cb) => { if (cb) cb(); }
+          }
+        }
+      }
+    };
+
+    const fetchMock = async (url) => {
+      if (String(url).includes(':18989/health')) {
+        if (!relayHealthOk) throw new Error('ECONNREFUSED');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'OK', relayReady: true, residentialAuthMode: 'USERNAME_PASSWORD' })
+        };
+      }
+      throw new Error('UNEXPECTED_FETCH: ' + url);
+    };
+
+    extStates.set(extId, extState);
+    return { chromeMock, fetchMock, extState };
+  }
+
+  const extStates = new Map();
+
+  function loadBridgeForSibling(extId) {
+    const { chromeMock, fetchMock, extState } = registerExtension(extId);
+    const bridgeCode = fs.readFileSync(BRIDGE_PATH, 'utf8');
+    const sandbox = {
+      chrome: chromeMock,
+      fetch: fetchMock,
+      AbortController,
+      setTimeout,
+      clearTimeout,
+      console,
+      Date,
+      Promise,
+      Object,
+      Array,
+      Number,
+      String,
+      Boolean,
+      Math,
+      Error
+    };
+    sandbox.self = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(bridgeCode, sandbox, { filename: `bridge-${extId}.js` });
+    return { chrome: chromeMock, sandbox, extState };
+  }
+
+  function registerMockMaster({ enabled = true } = {}) {
+    const { chromeMock, extState } = registerExtension(SUITE_IDS.autoform, { enabled });
+    const masterCalls = [];
+    chromeMock.runtime.onMessageExternal.addListener((req, sender, sendResponse) => {
+      masterCalls.push({ action: req.action, senderId: sender.id });
+      if (req.action === 'XPIDER_COOP_PROXY_PING') {
+        sendResponse({ ok: true, isMaster: true, protocol: 'XPIDER_COOP_PROXY_V1', extensionId: SUITE_IDS.autoform });
+        return false;
+      }
+      if (req.action === 'XPIDER_COOP_PROXY_CONNECT') {
+        layers.set(SUITE_IDS.autoform, {
+          mode: 'fixed_servers',
+          rules: {
+            singleProxy: { scheme: 'http', host: '127.0.0.1', port: 18988 },
+            bypassList: ['<-loopback>', '127.0.0.1:18989', 'localhost:18989', '[::1]:18989', '127.0.0.1:18990']
+          }
+        });
+        sendResponse({ ok: true, success: true, connected: true, handledByMaster: true, masterId: SUITE_IDS.autoform });
+        return false;
+      }
+      if (req.action === 'XPIDER_COOP_PROXY_DISCONNECT') {
+        layers.delete(SUITE_IDS.autoform);
+        // Broadcast release to all sibling peers
+        const peers = ALL_SUITE_ID_LIST.filter(id => id !== SUITE_IDS.autoform);
+        Promise.all(peers.map(pid => new Promise((r) => {
+          chromeMock.runtime.sendMessage(pid, { action: 'XPIDER_COOP_PROXY_RELEASE', reason: 'USER_DISCONNECT' }, () => r());
+        }))).then(() => {
+          sendResponse({ ok: true, success: true, disconnected: true, handledByMaster: true, masterId: SUITE_IDS.autoform });
+        });
+        return true;
+      }
+      if (req.action === 'XPIDER_COOP_PROXY_RELEASE') {
+        layers.delete(SUITE_IDS.autoform);
+        sendResponse({ ok: true, released: true });
+        return false;
+      }
+      return false;
+    });
+    return { chrome: chromeMock, extState, masterCalls };
+  }
+
+  return {
+    layers,
+    rawSetLog,
+    rawClearLog,
+    computeEffective,
+    loadBridgeForSibling,
+    registerMockMaster,
+    setRelayHealthy(v) { relayHealthOk = v; },
+    setPolicyLock(v) { policyLock = v; },
+    setForeignLayer(extId, val) {
+      if (!precedenceOrder.includes(extId)) precedenceOrder.push(extId);
+      layers.set(extId, val);
+    },
+    clearForeignLayer(extId) { layers.delete(extId); }
+  };
+}
+
+async function main() {
+  // TEST 1: Hybrid Mode A — Master-First Delegation & Zero Conflict across BizFinder + GMaps
+  await runTest('1. Hybrid Mode A: Sibling Connect delegates to AutoForm Master & readback has ZERO conflict', async () => {
+    const bus = createMultiExtensionChromeBus({ relayHealthy: true });
+    const master = bus.registerMockMaster({ enabled: true });
+    const biz = bus.loadBridgeForSibling(SUITE_IDS.bizfinder);
+    const gmaps = bus.loadBridgeForSibling(SUITE_IDS.gmaps);
+
+    await biz.chrome.proxy.settings.set({
+      value: {
+        mode: 'fixed_servers',
+        rules: { singleProxy: { scheme: 'http', host: '127.0.0.1', port: 18988 }, bypassList: ['<-loopback>'] }
+      },
+      scope: 'regular'
+    });
+
+    assert.strictEqual(master.masterCalls.some(c => c.action === 'XPIDER_COOP_PROXY_CONNECT' && c.senderId === SUITE_IDS.bizfinder), true);
+    assert.strictEqual(bus.layers.has(SUITE_IDS.autoform), true, 'AutoForm Master must hold the single Chrome proxy layer');
+    assert.strictEqual(bus.layers.has(SUITE_IDS.bizfinder), false, 'Sibling must NOT stack redundant proxy layer when Master owns');
+
+    // Both BizFinder and GMaps readback should normalize shared verified 127.0.0.1:18988 seamlessly
+    const bizRead = await biz.chrome.proxy.settings.get({ incognito: false });
+    assert.strictEqual(bizRead.levelOfControl, 'controlled_by_this_extension');
+    assert.strictEqual(bizRead.xpiderSharedRelay, true);
+    assert.strictEqual(bizRead.value.rules.singleProxy.port, 18988);
+
+    const gmapsRead = await gmaps.chrome.proxy.settings.get({ incognito: false });
+    assert.strictEqual(gmapsRead.levelOfControl, 'controlled_by_this_extension');
+    assert.strictEqual(gmapsRead.xpiderSharedRelay, true);
+  });
+
+  // TEST 2: Zero-Hoard Direct Lock Interception (GMaps L1704 & BizFinder L672 neutralized!)
+  await runTest('2. Zero-Hoard Interception: legacy set({ mode: direct }) in GMaps/BizFinder converts to clear() + Master Disconnect', async () => {
+    const bus = createMultiExtensionChromeBus({ relayHealthy: true });
+    const master = bus.registerMockMaster({ enabled: true });
+    const gmaps = bus.loadBridgeForSibling(SUITE_IDS.gmaps);
+    const biz = bus.loadBridgeForSibling(SUITE_IDS.bizfinder);
+
+    await gmaps.chrome.proxy.settings.set({
+      value: { mode: 'fixed_servers', rules: { singleProxy: { scheme: 'http', host: '127.0.0.1', port: 18988 }, bypassList: ['<-loopback>'] } },
+      scope: 'regular'
+    });
+    assert.strictEqual(bus.layers.has(SUITE_IDS.autoform), true);
+
+    // Simulate legacy BizFinder L672 calling mode: 'direct'
+    await biz.chrome.proxy.settings.set({ value: { mode: 'direct' }, scope: 'regular' });
+
+    const rawDirectCalls = bus.rawSetLog.filter(x => x.value && x.value.mode === 'direct');
+    assert.strictEqual(rawDirectCalls.length, 0, 'Bridge must NEVER let mode:direct hit raw Chrome proxy.settings.set');
+    assert.strictEqual(master.masterCalls.some(c => c.action === 'XPIDER_COOP_PROXY_DISCONNECT'), true);
+    assert.strictEqual(bus.layers.size, 0, 'All proxy layers must be cleanly cleared');
+
+    const after = await gmaps.chrome.proxy.settings.get({ incognito: false });
+    assert.strictEqual(after.levelOfControl, 'controllable_by_this_extension');
+    assert.strictEqual(after.value.mode, 'system');
+  });
+
+  // TEST 3: Cross-Extension clear() without infinite recursion
+  await runTest('3. Cross-Extension clear() delegates Disconnect cleanly with ZERO infinite recursion', async () => {
+    const bus = createMultiExtensionChromeBus({ relayHealthy: true });
+    const master = bus.registerMockMaster({ enabled: true });
+    const bing = bus.loadBridgeForSibling(SUITE_IDS.bingmaps);
+    const crawler = bus.loadBridgeForSibling(SUITE_IDS.crawler);
+
+    await bing.chrome.proxy.settings.set({
+      value: { mode: 'fixed_servers', rules: { singleProxy: { scheme: 'http', host: '127.0.0.1', port: 18988 }, bypassList: ['<-loopback>'] } },
+      scope: 'regular'
+    });
+    assert.strictEqual(bus.layers.size, 1);
+
+    await crawler.chrome.proxy.settings.clear({ scope: 'regular' });
+    assert.strictEqual(master.masterCalls.filter(c => c.action === 'XPIDER_COOP_PROXY_DISCONNECT').length, 1, 'Exactly one Master disconnect');
+    assert.strictEqual(bus.layers.size, 0, 'Proxy cleanly released across all extensions');
+  });
+
+  // TEST 4: Hybrid Mode B — Safe Fallback when AutoForm Master is disabled/uninstalled
+  await runTest('4. Hybrid Mode B Fallback: works seamlessly across siblings even when AutoForm Master is OFF', async () => {
+    const bus = createMultiExtensionChromeBus({ relayHealthy: true });
+    bus.registerMockMaster({ enabled: false }); // Master OFF!
+    const gmaps = bus.loadBridgeForSibling(SUITE_IDS.gmaps);
+    const crawler = bus.loadBridgeForSibling(SUITE_IDS.crawler);
+
+    await gmaps.chrome.proxy.settings.set({
+      value: { mode: 'fixed_servers', rules: { singleProxy: { scheme: 'http', host: '127.0.0.1', port: 18988 }, bypassList: ['<-loopback>'] } },
+      scope: 'regular'
+    });
+
+    assert.strictEqual(bus.layers.has(SUITE_IDS.gmaps), true, 'GMaps fallback must hold proxy when Master is OFF');
+    const gLayer = bus.layers.get(SUITE_IDS.gmaps);
+    assert.strictEqual(gLayer.rules.bypassList.includes('127.0.0.1:18989'), true, 'Fallback must inject 18989 control bypass');
+    assert.strictEqual(gLayer.rules.bypassList.indexOf('<-loopback>') < gLayer.rules.bypassList.indexOf('127.0.0.1:18989'), true);
+
+    // Crawler coexists cleanly with GMaps shared relay
+    const crawlerRead = await crawler.chrome.proxy.settings.get({ incognito: false });
+    assert.strictEqual(crawlerRead.levelOfControl, 'controlled_by_this_extension');
+    assert.strictEqual(crawlerRead.xpiderSharedRelay, true);
+
+    // Crawler disconnects -> broadcasts XPIDER_COOP_PROXY_RELEASE -> GMaps releases!
+    await crawler.chrome.proxy.settings.clear({ scope: 'regular' });
+    assert.strictEqual(bus.layers.size, 0, 'Fallback peer release must clear GMaps layer cleanly');
+  });
+
+  // TEST 5: Strict Fail-Closed Security (Foreign proxy, Direct lock, Policy lock, Offline relay, Rogue sender)
+  await runTest('5. Strict Fail-Closed: foreign proxy, direct lock, policy lock, offline relay, and rogue senders stay blocked', async () => {
+    const bus = createMultiExtensionChromeBus({ relayHealthy: true });
+    const bing = bus.loadBridgeForSibling(SUITE_IDS.bingmaps);
+
+    // 5a. Foreign proxy (NOT 127.0.0.1:18988)
+    bus.setForeignLayer('zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz', {
+      mode: 'fixed_servers',
+      rules: { singleProxy: { scheme: 'http', host: '10.9.8.7', port: 3128 }, bypassList: [] }
+    });
+    const rForeign = await bing.chrome.proxy.settings.get({ incognito: false });
+    assert.strictEqual(rForeign.levelOfControl, 'controlled_by_other_extensions', 'Foreign proxy MUST fail closed');
+    assert.strictEqual(Boolean(rForeign.xpiderSharedRelay), false);
+
+    // 5b. Unpatched foreign extension holding mode: 'direct' lock
+    bus.setForeignLayer('zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz', { mode: 'direct' });
+    const rDirectLock = await bing.chrome.proxy.settings.get({ incognito: false });
+    assert.strictEqual(rDirectLock.levelOfControl, 'controlled_by_other_extensions', 'Direct lock MUST fail closed');
+
+    // 5c. Shared 127.0.0.1:18988 BUT Relay is OFFLINE
+    bus.setRelayHealthy(false);
+    bus.setForeignLayer('zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz', {
+      mode: 'fixed_servers',
+      rules: { singleProxy: { scheme: 'http', host: '127.0.0.1', port: 18988 }, bypassList: ['<-loopback>', '127.0.0.1:18989'] }
+    });
+    const rOffline = await bing.chrome.proxy.settings.get({ incognito: false });
+    assert.strictEqual(rOffline.levelOfControl, 'controlled_by_other_extensions', 'Offline relay MUST fail closed');
+
+    // 5d. Enterprise policy lock
+    bus.clearForeignLayer('zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz');
+    bus.setPolicyLock({ mode: 'pac_script' });
+    const rPolicy = await bing.chrome.proxy.settings.get({ incognito: false });
+    assert.strictEqual(rPolicy.levelOfControl, 'not_controllable');
+    bus.setPolicyLock(null);
+
+    // 5e. Rogue sender attempting XPIDER_COOP_PROXY_RELEASE rejected
+    let rogueResp = null;
+    bing.sandbox.__XPIDER_COOP_PROXY_BRIDGE__.handleIncomingExternal(
+      { action: 'XPIDER_COOP_PROXY_RELEASE' },
+      { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+      (r) => { rogueResp = r; }
+    );
+    assert.strictEqual(rogueResp.ok, false);
+    assert.strictEqual(rogueResp.error, 'UNAUTHORIZED_SENDER');
+  });
+
+  // TEST 6: Real AutoForm background.js Master Hub handles XPIDER_COOP_PROXY_CONNECT / DISCONNECT / STATUS
+  await runTest('6. Real AutoForm Master Hub (background.js) handles CONNECT / STATUS / DISCONNECT from BizFinder Pro', async () => {
+    const bgCode = fs.readFileSync(BACKGROUND_PATH, 'utf8');
+    let proxyStack = { levelOfControl: 'controllable_by_this_extension', value: { mode: 'system' } };
+    const extListeners = [];
+    const setCalls = [];
+    const clearCalls = [];
+    const sentPeerReleases = [];
+    const storageDb = {};
+
+    const chromeMock = {
+      storage: {
+        local: {
+          get: (k, cb) => { if (cb) cb(storageDb); return Promise.resolve(storageDb); },
+          set: (o, cb) => { Object.assign(storageDb, o || {}); if (cb) cb(); return Promise.resolve(); },
+          remove: (k, cb) => { if (cb) cb(); return Promise.resolve(); }
+        },
+        onChanged: { addListener: () => {} }
+      },
+      proxy: {
+        settings: {
+          onChange: { addListener: () => {} },
+          get: (_d, cb) => cb(JSON.parse(JSON.stringify(proxyStack))),
+          set: (d, cb) => {
+            setCalls.push(JSON.parse(JSON.stringify(d.value)));
+            proxyStack = { levelOfControl: 'controlled_by_this_extension', value: JSON.parse(JSON.stringify(d.value)) };
+            if (cb) cb();
+          },
+          clear: (_d, cb) => {
+            clearCalls.push(true);
+            proxyStack = { levelOfControl: 'controllable_by_this_extension', value: { mode: 'system' } };
+            if (cb) cb();
+          }
+        }
+      },
+      privacy: {
+        network: {
+          webRTCIPHandlingPolicy: { set: (_d, cb) => cb && cb(), clear: (_d, cb) => cb && cb() },
+          networkPredictionEnabled: { set: (_d, cb) => cb && cb(), clear: (_d, cb) => cb && cb() }
+        }
+      },
+      runtime: {
+        id: SUITE_IDS.autoform,
+        lastError: null,
+        getManifest: () => ({ version: '7.0.0' }),
+        onMessage: { addListener: () => {} },
+        onMessageExternal: { addListener: (fn) => extListeners.push(fn) },
+        onInstalled: { addListener: () => {} },
+        onStartup: { addListener: () => {} },
+        sendMessage: (id, msg, cb) => {
+          if (typeof id === 'string' && msg && msg.action === 'XPIDER_COOP_PROXY_RELEASE') {
+            sentPeerReleases.push(id);
+            if (cb) cb({ ok: true, released: true });
+          } else if (typeof cb === 'function') {
+            cb({});
+          }
+        }
+      },
+      tabs: { onRemoved: { addListener: () => {} }, onUpdated: { addListener: () => {} }, query: (_q, cb) => cb && cb([]) },
+      windows: { onRemoved: { addListener: () => {} } },
+      alarms: { onAlarm: { addListener: () => {} }, create: () => {}, clear: () => {} },
+      webRequest: { onAuthRequired: { addListener: () => {} } },
+      action: { onClicked: { addListener: () => {} } },
+      sidePanel: { setPanelBehavior: () => Promise.resolve() },
+      declarativeNetRequest: { updateDynamicRules: () => Promise.resolve(), getDynamicRules: () => Promise.resolve([]) }
+    };
+
+    const sandbox = {
+      chrome: chromeMock,
+      importScripts: () => {},
+      fetch: async (url) => {
+        if (String(url).includes('/health')) {
+          return { ok: true, status: 200, json: async () => ({ status: 'OK', relayReady: true, residentialAuthMode: 'USERNAME_PASSWORD', observedEgressIpMasked: '203.0.*.*' }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true, knownPeerIds: ALL_SUITE_ID_LIST }) };
+      },
+      AbortController, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+      console: { log: () => {}, info: () => {}, debug: () => {}, warn: () => {}, error: () => {} },
+      URL, URLSearchParams, Date, Math, JSON, Object, Array, Set, Map, RegExp, Error, Promise, Number, String, Boolean
+    };
+    sandbox.self = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(bgCode, sandbox, { filename: 'background.js' });
+
+    assert.ok(extListeners.length >= 1, 'External listener registered on AutoForm Master');
+    const listener = extListeners[extListeners.length - 1];
+
+    // Delegated CONNECT from BizFinder Pro
+    const connResp = await new Promise((resolve) => {
+      listener({ action: 'XPIDER_COOP_PROXY_CONNECT', protocol: 'XPIDER_COOP_PROXY_V1' }, { id: SUITE_IDS.bizfinder }, resolve);
+    });
+    assert.strictEqual(connResp.ok, true);
+    assert.strictEqual(connResp.success, true);
+    assert.strictEqual(connResp.handledByMaster, true);
+    assert.strictEqual(connResp.ownershipStatus, 'OWNED_RELAY');
+    assert.strictEqual(proxyStack.value.rules.singleProxy.port, 18988);
+
+    // Delegated STATUS from BizFinder Pro
+    const stResp = await new Promise((resolve) => {
+      listener({ action: 'XPIDER_COOP_PROXY_STATUS' }, { id: SUITE_IDS.bizfinder }, resolve);
+    });
+    assert.strictEqual(stResp.ok, true);
+    assert.strictEqual(stResp.proxyActive, true);
+    assert.strictEqual(stResp.relayReady, true);
+
+    // Delegated DISCONNECT from GMaps
+    const discResp = await new Promise((resolve) => {
+      listener({ action: 'XPIDER_COOP_PROXY_DISCONNECT' }, { id: SUITE_IDS.gmaps }, resolve);
+    });
+    assert.strictEqual(discResp.ok, true);
+    assert.strictEqual(discResp.disconnected, true);
+    assert.strictEqual(discResp.handledByMaster, true);
+    assert.strictEqual(clearCalls.length >= 1, true);
+    assert.strictEqual(setCalls.some(v => v.mode === 'direct'), false, 'Master must NEVER set mode:direct');
+    assert.strictEqual(sentPeerReleases.includes(SUITE_IDS.bizfinder), true, 'Master release broadcast must include BizFinder Pro');
+    assert.strictEqual(sentPeerReleases.includes(SUITE_IDS.bingmaps), true, 'Master release broadcast must include BingMaps');
+  });
+
+  // TEST 7: Real Companion PrivacyRelayService 5-Extension CORS Allowlist
+  await runTest('7. Real Companion PrivacyRelayService allows all 5 Suite Extension IDs and blocks rogue origins', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc30_cors_'));
+    const ctrlPort = await getFreePort();
+    const proxyPort = await getFreePort();
+    const svc = new PrivacyRelayService({
+      companionDir: tmpDir,
+      configFile: path.join(tmpDir, 'egress_pool_config.json'),
+      tokenFile: path.join(tmpDir, '.control_token'),
+      controlPort: ctrlPort,
+      proxyPort,
+      disableAutoMigration: true,
+      enableContinuousHealthMonitor: false
+    });
+    try {
+      await svc.start();
+      for (const extId of ALL_SUITE_ID_LIST) {
+        const res = await httpReq({
+          port: ctrlPort,
+          path: '/health',
+          headers: { Origin: `chrome-extension://${extId}` }
+        });
+        assert.strictEqual(res.status, 200, `Suite ID ${extId} must be allowed`);
+        assert.strictEqual(res.headers['access-control-allow-origin'], `chrome-extension://${extId}`);
+      }
+      const rogueRes = await httpReq({
+        port: ctrlPort,
+        path: '/health',
+        headers: { Origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }
+      });
+      assert.strictEqual(rogueRes.status, 403, 'Unknown 6th extension must be rejected 403');
+    } finally {
+      await svc.stop().catch(() => {});
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 8: Manifest, XpiderSetup.cs 5-ID Allowlist, and Non-Destructive Sibling Patcher E2E
+  await runTest('8. AutoForm manifest, XpiderSetup.cs 5-ID host, and Non-Destructive Sibling Patcher E2E', async () => {
+    const mf = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+    assert.strictEqual(computeExtensionIdFromKey(mf.key), SUITE_IDS.autoform);
+    for (const peerId of ALL_SUITE_ID_LIST.filter(id => id !== SUITE_IDS.autoform)) {
+      assert.strictEqual(mf.externally_connectable.ids.includes(peerId), true, `AutoForm externally_connectable missing ${peerId}`);
+    }
+
+    const cs = fs.readFileSync(SETUP_CS_PATH, 'utf8');
+    for (const id of ALL_SUITE_ID_LIST) {
+      assert.strictEqual(cs.includes(id), true, `XpiderSetup.cs missing suite ID ${id}`);
+    }
+    assert.strictEqual(cs.includes('extensions_suite'), true, 'XpiderSetup.cs must support bundled 5-extension suite deployment');
+
+    // Run non-destructive patcher into temp dir using self-contained synthetic sibling fixtures
+    // (or owner-provided env dirs when running locally, keeping test strictly portable & CI-clean)
+    const tmpStage = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc30_patcher_'));
+    try {
+      const envMap = {
+        gmaps: process.env.XPIDER_TEST_GMAPS_EXT_DIR || '',
+        bingmaps: process.env.XPIDER_TEST_BINGMAPS_EXT_DIR || '',
+        crawler: process.env.XPIDER_TEST_CRAWLER_EXT_DIR || '',
+        bizfinder: process.env.XPIDER_TEST_BIZFINDER_EXT_DIR || ''
+      };
+      // Build synthetic BizFinder fixture without key (verifies deterministic key pinning)
+      const synBizSrc = path.join(tmpStage, '_syn_bizfinder_src');
+      fs.mkdirSync(synBizSrc, { recursive: true });
+      fs.writeFileSync(path.join(synBizSrc, 'manifest.json'), JSON.stringify({
+        manifest_version: 3,
+        name: 'Synthetic BizFinder Pro',
+        version: '3.2.0',
+        permissions: ['proxy', 'privacy', 'storage'],
+        background: { service_worker: 'background.js' }
+      }, null, 2), 'utf8');
+      fs.writeFileSync(path.join(synBizSrc, 'background.js'), "chrome.proxy.settings.set({ value: { mode: 'direct' }, scope: 'regular' }, () => {});\n", 'utf8');
+
+      const bizSrc = (envMap.bizfinder && fs.existsSync(envMap.bizfinder)) ? envMap.bizfinder : synBizSrc;
+      const bizRes = patchStagedSiblingExtension({ role: 'bizfinder', sourceExtDir: bizSrc, targetExtDir: path.join(tmpStage, 'bizfinder_out') });
+      assert.strictEqual(bizRes.ok, true);
+      assert.strictEqual(bizRes.extensionId, SUITE_IDS.bizfinder);
+      assert.strictEqual(bizRes.peerCount >= 4, true);
+      assert.strictEqual(fs.existsSync(path.join(tmpStage, 'bizfinder_out', 'modules', 'xpider-coop-proxy-bridge.js')), true);
+
+      for (const role of ['gmaps', 'bingmaps', 'crawler']) {
+        const srcDir = envMap[role];
+        if (!srcDir || !fs.existsSync(srcDir)) continue;
+        const dstDir = path.join(tmpStage, `${role}_out`);
+        const res = patchStagedSiblingExtension({ role, sourceExtDir: srcDir, targetExtDir: dstDir });
+        assert.strictEqual(res.ok, true);
+        assert.strictEqual(res.extensionId, SUITE_IDS[role]);
+        assert.strictEqual(res.peerCount >= 4, true);
+        assert.strictEqual(fs.existsSync(path.join(dstDir, 'modules', 'xpider-coop-proxy-bridge.js')), true);
+        const patchedBg = fs.readFileSync(path.join(dstDir, res.serviceWorker), 'utf8');
+        assert.strictEqual(patchedBg.startsWith('// [XPIDER Suite All-5 Hybrid'), true);
+      }
+    } finally {
+      fs.rmSync(tmpStage, { recursive: true, force: true });
+    }
+  });
+
+  const passed = results.filter(r => r.pass).length;
+  const failed = results.length - passed;
+  console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);
+  if (failed > 0) process.exit(1);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

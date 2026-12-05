@@ -142,10 +142,11 @@ const DEFAULT_POOL = {
 // Supports XPIDER AutoForm + sibling XPIDER suite extensions + optional owner-configured peer IDs via XPIDER_ALLOWED_EXT_IDS.
 const EXTENSION_ID_PATTERN = /^[a-p]{32}$/;
 const XPIDER_SUITE_DEFAULT_EXTENSION_IDS = Object.freeze([
-  'ldlijlaccfeelfdhgnjbibniocefckjj', // XPIDER AutoForm Sender Pro (primary)
+  'ldlijlaccfeelfdhgnjbibniocefckjj', // XPIDER AutoForm Sender Pro (Master)
   'cpfhndadffgodcbbckeanecgmcflelji', // XPIDER GMaps Business Finder
   'pklbchfpmnlhiboaalfccngnlginjcfb', // XPIDER Bing Maps Business Finder
-  'jaapjbjgkmmghkacgpebbjjhhknopaop'  // XPIDER Local Business Data Crawler Pro
+  'jaapjbjgkmmghkacgpebbjjhhknopaop', // XPIDER Local Business Data Crawler Pro
+  'bmblbofjlnicclobmkneinmlndfomcph'  // XPIDER BizFinder Pro (pinned suite ID)
 ]);
 
 function resolveCompanionAllowedExtensionIds(options = {}, env = process.env, discoveredId = null) {

@@ -11555,13 +11555,14 @@ if (typeof module !== 'undefined' && module.exports) {
     };
 }
 
-// ── [RC28 Multi-Extension Cooperative Proxy Protocol v1] ─────────────────────
+// ── [RC28 / RC30 Multi-Extension Hybrid Master-First Cooperative Proxy Protocol v1] ──
 const XPIDER_COOP_PROXY_PROTOCOL = 'XPIDER_COOP_PROXY_V1';
 const XPIDER_COOP_SUITE_PEER_IDS = [
-    'ldlijlaccfeelfdhgnjbibniocefckjj', // XPIDER AutoForm Sender Pro
-    'cpfhndadffgodcbbckeanecgmcflelji', // XPIDER GMaps Business Finder
-    'pklbchfpmnlhiboaalfccngnlginjcfb', // XPIDER Bing Maps Business Finder
-    'jaapjbjgkmmghkacgpebbjjhhknopaop'  // XPIDER Local Business Data Crawler Pro
+    'ldlijlaccfeelfdhgnjbibniocefckjj', // 01 XPIDER AutoForm Sender Pro (Master)
+    'cpfhndadffgodcbbckeanecgmcflelji', // 02 XPIDER GMaps Business Finder
+    'pklbchfpmnlhiboaalfccngnlginjcfb', // 03 XPIDER Bing Maps Business Finder
+    'jaapjbjgkmmghkacgpebbjjhhknopaop', // 04 XPIDER Local Business Data Crawler Pro
+    'bmblbofjlnicclobmkneinmlndfomcph'  // 05 XPIDER BizFinder Pro (Pinned)
 ];
 const XPIDER_COOP_EXT_ID_REGEX = /^[a-p]{32}$/;
 
@@ -11753,7 +11754,14 @@ async function broadcastCooperativeProxyRelease(reason = 'USER_DISCONNECT', pg =
 
 function handleExternalCooperativeProxyMessage(request, sender, sendResponse) {
     if (!request || typeof request !== 'object') return false;
-    if (request.action !== 'XPIDER_COOP_PROXY_RELEASE' && request.action !== 'XPIDER_COOP_PROXY_PING') {
+    const allowedActions = [
+        'XPIDER_COOP_PROXY_RELEASE',
+        'XPIDER_COOP_PROXY_PING',
+        'XPIDER_COOP_PROXY_CONNECT',
+        'XPIDER_COOP_PROXY_DISCONNECT',
+        'XPIDER_COOP_PROXY_STATUS'
+    ];
+    if (!allowedActions.includes(request.action)) {
         return false;
     }
     const senderId = sender && typeof sender.id === 'string' ? sender.id.trim() : '';
@@ -11767,11 +11775,266 @@ function handleExternalCooperativeProxyMessage(request, sender, sendResponse) {
     if (request.action === 'XPIDER_COOP_PROXY_PING') {
         sendResponse({
             ok: true,
+            isMaster: true,
             protocol: XPIDER_COOP_PROXY_PROTOCOL,
             extensionId: selfId,
             hasActiveCampaign: Boolean(typeof campaignState !== 'undefined' && campaignState && campaignState.isActive)
         });
         return false;
+    }
+
+    // [RC30 Hybrid Mode A+B Master Hub] Unified live proxy status query from sibling extension
+    if (request.action === 'XPIDER_COOP_PROXY_STATUS') {
+        (async () => {
+            try {
+                const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                const relayHost = (pg && pg.config && pg.config.relayHost) || '127.0.0.1';
+                const relayProxyPort = Number((pg && pg.config && pg.config.relayProxyPort) || 18988);
+                const ctrlPort = Number((pg && pg.config && pg.config.relayControlPort) || 18989);
+                const details = (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && chrome.proxy.settings.get)
+                    ? await new Promise((resolve) => {
+                        try { chrome.proxy.settings.get({ incognito: false }, (d) => resolve(d || null)); } catch (_) { resolve(null); }
+                    })
+                    : null;
+                const cls = classifyProxyStateForControl(details, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                let healthData = null;
+                if (typeof fetch === 'function') {
+                    try {
+                        const ctrl = new AbortController();
+                        const tm = setTimeout(() => ctrl.abort(), 800);
+                        try {
+                            const hr = await fetch(`http://127.0.0.1:${ctrlPort}/health`, { cache: 'no-store', signal: ctrl.signal });
+                            if (hr && hr.ok) healthData = await hr.json().catch(() => null);
+                        } finally { clearTimeout(tm); }
+                    } catch (_) {}
+                }
+                sendResponse({
+                    ok: true,
+                    isMaster: true,
+                    protocol: XPIDER_COOP_PROXY_PROTOCOL,
+                    masterId: selfId,
+                    proxyMode: cls.mode,
+                    levelOfControl: cls.levelOfControl,
+                    ownershipStatus: cls.ownershipStatus,
+                    proxyActive: cls.ownershipStatus === 'OWNED_RELAY' || cls.ownershipStatus === 'SHARED_XPIDER_RELAY',
+                    blockingConflict: cls.blockingConflict,
+                    foreignProxySummary: cls.foreignProxySummary,
+                    relayReady: Boolean(healthData && healthData.relayReady),
+                    residentialAuthMode: (healthData && healthData.residentialAuthMode) || null,
+                    egressIpMasked: (healthData && (healthData.observedEgressIpMasked || (healthData.egressIpMonitor && healthData.egressIpMonitor.activeRoute && healthData.egressIpMonitor.activeRoute.egressIpMasked))) || null
+                });
+            } catch (err) {
+                sendResponse({ ok: false, error: (err && err.message) || 'STATUS_FAILED' });
+            }
+        })();
+        return true;
+    }
+
+    // [RC30 Hybrid Mode A+B Master Hub] Delegated proxy CONNECT from sibling extension
+    if (request.action === 'XPIDER_COOP_PROXY_CONNECT') {
+        (async () => {
+            try {
+                const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                const relayHost = String((request.host || (pg && pg.config && pg.config.relayHost) || '127.0.0.1')).trim() || '127.0.0.1';
+                const relayProxyPort = Number(request.port || (pg && pg.config && pg.config.relayProxyPort) || 18988);
+                const ctrlPort = Number((pg && pg.config && pg.config.relayControlPort) || 18989);
+                const emailSidecarPort = Number((pg && pg.config && pg.config.emailSidecarPort) || 18990);
+
+                if (pg) {
+                    try { await pg.init(); } catch (_) {}
+                    if (typeof pg.ensureRelayActive === 'function') {
+                        try { await pg.ensureRelayActive(true); } catch (_) {}
+                    }
+                    // Ensure residential proxy stays ON in Companion if configured & currently toggled off
+                    if (typeof pg.queryRelayStatus === 'function' && typeof pg.toggleResidentialProxy === 'function') {
+                        try {
+                            const stRes = await pg.queryRelayStatus();
+                            const st = stRes && stRes.status;
+                            if (st && !st.residentialProxySelected && st.residentialProxy && st.residentialProxy.status !== 'UNCONFIGURED') {
+                                await pg.toggleResidentialProxy(true, { verifyNow: request.verifyNow !== false });
+                            }
+                        } catch (_) {}
+                    }
+                    if (pg.config) {
+                        pg.config.enabled = true;
+                        pg.config.failClosed = true;
+                        pg.config.transportMode = 'PRIVACY_RELAY';
+                        pg.config.relayHost = relayHost;
+                        pg.config.relayProxyPort = relayProxyPort;
+                        pg.config.keepPrivacyRelayEnforcedBetweenCampaigns = true;
+                        try { await pg.saveConfig(pg.config); } catch (_) {}
+                    }
+                }
+
+                // Release any stale peer lock (either direct lock or previous fallback sibling lock) so Master owns cleanly
+                const readMasterProxy = async () => {
+                    if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && chrome.proxy.settings.get) {
+                        const d = await new Promise((resolve) => {
+                            try { chrome.proxy.settings.get({ incognito: false }, (res) => resolve(res || null)); } catch (_) { resolve(null); }
+                        });
+                        return classifyProxyStateForControl(d, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                    }
+                    return classifyProxyStateForControl(null, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                };
+
+                let preCls = await readMasterProxy();
+                if (preCls.controlledByOtherExtension && typeof broadcastCooperativeProxyRelease === 'function') {
+                    await broadcastCooperativeProxyRelease('CLAIM_RELAY', pg);
+                    await new Promise(r => setTimeout(r, 120));
+                }
+
+                let applied = false;
+                if (pg && typeof pg.applyManagedProxy === 'function') {
+                    try {
+                        await pg.applyManagedProxy('HTTPS_PROXY', relayHost, relayProxyPort, ['<-loopback>']);
+                        applied = true;
+                    } catch (_) {}
+                }
+                if (!applied && typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && typeof chrome.proxy.settings.set === 'function') {
+                    const safeBypass = [
+                        '<-loopback>',
+                        `127.0.0.1:${ctrlPort}`, `localhost:${ctrlPort}`, `[::1]:${ctrlPort}`,
+                        `127.0.0.1:${emailSidecarPort}`, `localhost:${emailSidecarPort}`, `[::1]:${emailSidecarPort}`,
+                        '127.0.0.1:8088', 'localhost:8088', '[::1]:8088'
+                    ];
+                    await new Promise((resolve) => {
+                        try {
+                            chrome.proxy.settings.set({
+                                value: {
+                                    mode: 'fixed_servers',
+                                    rules: {
+                                        singleProxy: { scheme: 'http', host: relayHost, port: relayProxyPort },
+                                        bypassList: safeBypass
+                                    }
+                                },
+                                scope: 'regular'
+                            }, () => resolve());
+                        } catch (_) { resolve(); }
+                    });
+                    applied = true;
+                }
+                if (pg && typeof pg.ensureLoopbackPortBypass === 'function') {
+                    try { await pg.ensureLoopbackPortBypass(emailSidecarPort); } catch (_) {}
+                }
+                if (typeof chrome !== 'undefined' && chrome.privacy && chrome.privacy.network && chrome.privacy.network.webRTCIPHandlingPolicy && chrome.privacy.network.webRTCIPHandlingPolicy.set) {
+                    await new Promise((resolve) => {
+                        try { chrome.privacy.network.webRTCIPHandlingPolicy.set({ value: 'disable_non_proxied_udp', scope: 'regular' }, () => resolve()); } catch (_) { resolve(); }
+                    });
+                }
+
+                const cls = await readMasterProxy();
+                if ((cls.ownershipStatus === 'OWNED_RELAY' || cls.ownershipStatus === 'SHARED_XPIDER_RELAY') && typeof notifyCompanionProxyCoordination === 'function') {
+                    notifyCompanionProxyCoordination('RELAY_ON', `MASTER_CONNECT_FOR_${senderId.slice(0, 8)}`, pg).catch(() => {});
+                }
+                if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && !cls.blockingConflict) {
+                    await chrome.storage.local.set({
+                        xpider_proxy_disconnected_by_owner: false,
+                        xpider_run_scoped_direct_privacy: false
+                    }).catch(() => {});
+                }
+                let healthData = null;
+                if (typeof fetch === 'function') {
+                    try {
+                        const ctrl = new AbortController();
+                        const tm = setTimeout(() => ctrl.abort(), 900);
+                        try {
+                            const hr = await fetch(`http://127.0.0.1:${ctrlPort}/health`, { cache: 'no-store', signal: ctrl.signal });
+                            if (hr && hr.ok) healthData = await hr.json().catch(() => null);
+                        } finally { clearTimeout(tm); }
+                    } catch (_) {}
+                }
+                const connected = Boolean(!cls.blockingConflict && (cls.ownershipStatus === 'OWNED_RELAY' || cls.ownershipStatus === 'SHARED_XPIDER_RELAY'));
+                logBg(null, `👑 [MASTER_COOP_PROXY] Handled CONNECT for sibling ${senderId}: connected=${connected} ownership=${cls.ownershipStatus}`, connected ? 'success' : 'warn');
+                sendResponse({
+                    ok: true,
+                    success: connected,
+                    connected,
+                    handledByMaster: true,
+                    masterId: selfId,
+                    protocol: XPIDER_COOP_PROXY_PROTOCOL,
+                    proxyMode: cls.mode,
+                    levelOfControl: cls.levelOfControl,
+                    ownershipStatus: cls.ownershipStatus,
+                    blockingConflict: cls.blockingConflict,
+                    foreignProxySummary: cls.foreignProxySummary,
+                    relayReady: Boolean(healthData && healthData.relayReady),
+                    egressIpMasked: (healthData && (healthData.observedEgressIpMasked || null)) || null,
+                    error: connected ? null : (cls.ownershipStatus || 'MASTER_CONNECT_BLOCKED')
+                });
+            } catch (err) {
+                sendResponse({ ok: false, success: false, connected: false, handledByMaster: true, error: (err && err.message) || 'MASTER_CONNECT_FAILED' });
+            }
+        })();
+        return true;
+    }
+
+    // [RC30 Hybrid Mode A+B Master Hub] Delegated proxy DISCONNECT from sibling extension
+    if (request.action === 'XPIDER_COOP_PROXY_DISCONNECT') {
+        (async () => {
+            try {
+                const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                const relayHost = (pg && pg.config && pg.config.relayHost) || '127.0.0.1';
+                const relayProxyPort = Number((pg && pg.config && pg.config.relayProxyPort) || 18988);
+                const ctrlPort = Number((pg && pg.config && pg.config.relayControlPort) || 18989);
+                const isCampaignActive = Boolean(typeof campaignState !== 'undefined' && campaignState && campaignState.isActive);
+                if (isCampaignActive && typeof pauseCampaignOrchestrator === 'function') {
+                    try { await pauseCampaignOrchestrator(true); } catch (_) {}
+                }
+                if (pg) {
+                    try { await pg.init(); } catch (_) {}
+                    if (pg.config) {
+                        pg.config.enabled = false;
+                        pg.config.failClosed = false;
+                        pg.config.transportMode = 'DIRECT';
+                        pg.config.keepPrivacyRelayEnforcedBetweenCampaigns = false;
+                        try { await pg.saveConfig(pg.config); } catch (_) {}
+                    }
+                    pg.isGateReady = false;
+                    pg.isGateActive = false;
+                    pg.failureReason = null;
+                }
+                if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && typeof chrome.proxy.settings.clear === 'function') {
+                    await new Promise((resolve) => {
+                        try { chrome.proxy.settings.clear({ scope: 'regular' }, () => resolve()); } catch (_) { resolve(); }
+                    });
+                }
+                if (typeof chrome !== 'undefined' && chrome.privacy && chrome.privacy.network && chrome.privacy.network.webRTCIPHandlingPolicy && chrome.privacy.network.webRTCIPHandlingPolicy.clear) {
+                    await new Promise((resolve) => {
+                        try { chrome.privacy.network.webRTCIPHandlingPolicy.clear({ scope: 'regular' }, () => resolve()); } catch (_) { resolve(); }
+                    });
+                }
+                const cooperativeRelease = typeof broadcastCooperativeProxyRelease === 'function'
+                    ? await broadcastCooperativeProxyRelease('USER_DISCONNECT', pg)
+                    : null;
+                if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+                    await chrome.storage.local.set({ xpider_proxy_disconnected_by_owner: true }).catch(() => {});
+                }
+                const details = (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && chrome.proxy.settings.get)
+                    ? await new Promise((resolve) => {
+                        try { chrome.proxy.settings.get({ incognito: false }, (d) => resolve(d || null)); } catch (_) { resolve(null); }
+                    })
+                    : null;
+                const cls = classifyProxyStateForControl(details, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                logBg(null, `👑 [MASTER_COOP_PROXY] Handled DISCONNECT for sibling ${senderId}: mode=${cls.mode} ownership=${cls.ownershipStatus}`, 'info');
+                sendResponse({
+                    ok: true,
+                    success: true,
+                    disconnected: true,
+                    handledByMaster: true,
+                    masterId: selfId,
+                    protocol: XPIDER_COOP_PROXY_PROTOCOL,
+                    proxyMode: cls.mode,
+                    levelOfControl: cls.levelOfControl,
+                    ownershipStatus: cls.ownershipStatus,
+                    browserIsDirect: cls.browserIsDirect,
+                    blockingConflict: cls.blockingConflict,
+                    cooperativeRelease
+                });
+            } catch (err) {
+                sendResponse({ ok: false, success: false, handledByMaster: true, error: (err && err.message) || 'MASTER_DISCONNECT_FAILED' });
+            }
+        })();
+        return true;
     }
 
     (async () => {
