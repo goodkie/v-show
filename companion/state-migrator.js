@@ -38,7 +38,14 @@ function readJsonSafe(filePath) {
 }
 
 function isEgressPoolActive(poolData) {
-  if (!poolData || !Array.isArray(poolData.nodes) || poolData.nodes.length === 0) {
+  if (!poolData || typeof poolData !== 'object') {
+    return false;
+  }
+  // [RC32] Independent Layer-2 residential proxy config counts as active even with zero DO nodes
+  if (poolData.residentialProxyConfig && poolData.residentialProxyConfig.host && poolData.residentialProxyConfig.username) {
+    return true;
+  }
+  if (!Array.isArray(poolData.nodes) || poolData.nodes.length === 0) {
     return false;
   }
   // At least one node with a valid host and credentials/ca, rejecting mock test CAs
@@ -207,7 +214,9 @@ function mirrorStateToGlobalBackup(companionDir) {
         if (f === 'egress_pool_config.json' && fs.existsSync(dest)) {
           const srcJson = readJsonSafe(src);
           const destJson = readJsonSafe(dest);
-          if (srcJson && destJson && !srcJson.residentialProxyConfig && destJson.residentialProxyConfig && destJson.residentialProxyConfig.host) {
+          const srcHasResUser = Boolean(srcJson && srcJson.residentialProxyConfig && srcJson.residentialProxyConfig.username);
+          const destHasResUser = Boolean(destJson && destJson.residentialProxyConfig && destJson.residentialProxyConfig.username);
+          if (srcJson && destJson && ((!srcJson.residentialProxyConfig && destJson.residentialProxyConfig && destJson.residentialProxyConfig.host) || (!srcHasResUser && destHasResUser))) {
             const merged = {
               ...srcJson,
               residentialProxySelected: Boolean(destJson.residentialProxySelected),

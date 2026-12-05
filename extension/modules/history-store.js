@@ -387,14 +387,178 @@
         }
 
         /**
+         * [RC27] Tenant-safe site deduplication key.
+         * - Loopback (127.0.0.1/localhost) & shared multi-tenant hosts (wixsite, sites.google, linktr.ee, etc.):
+         *   uses full canonical URL so distinct tenants and local test fixtures NEVER collide.
+         * - Dedicated single-business domains (e.g. example.com, www.example.com/contact):
+         *   uses normalized root hostname (`host:<hostname>`) so homepage + /contact + www/http variants
+         *   of the same business are detected as duplicates and never registered twice.
+         */
+        getSiteDedupeKey(rawUrl) {
+            const norm = this.normalizeTargetIdentity(rawUrl);
+            if (!norm) return '';
+            try {
+                const parsed = new URL(norm);
+                const host = (parsed.hostname || '').toLowerCase();
+                if (!host) return `url:${norm}`;
+                const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+                const multiTenantSuffixes = [
+                    'wixsite.com', 'sites.google.com', 'docs.google.com', 'forms.gle',
+                    'github.io', 'gitlab.io', 'netlify.app', 'vercel.app', 'pages.dev',
+                    'blogspot.com', 'wordpress.com', 'squarespace.com', 'myshopify.com',
+                    'shopify.com', 'weebly.com', 'godaddysites.com', 'carrd.co',
+                    'linktr.ee', 'jotform.com', 'typeform.com', 'tally.so', 'airtable.com',
+                    'tumblr.com', 'medium.com', 'substack.com', 'facebook.com',
+                    'instagram.com', 'linkedin.com', 'yelp.com', 'google.com'
+                ];
+                const isMultiTenant = isLoopback || multiTenantSuffixes.some(s => host === s || host.endsWith('.' + s));
+                if (isMultiTenant) {
+                    return `url:${norm}`;
+                }
+                return `host:${host}`;
+            } catch (_) {
+                return `url:${norm}`;
+            }
+        }
+
+        /**
          * P2A-3: Check if a target identity is suppressed for the active generation
          */
         isSuppressed(targetIdentity) {
-            const target = this.targets.get(targetIdentity);
+            const norm = this.normalizeTargetIdentity(targetIdentity) || targetIdentity;
+            const target = this.targets.get(norm) || this.targets.get(targetIdentity);
             if (!target) return false;
             if (!target.isSuppressed) return false;
             // Suppressed if target's effective generation has not been reset past current generation
             return target.effectiveGeneration <= this.currentGeneration;
+        }
+
+        /**
+         * [RC27] Authoritative Anti-Double-Registration & Duplicate Check
+         * Checks BOTH exact canonical URL and tenant-safe business hostname across targets + attempts
+         * (including targetIdentity, sourceUrl, contactPageUrl, formPageUrl, submittedFromUrl).
+         * Respects applySelectiveReset / applyGlobalReset generations so explicitly reset targets can be re-sent.
+         */
+        checkDuplicateOrSuppressed(rawUrl, options = {}) {
+            const normId = this.normalizeTargetIdentity(rawUrl) || (rawUrl || '').trim();
+            const siteKey = this.getSiteDedupeKey(rawUrl);
+            const skipPreviouslyAttempted = options.skipPreviouslyAttempted !== false;
+            const matchBySiteHost = Boolean(siteKey && siteKey.startsWith('host:'));
+            const curGen = this.currentGeneration || 1;
+
+            if (!normId) {
+                return { blocked: false, reason: null, matchType: null, normalizedId: normId, siteKey };
+            }
+
+            // Helper: was this specific target explicitly released via selective reset?
+            const exactTarget = this.targets.get(normId) || this.targets.get(rawUrl);
+            const exactReleasedBySelectiveReset = Boolean(
+                exactTarget && !exactTarget.isSuppressed && Number(exactTarget.effectiveGeneration) > curGen
+            );
+
+            // 1. Exact canonical target suppression (CONFIRMED_SUCCESS / DELIVERY_UNKNOWN)
+            if (this.isSuppressed(normId)) {
+                return {
+                    blocked: true,
+                    reason: exactTarget?.suppressionReason === 'DELIVERY_UNKNOWN'
+                        ? 'ALREADY_DELIVERY_UNKNOWN_SUPPRESSED'
+                        : 'ALREADY_REGISTERED_SUPPRESSED',
+                    matchType: 'EXACT_SUPPRESSED',
+                    matchedTargetIdentity: normId,
+                    normalizedId: normId,
+                    siteKey
+                };
+            }
+
+            // 2. Same-business-site suppression across targets (e.g. site.com/ succeeded -> site.com/contact blocked)
+            if (matchBySiteHost && !exactReleasedBySelectiveReset) {
+                for (const [identity, tgt] of this.targets.entries()) {
+                    if (!tgt || !tgt.isSuppressed) continue;
+                    if (tgt.effectiveGeneration > curGen) continue;
+                    if (this.getSiteDedupeKey(identity) === siteKey) {
+                        return {
+                            blocked: true,
+                            reason: tgt.suppressionReason === 'DELIVERY_UNKNOWN'
+                                ? 'SAME_SITE_DELIVERY_UNKNOWN_SUPPRESSED'
+                                : 'SAME_SITE_ALREADY_REGISTERED',
+                            matchType: 'SITE_HOST_SUPPRESSED',
+                            matchedTargetIdentity: identity,
+                            normalizedId: normId,
+                            siteKey
+                        };
+                    }
+                }
+            }
+
+            // 3. Durable attempts check (always block CONFIRMED_SUCCESS / DELIVERY_UNKNOWN / SUBMIT_PENDING in current gen;
+            //    also block FAILURE / PREPARING when skipPreviouslyAttempted is enabled)
+            const registeredStatuses = ['CONFIRMED_SUCCESS', 'SUCCESS', 'DELIVERY_UNKNOWN', 'SUBMIT_PENDING'];
+            const attemptedStatuses = options.statuses || [
+                'PREPARING', 'SUBMIT_PENDING', 'CONFIRMED_SUCCESS', 'SUCCESS', 'FAILURE', 'DELIVERY_UNKNOWN'
+            ];
+
+            for (const att of this.attempts) {
+                if (!att) continue;
+                if (att.status === 'INVALID_INPUT' || att.reasonCode === 'INVALID_INPUT') continue;
+                const attGen = att.generation !== undefined ? att.generation : (att.generationId !== undefined ? att.generationId : curGen);
+                // Respect global reset (applyGlobalReset increments currentGeneration)
+                if (attGen < curGen) continue;
+
+                const attNorm = this.normalizeTargetIdentity(att.targetIdentity) || att.targetIdentity;
+                const isExactMatch = (attNorm === normId || att.targetIdentity === rawUrl);
+                let isSiteMatch = false;
+                if (!isExactMatch && matchBySiteHost) {
+                    const candidateUrls = [
+                        att.targetIdentity,
+                        att.sourceUrl,
+                        att.contactPageUrl,
+                        att.formPageUrl,
+                        att.submittedFromUrl
+                    ];
+                    for (const cu of candidateUrls) {
+                        if (cu && this.getSiteDedupeKey(cu) === siteKey) {
+                            isSiteMatch = true;
+                            break;
+                        }
+                    }
+                }
+                if (!isExactMatch && !isSiteMatch) continue;
+                if (exactReleasedBySelectiveReset) continue;
+
+                // Respect selective reset on the matched target as well
+                const matchedTgt = this.targets.get(attNorm);
+                if (matchedTgt && !matchedTgt.isSuppressed && Number(matchedTgt.effectiveGeneration) > curGen) {
+                    continue;
+                }
+
+                if (registeredStatuses.includes(att.status)) {
+                    return {
+                        blocked: true,
+                        reason: att.status === 'DELIVERY_UNKNOWN'
+                            ? 'ALREADY_DELIVERY_UNKNOWN'
+                            : (att.status === 'SUBMIT_PENDING' ? 'SUBMIT_ALREADY_PENDING' : 'ALREADY_REGISTERED_SUCCESS'),
+                        matchType: isExactMatch ? 'EXACT_REGISTERED' : 'SITE_HOST_REGISTERED',
+                        matchedTargetIdentity: attNorm,
+                        matchedAttemptId: att.attemptId,
+                        normalizedId: normId,
+                        siteKey
+                    };
+                }
+
+                if (skipPreviouslyAttempted && attemptedStatuses.includes(att.status)) {
+                    return {
+                        blocked: true,
+                        reason: 'PREVIOUSLY_ATTEMPTED',
+                        matchType: isExactMatch ? 'EXACT_ATTEMPTED' : 'SITE_HOST_ATTEMPTED',
+                        matchedTargetIdentity: attNorm,
+                        matchedAttemptId: att.attemptId,
+                        normalizedId: normId,
+                        siteKey
+                    };
+                }
+            }
+
+            return { blocked: false, reason: null, matchType: null, normalizedId: normId, siteKey };
         }
 
         /**
@@ -537,7 +701,10 @@
             // Update Target durable suppression state
             const target = this.targets.get(targetIdentity);
             if (target) {
-                target.lastAttemptId = attemptId;
+                const preservePriorSuppressed = target.isSuppressed && (status === 'SKIPPED' || status === 'HISTORY_SKIPPED');
+                if (!preservePriorSuppressed) {
+                    target.lastAttemptId = attemptId;
+                }
                 target.updatedTs = Date.now();
                 // Both CONFIRMED_SUCCESS and DELIVERY_UNKNOWN trigger suppression
                 if (status === 'CONFIRMED_SUCCESS' || status === 'DELIVERY_UNKNOWN') {
@@ -826,7 +993,10 @@
             // Update suppression state on target
             const target = this.targets.get(attempt.targetIdentity);
             if (target) {
-                target.lastAttemptId = attemptId;
+                const preservePriorSuppressed = target.isSuppressed && canonicalStatus === 'SKIPPED';
+                if (!preservePriorSuppressed) {
+                    target.lastAttemptId = attemptId;
+                }
                 target.updatedTs = now;
                 const effGen = attempt.generation ?? this.currentGeneration;
                 if (canonicalStatus === 'CONFIRMED_SUCCESS' || canonicalStatus === 'DELIVERY_UNKNOWN') {
@@ -835,7 +1005,7 @@
                     target.effectiveGeneration = effGen;
                 } else if (canonicalStatus === 'FAILURE') {
                     target.isSuppressed = false;
-                } else if (canonicalStatus === 'SKIPPED' && extra.suppressTarget) {
+                } else if (canonicalStatus === 'SKIPPED' && extra.suppressTarget && !target.isSuppressed) {
                     target.isSuppressed = true;
                     target.suppressionReason = 'SKIPPED';
                     target.effectiveGeneration = effGen;
@@ -1167,43 +1337,6 @@
         }
 
         /**
-         * [Issue #6 R4 True Full Reset] Completely wipe all rows, targets, attempts, and resets
-         */
-        async clearAll() {
-            this.importRows = [];
-            this.targets = new Map();
-            this.attempts = [];
-            this.resetEvents = [];
-            this.currentGeneration = 0;
-            if (this.storage && typeof this.storage.remove === 'function') {
-                await new Promise((resolve) => {
-                    try {
-                        let called = false;
-                        const res = this.storage.remove([
-                            'xpider_history_rows',
-                            'xpider_history_targets',
-                            'xpider_history_attempts',
-                            'xpider_history_resets',
-                            'xpider_history_generation'
-                        ], () => {
-                            if (called) return;
-                            called = true;
-                            resolve();
-                        });
-                        if (res && typeof res.then === 'function') {
-                            res.then(() => {
-                                if (!called) { called = true; resolve(); }
-                            }).catch(() => resolve());
-                        }
-                    } catch (_) {
-                        resolve();
-                    }
-                });
-            }
-            return { success: true, count: 0 };
-        }
-
-        /**
          * P2A-5 & Phase 2B (Correction 2): RFC-4180 and Spreadsheet-Safe CSV Generator
          * Includes additive TemplateId and TemplateVersion metadata columns.
          */
@@ -1394,11 +1527,24 @@
             const { status = 'ALL', search = '', limit = 50, offset = 0 } = options;
 
             const records = [];
+            const representedAttemptIds = new Set();
 
             if (this.importRows && this.importRows.length > 0) {
                 for (const row of this.importRows) {
                     const target = row.targetIdentity ? this.targets.get(row.targetIdentity) : null;
-                    const effectiveAttemptId = row.attemptId || (target ? target.lastAttemptId : null);
+                    let effectiveAttemptId = row.attemptId || null;
+                    let isUnexecutedDuplicateRow = false;
+                    if (!effectiveAttemptId && target && target.lastAttemptId) {
+                        if (!representedAttemptIds.has(target.lastAttemptId)) {
+                            effectiveAttemptId = target.lastAttemptId;
+                        } else {
+                            // [RC27] Do NOT double-count an already-represented attempt on a duplicate re-uploaded row
+                            isUnexecutedDuplicateRow = true;
+                        }
+                    }
+                    if (effectiveAttemptId) {
+                        representedAttemptIds.add(effectiveAttemptId);
+                    }
                     const attempt = effectiveAttemptId ? this.attempts.find(a => a.attemptId === effectiveAttemptId) : null;
                     const isSuppressed = row.targetIdentity ? this.isSuppressed(row.targetIdentity) : false;
 
@@ -1407,6 +1553,15 @@
                     if (!sourceHostname && sourceUrl) {
                         try { sourceHostname = new URL(sourceUrl).hostname; } catch (_) { sourceHostname = row.targetIdentity; }
                     }
+
+                    const effectiveStatus = attempt
+                        ? attempt.status
+                        : (isUnexecutedDuplicateRow ? 'SKIPPED' : row.status);
+                    const effectiveReason = attempt
+                        ? attempt.reasonCode
+                        : (isUnexecutedDuplicateRow
+                            ? 'DUPLICATE_ALREADY_IN_HISTORY'
+                            : (row.status === 'INVALID_INPUT' ? 'INVALID_INPUT' : 'PENDING'));
 
                     records.push({
                         id: row.rowId,
@@ -1424,18 +1579,18 @@
                         externalFormUrl: attempt ? (attempt.externalFormUrl || '') : '',
                         formDetectionStatus: attempt ? (attempt.formDetectionStatus || (attempt.formPageUrl ? 'FOUND' : 'NOT_FOUND')) : 'NOT_FOUND',
                         autofillStatus: attempt ? (attempt.autofillStatus || 'N_A') : 'N_A',
-                        submissionStatus: attempt ? (attempt.submissionStatus || attempt.status) : (row.status || 'PENDING'),
+                        submissionStatus: attempt ? (attempt.submissionStatus || attempt.status) : (effectiveStatus || 'PENDING'),
                         captchaStatus: attempt ? (attempt.captchaStatus || 'NONE') : 'NONE',
                         ownerManualConfirmed: attempt ? !!attempt.ownerManualConfirmed : false,
                         emailsFound: attempt ? (attempt.emailsFound !== undefined ? attempt.emailsFound : 0) : 0,
                         targetIdentity: row.targetIdentity,
-                        status: attempt ? attempt.status : row.status,
-                        reasonCode: attempt ? attempt.reasonCode : (row.status === 'INVALID_INPUT' ? 'INVALID_INPUT' : 'PENDING'),
+                        status: effectiveStatus,
+                        reasonCode: effectiveReason,
                         attemptId: effectiveAttemptId,
                         sessionId: attempt ? (attempt.sessionId || '') : '',
                         isSuppressed,
                         suppressionReason: target ? target.suppressionReason : null,
-                        campaignRunId: attempt ? (attempt.campaignRunId || null) : null,
+                        campaignRunId: attempt ? (attempt.campaignRunId || null) : (row.campaignRunId || null),
                         generationId: attempt ? attempt.generationId : this.currentGeneration,
                         templateId: attempt ? (attempt.templateId || null) : null,
                         templateVersion: attempt ? (attempt.templateVersion || null) : null,
@@ -1444,6 +1599,58 @@
                         completedAt: (attempt && attempt.timing && attempt.timing.finalizedTime) ? new Date(attempt.timing.finalizedTime).toISOString() : '',
                         timestamp: attempt ? attempt.createdAt : row.createdAt
                     });
+                }
+
+                // [RC27] Also include any accumulated attempts not linked to an importRow (e.g. Single URL Entry, Saved List, Retry Failed)
+                if (this.attempts && this.attempts.length > 0) {
+                    let extraRowIdx = records.length + 1;
+                    for (const attempt of this.attempts) {
+                        if (!attempt || !attempt.attemptId || representedAttemptIds.has(attempt.attemptId)) continue;
+                        representedAttemptIds.add(attempt.attemptId);
+                        const isSuppressed = attempt.targetIdentity ? this.isSuppressed(attempt.targetIdentity) : false;
+                        const target = attempt.targetIdentity ? this.targets.get(attempt.targetIdentity) : null;
+                        const sourceUrl = attempt.sourceUrl || attempt.targetIdentity || '';
+                        let sourceHostname = attempt.sourceHostname || '';
+                        if (!sourceHostname && sourceUrl) {
+                            try { sourceHostname = new URL(sourceUrl).hostname; } catch (_) { sourceHostname = attempt.targetIdentity || ''; }
+                        }
+                        records.push({
+                            id: attempt.attemptId,
+                            sourceRowId: extraRowIdx++,
+                            rawUrl: sourceUrl,
+                            sourceUrl,
+                            sourceHostname,
+                            contactPageUrl: attempt.contactPageUrl || '',
+                            contactPageHostname: attempt.contactPageHostname || '',
+                            selectedCandidateUrl: attempt.selectedCandidateUrl || '',
+                            submittedFromUrl: attempt.submittedFromUrl || '',
+                            resultUrl: attempt.resultUrl || '',
+                            contactDiscoverySource: attempt.contactDiscoverySource || '',
+                            formPageUrl: attempt.formPageUrl || '',
+                            externalFormUrl: attempt.externalFormUrl || '',
+                            formDetectionStatus: attempt.formDetectionStatus || (attempt.formPageUrl ? 'FOUND' : 'NOT_FOUND'),
+                            autofillStatus: attempt.autofillStatus || 'N_A',
+                            submissionStatus: attempt.submissionStatus || attempt.status,
+                            captchaStatus: attempt.captchaStatus || 'NONE',
+                            ownerManualConfirmed: !!attempt.ownerManualConfirmed,
+                            emailsFound: attempt.emailsFound !== undefined ? attempt.emailsFound : 0,
+                            targetIdentity: attempt.targetIdentity || sourceUrl,
+                            status: attempt.status,
+                            reasonCode: attempt.reasonCode || 'NONE',
+                            attemptId: attempt.attemptId,
+                            sessionId: attempt.sessionId || '',
+                            isSuppressed,
+                            suppressionReason: target ? target.suppressionReason : null,
+                            campaignRunId: attempt.campaignRunId || null,
+                            generationId: attempt.generationId !== undefined ? attempt.generationId : (attempt.generation || this.currentGeneration),
+                            templateId: attempt.templateId || null,
+                            templateVersion: attempt.templateVersion || null,
+                            durationMs: attempt.timing ? attempt.timing.durationMs : 0,
+                            startedAt: attempt.timing && attempt.timing.intentTime ? new Date(attempt.timing.intentTime).toISOString() : (attempt.createdAt ? new Date(attempt.createdAt).toISOString() : new Date().toISOString()),
+                            completedAt: attempt.timing && attempt.timing.finalizedTime ? new Date(attempt.timing.finalizedTime).toISOString() : '',
+                            timestamp: attempt.createdAt || Date.now()
+                        });
+                    }
                 }
             } else if (this.targets && this.targets.size > 0) {
                 let rowIdx = 1;
@@ -1642,7 +1849,7 @@
             this.targets.clear();
             this.attempts = [];
             this.resetEvents = [];
-            this.currentGeneration = 0;
+            this.currentGeneration = 1;
             if (this.storage && typeof this.storage.remove === 'function') {
                 await new Promise((resolve) => {
                     this.storage.remove([
@@ -1656,6 +1863,7 @@
                     ], () => resolve());
                 });
             }
+            return { success: true, count: 0 };
         }
     }
 

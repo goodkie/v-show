@@ -163,6 +163,14 @@
             this.seenFingerprints = new Set();
             this.suppressRecollectUntil = 0;
             this._initialized = false;
+            // [RC27] Authoritative write serialization queue so concurrent scans NEVER overwrite/lose accumulated emails
+            this._writeQueue = Promise.resolve();
+        }
+
+        _enqueueWrite(fn) {
+            const next = this._writeQueue.then(fn, fn);
+            this._writeQueue = next.catch(() => {});
+            return next;
         }
 
         static getInstance(storageArea = null) {
@@ -283,114 +291,125 @@
          * Add collected emails with generation validation, separate Current Site vs Global Collectible semantics
          */
         async add(hostname, rawEmails, pageUrl = '', generation = null, options = {}) {
-            await this.init();
+            return this._enqueueWrite(async () => {
+                await this.init();
 
-            // 1. Generation & suppression isolation guard
-            if (this.isClearing || Date.now() < this.suppressRecollectUntil) {
-                return {
-                    currentPageCount: 0,
-                    newGlobalCount: 0,
-                    totalGlobalCount: this.memoryEmails.size,
-                    suppressed: true
-                };
-            }
-
-            if (typeof generation === 'number' && generation < this.generation) {
-                return {
-                    currentPageCount: 0,
-                    newGlobalCount: 0,
-                    totalGlobalCount: this.memoryEmails.size,
-                    staleGeneration: true
-                };
-            }
-
-            const cleanHost = (hostname || 'unknown').toLowerCase().trim();
-            const now = new Date().toISOString();
-
-            // Separate CURRENT SITE sources vs GLOBAL COLLECTIBLE sources
-            const rawPageEmails = (options && Array.isArray(options.pageEmails))
-                ? options.pageEmails
-                : (Array.isArray(rawEmails) ? rawEmails : []);
-
-            const rawCollectibleEmails = (options && Array.isArray(options.collectibleEmails))
-                ? options.collectibleEmails
-                : (Array.isArray(rawEmails) ? rawEmails : []);
-
-            // Normalize page emails for Current Site cache
-            const validPageUnique = [];
-            const seenPageBatch = new Set();
-            for (const r of rawPageEmails) {
-                const norm = normalizeEmail(r);
-                if (norm && !seenPageBatch.has(norm)) {
-                    seenPageBatch.add(norm);
-                    validPageUnique.push(norm);
+                // 1. Generation & suppression isolation guard
+                if (this.isClearing || Date.now() < this.suppressRecollectUntil) {
+                    return {
+                        currentPageCount: 0,
+                        newGlobalCount: 0,
+                        totalGlobalCount: this.memoryEmails.size,
+                        suppressed: true
+                    };
                 }
-            }
-            validPageUnique.sort();
 
-            // Normalize collectible emails for Global Store accumulation
-            const validCollectibleUnique = [];
-            const seenCollectBatch = new Set();
-            for (const r of rawCollectibleEmails) {
-                const norm = normalizeEmail(r);
-                if (norm && !seenCollectBatch.has(norm)) {
-                    seenCollectBatch.add(norm);
-                    validCollectibleUnique.push(norm);
+                if (typeof generation === 'number' && generation < this.generation) {
+                    return {
+                        currentPageCount: 0,
+                        newGlobalCount: 0,
+                        totalGlobalCount: this.memoryEmails.size,
+                        staleGeneration: true
+                    };
                 }
-            }
 
-            // 1. Authoritative Update of Current Site Store
-            const currentStore = {
-                hostname: cleanHost,
-                url: pageUrl || cleanHost,
-                emails: validPageUnique,
-                count: validPageUnique.length,
-                scannedAt: now
-            };
-            this.currentSiteCache = currentStore;
-            await this.setStoredData(this.currentKey, currentStore);
+                const cleanHost = (hostname || 'unknown').toLowerCase().trim();
+                const now = new Date().toISOString();
 
-            // 2. Authoritative Update of Global Store (only if collectible emails present)
-            const globalStore = await this.loadGlobalStore();
-            let newGlobalCount = 0;
+                // Separate CURRENT SITE sources vs GLOBAL COLLECTIBLE sources
+                const rawPageEmails = (options && Array.isArray(options.pageEmails))
+                    ? options.pageEmails
+                    : (Array.isArray(rawEmails) ? rawEmails : []);
 
-            if (validCollectibleUnique.length > 0) {
-                for (const email of validCollectibleUnique) {
-                    if (globalStore.emails[email]) {
-                        const record = globalStore.emails[email];
-                        record.lastSeenAt = now;
-                        record.seenCount = (record.seenCount || 1) + 1;
-                        if (!record.sourceHostnames.includes(cleanHost)) {
-                            record.sourceHostnames.push(cleanHost);
-                        }
-                        this.memoryEmails.set(email, record);
-                    } else {
-                        const record = {
-                            email: email,
-                            firstSeenAt: now,
-                            lastSeenAt: now,
-                            sourceHostnames: [cleanHost],
-                            seenCount: 1
-                        };
-                        globalStore.emails[email] = record;
-                        this.memoryEmails.set(email, record);
-                        newGlobalCount++;
+                const rawCollectibleEmails = (options && Array.isArray(options.collectibleEmails))
+                    ? options.collectibleEmails
+                    : (Array.isArray(rawEmails) ? rawEmails : []);
+
+                // Normalize page emails for Current Site cache
+                const validPageUnique = [];
+                const seenPageBatch = new Set();
+                for (const r of rawPageEmails) {
+                    const norm = normalizeEmail(r);
+                    if (norm && !seenPageBatch.has(norm)) {
+                        seenPageBatch.add(norm);
+                        validPageUnique.push(norm);
                     }
                 }
-                globalStore.totalUnique = Object.keys(globalStore.emails).length;
-                globalStore.updatedAt = now;
-                await this.setStoredData(this.globalKey, globalStore);
-            }
+                validPageUnique.sort();
 
-            // Update badge if available
-            this._updateBadge(globalStore.totalUnique || Object.keys(globalStore.emails || {}).length);
+                // Normalize collectible emails for Global Store accumulation
+                const validCollectibleUnique = [];
+                const seenCollectBatch = new Set();
+                for (const r of rawCollectibleEmails) {
+                    const norm = normalizeEmail(r);
+                    if (norm && !seenCollectBatch.has(norm)) {
+                        seenCollectBatch.add(norm);
+                        validCollectibleUnique.push(norm);
+                    }
+                }
 
-            return {
-                currentPageCount: validPageUnique.length,
-                newGlobalCount: newGlobalCount,
-                totalGlobalCount: globalStore.totalUnique || Object.keys(globalStore.emails || {}).length,
-                generation: this.generation
-            };
+                // 1. Authoritative Update of Current Site Store
+                const currentStore = {
+                    hostname: cleanHost,
+                    url: pageUrl || cleanHost,
+                    emails: validPageUnique,
+                    count: validPageUnique.length,
+                    scannedAt: now
+                };
+                this.currentSiteCache = currentStore;
+                await this.setStoredData(this.currentKey, currentStore);
+
+                // 2. Authoritative Update of Global Store (serialized & merged with in-memory cache so ZERO emails are ever lost)
+                const globalStore = await this.loadGlobalStore();
+                if (!globalStore.emails || typeof globalStore.emails !== 'object') {
+                    globalStore.emails = {};
+                }
+                for (const [memEmail, memRec] of this.memoryEmails.entries()) {
+                    if (!globalStore.emails[memEmail]) {
+                        globalStore.emails[memEmail] = memRec;
+                    }
+                }
+                let newGlobalCount = 0;
+
+                if (validCollectibleUnique.length > 0) {
+                    for (const email of validCollectibleUnique) {
+                        if (globalStore.emails[email]) {
+                            const record = globalStore.emails[email];
+                            record.lastSeenAt = now;
+                            record.seenCount = (record.seenCount || 1) + 1;
+                            if (!Array.isArray(record.sourceHostnames)) record.sourceHostnames = [];
+                            if (!record.sourceHostnames.includes(cleanHost)) {
+                                record.sourceHostnames.push(cleanHost);
+                            }
+                            this.memoryEmails.set(email, record);
+                        } else {
+                            const record = {
+                                email: email,
+                                firstSeenAt: now,
+                                lastSeenAt: now,
+                                sourceHostnames: [cleanHost],
+                                seenCount: 1
+                            };
+                            globalStore.emails[email] = record;
+                            this.memoryEmails.set(email, record);
+                            newGlobalCount++;
+                        }
+                    }
+                    globalStore.totalUnique = Object.keys(globalStore.emails).length;
+                    globalStore.updatedAt = now;
+                    await this.setStoredData(this.globalKey, globalStore);
+                }
+
+                // Update badge if available
+                this._updateBadge(globalStore.totalUnique || Object.keys(globalStore.emails || {}).length);
+
+                return {
+                    currentPageCount: validPageUnique.length,
+                    newGlobalCount: newGlobalCount,
+                    totalGlobalCount: globalStore.totalUnique || Object.keys(globalStore.emails || {}).length,
+                    generation: this.generation
+                };
+            });
         }
 
         // Backward compatibility aliases
@@ -438,64 +457,66 @@
          * Authoritative Full Clear: resets memory, deletes all lineage keys, increments generation
          */
         async clearAll({ suppressRecollectMs = 5000 } = {}) {
-            await this.init();
-            
-            // 1. Increment emailCollectorGeneration
-            this.generation = (this.generation || 1) + 1;
-            
-            // 2. Set collector clearing flag & temporary recollection suppression
-            this.isClearing = true;
-            this.suppressRecollectUntil = Date.now() + suppressRecollectMs;
+            return this._enqueueWrite(async () => {
+                await this.init();
+                
+                // 1. Increment emailCollectorGeneration
+                this.generation = (this.generation || 1) + 1;
+                
+                // 2. Set collector clearing flag & temporary recollection suppression
+                this.isClearing = true;
+                this.suppressRecollectUntil = Date.now() + suppressRecollectMs;
 
-            // 3. Clear in-memory state
-            this.memoryEmails.clear();
-            this.currentSiteCache = {
-                hostname: '',
-                url: '',
-                emails: [],
-                count: 0,
-                scannedAt: new Date().toISOString()
-            };
-            this.seenFingerprints.clear();
+                // 3. Clear in-memory state
+                this.memoryEmails.clear();
+                this.currentSiteCache = {
+                    hostname: '',
+                    url: '',
+                    emails: [],
+                    count: 0,
+                    scannedAt: new Date().toISOString()
+                };
+                this.seenFingerprints.clear();
 
-            // 4. Delete ALL authoritative persistent keys
-            await this.removeKeys(AUTHORITATIVE_EMAIL_KEYS);
+                // 4. Delete ALL authoritative persistent keys
+                await this.removeKeys(AUTHORITATIVE_EMAIL_KEYS);
 
-            // 5. Store empty initialized structures with new generation
-            const emptyGlobal = {
-                version: 1,
-                emails: {},
-                totalUnique: 0,
-                updatedAt: new Date().toISOString()
-            };
-            await this.setStoredData(this.globalKey, emptyGlobal);
-            await this.setStoredData(this.currentKey, this.currentSiteCache);
-            await this.setStoredData(this.generationKey, this.generation);
+                // 5. Store empty initialized structures with new generation
+                const emptyGlobal = {
+                    version: 1,
+                    emails: {},
+                    totalUnique: 0,
+                    updatedAt: new Date().toISOString()
+                };
+                await this.setStoredData(this.globalKey, emptyGlobal);
+                await this.setStoredData(this.currentKey, this.currentSiteCache);
+                await this.setStoredData(this.generationKey, this.generation);
 
-            // 6. Zero badge
-            this._updateBadge(0);
+                // 6. Zero badge
+                this._updateBadge(0);
 
-            // 7. Audit logging
-            this.auditLog();
+                // 7. Audit logging
+                this.auditLog();
 
-            // 8. Broadcast EMAIL_COLLECTOR_CLEARED to popup, background, and all content scripts
-            this._broadcastCleared({
-                mode: 'all',
-                generation: this.generation,
-                suppressRecollectMs
+                // 8. Broadcast EMAIL_COLLECTOR_CLEARED to popup, background, and all content scripts
+                this._broadcastCleared({
+                    mode: 'all',
+                    generation: this.generation,
+                    suppressRecollectMs
+                });
+
+                // 9. Reset clearing flag after cycle isolation
+                setTimeout(() => {
+                    this.isClearing = false;
+                }, suppressRecollectMs);
+
+                return {
+                    success: true,
+                    generation: this.generation,
+                    totalGlobalCount: 0,
+                    currentPageCount: 0
+                };
             });
-
-            // 9. Reset clearing flag after cycle isolation
-            setTimeout(() => {
-                this.isClearing = false;
-            }, suppressRecollectMs);
-
-            return {
-                success: true,
-                generation: this.generation,
-                totalGlobalCount: 0,
-                currentPageCount: 0
-            };
         }
 
         auditLog() {

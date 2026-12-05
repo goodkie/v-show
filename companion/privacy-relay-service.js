@@ -137,6 +137,50 @@ const DEFAULT_POOL = {
   }
 };
 
+// [RC28 Multi-Extension Cooperative Proxy Suite Allowlist]
+// Strict 32-char [a-p] Chrome extension IDs ONLY (zero wildcards, zero web origins).
+// Supports XPIDER AutoForm + sibling XPIDER suite extensions + optional owner-configured peer IDs via XPIDER_ALLOWED_EXT_IDS.
+const EXTENSION_ID_PATTERN = /^[a-p]{32}$/;
+const XPIDER_SUITE_DEFAULT_EXTENSION_IDS = Object.freeze([
+  'ldlijlaccfeelfdhgnjbibniocefckjj', // XPIDER AutoForm Sender Pro (Master)
+  'cpfhndadffgodcbbckeanecgmcflelji', // XPIDER GMaps Business Finder
+  'pklbchfpmnlhiboaalfccngnlginjcfb', // XPIDER Bing Maps Business Finder
+  'jaapjbjgkmmghkacgpebbjjhhknopaop', // XPIDER Local Business Data Crawler Pro
+  'bmblbofjlnicclobmkneinmlndfomcph'  // XPIDER BizFinder Pro (pinned suite ID)
+]);
+
+function resolveCompanionAllowedExtensionIds(options = {}, env = process.env, discoveredId = null) {
+  const validIds = [];
+  const addId = (raw) => {
+    if (typeof raw !== 'string') return;
+    const t = raw.trim();
+    if (EXTENSION_ID_PATTERN.test(t) && !validIds.includes(t)) {
+      validIds.push(t);
+    }
+  };
+  if (Array.isArray(options.allowedExtensionIds)) {
+    options.allowedExtensionIds.forEach(addId);
+  } else if (typeof options.allowedExtensionIds === 'string') {
+    options.allowedExtensionIds.split(',').forEach(addId);
+  } else if (typeof options.allowedExtensionId === 'string' && options.allowedExtensionId.trim()) {
+    addId(options.allowedExtensionId);
+    if (options.includeSuiteExtensionIds === true) {
+      XPIDER_SUITE_DEFAULT_EXTENSION_IDS.forEach(addId);
+    }
+    return validIds;
+  } else {
+    if (typeof env.XPIDER_ALLOWED_EXT_IDS === 'string' && env.XPIDER_ALLOWED_EXT_IDS.trim()) {
+      env.XPIDER_ALLOWED_EXT_IDS.split(',').forEach(addId);
+    }
+    if (typeof env.XPIDER_ALLOWED_EXT_ID === 'string' && env.XPIDER_ALLOWED_EXT_ID.trim()) {
+      addId(env.XPIDER_ALLOWED_EXT_ID);
+    }
+    if (discoveredId) addId(discoveredId);
+    XPIDER_SUITE_DEFAULT_EXTENSION_IDS.forEach(addId);
+  }
+  return validIds;
+}
+
 class PrivacyRelayService {
   constructor(options = {}) {
     this.options = options;
@@ -144,7 +188,21 @@ class PrivacyRelayService {
     this.controlPort = options.controlPort || CONTROL_PORT;
     this.proxyPort = options.proxyPort || options.listenPort || PROXY_PORT;
     this.canaryUrl = options.canaryUrl || null;
-    this.allowedExtensionId = options.allowedExtensionId || process.env.XPIDER_ALLOWED_EXT_ID || discoverExtensionId(__dirname) || null;
+    const discoveredId = discoverExtensionId(__dirname) || null;
+    this.allowedExtensionIds = resolveCompanionAllowedExtensionIds(options, process.env, discoveredId);
+    this.allowedExtensionId = this.allowedExtensionIds[0] || discoveredId || null;
+    this.allowedOrigins = new Set(this.allowedExtensionIds.map(id => `chrome-extension://${id}`));
+    // [RC28] Shared cooperative proxy coordination state across all XPIDER suite extensions
+    this.proxyCoordination = {
+      protocol: 'XPIDER_COOP_PROXY_V1',
+      desiredState: 'RELAY_ON',
+      ownerExtensionId: null,
+      requestedBy: null,
+      reason: null,
+      generation: 0,
+      updatedAt: null,
+      knownPeerIds: [...this.allowedExtensionIds]
+    };
     this.healthTtlMs = options.healthTtlMs || 60000;
     this.healthRefreshIntervalMs = options.healthRefreshIntervalMs || null;
     this.enableContinuousHealthMonitor = options.enableContinuousHealthMonitor !== false;
@@ -152,6 +210,7 @@ class PrivacyRelayService {
     this.isRefreshingHealth = false;
     this.configFile = options.configFile || CONFIG_FILE;
     this.tokenFile = options.tokenFile || (options.configFile ? path.join(path.dirname(options.configFile), '.control_token') : TOKEN_FILE);
+    this.disableAutoMigration = Boolean(options.disableAutoMigration);
     this.startTime = Date.now();
     this.activeNodeIndex = 0;
     this.rotationCount = 0;
@@ -160,9 +219,9 @@ class PrivacyRelayService {
     // [R6.9G.10.3.7.1.4.32 / RC3.18 Lifecycle State Machine & Reconnect Backoff]
     this.lifecycleState = 'INITIALIZING'; // 'INITIALIZING' | 'READY' | 'DEGRADED' | 'RECONNECTING' | 'FAILED'
     this.reconnectAttempt = 0;
-    this.maxReconnectAttempts = 10;
-    this.reconnectBaseBackoffMs = 1000;
-    this.reconnectMaxBackoffMs = 15000;
+    this.maxReconnectAttempts = options.maxReconnectAttempts || 10;
+    this.reconnectBaseBackoffMs = options.reconnectBaseBackoffMs || 1000;
+    this.reconnectMaxBackoffMs = options.reconnectMaxBackoffMs || 15000;
     this.reconnectTimer = null;
     this.lastDisconnectReason = null;
     this.lastDisconnectTime = null;
@@ -392,7 +451,9 @@ class PrivacyRelayService {
         const compDir = path.dirname(this.configFile);
         const data = fs.readFileSync(this.configFile, 'utf8');
         const parsed = JSON.parse(data);
-        if ((!parsed.nodes || parsed.nodes.length === 0) && !this.disableAutoMigration) {
+        // [RC29 Guard] Never overwrite an intentionally DO-free independent Layer-2 residential config with old DO backups!
+        const hasConfiguredResidential = Boolean(parsed.residentialProxyConfig && parsed.residentialProxyConfig.host);
+        if ((!parsed.nodes || parsed.nodes.length === 0) && !hasConfiguredResidential && !this.disableAutoMigration) {
           try {
             const { migrateActiveEgressState } = require('./state-migrator');
             const mig = migrateActiveEgressState(compDir);
@@ -606,6 +667,57 @@ class PrivacyRelayService {
   }
 
   /**
+   * [RC29 Independent Layer-2 Residential Helpers]
+   * Evaluates whether Layer-2 Residential Upstream (Decodo or any configured HTTP(S) residential proxy)
+   * is independently verified & fresh — strictly decoupled from Layer-1 DigitalOcean node health or router gateway IP.
+   */
+  isResidentialReadyNow() {
+    if (!this.residentialProxySelected || !this.residentialProxyConfig) return false;
+    const st = this.residentialProxyState;
+    if (!st || !st.sendAllowed || st.status !== 'EGRESS_VERIFIED') return false;
+    const DECODO_FRESH_MS = 90000;
+    const checkedMs = st.checkedAt ? Date.parse(st.checkedAt) : NaN;
+    if (!Number.isFinite(checkedMs)) return false;
+    const ageMs = Date.now() - checkedMs;
+    return ageMs >= 0 && ageMs <= DECODO_FRESH_MS;
+  }
+
+  getResidentialAuthMode() {
+    if (!this.residentialProxyConfig) return 'UNCONFIGURED';
+    const hasUser = Boolean(this.residentialProxyConfig.username && String(this.residentialProxyConfig.username).trim());
+    const rawRef = this.residentialProxyPassword || this.residentialProxyConfig.credentialRef || '';
+    const hasRef = Boolean(rawRef && String(rawRef).trim());
+    if (hasUser && hasRef) return 'USERNAME_PASSWORD';
+    if (hasUser) return 'USERNAME_ONLY';
+    return 'IP_WHITELIST_ONLY';
+  }
+
+  /**
+   * Returns strict boolean proving whether stored residential credential decrypts to non-empty plaintext
+   * on this Windows user session (cached per ref so /health never repeatedly spawns PowerShell; NEVER exposes plaintext).
+   */
+  isResidentialCredentialDecryptable() {
+    if (!this.residentialProxyConfig) return false;
+    const rawRef = this.residentialProxyPassword || this.residentialProxyConfig.credentialRef || '';
+    const trimmed = String(rawRef || '').trim();
+    if (!trimmed) return false;
+    if (this._resDecryptCache && this._resDecryptCache.ref === trimmed) {
+      return this._resDecryptCache.decryptable;
+    }
+    let decryptable = false;
+    try {
+      const dec = winsec.decrypt(trimmed);
+      decryptable = Boolean(dec && typeof dec === 'string' && dec.length > 0);
+    } catch (_) {
+      decryptable = false;
+    }
+    if (!trimmed.startsWith('ENV:')) {
+      this._resDecryptCache = { ref: trimmed, decryptable };
+    }
+    return decryptable;
+  }
+
+  /**
    * [RC3.60 Two-Layer Residential Upstream Auto-Probe]
    * Probes the configured residential proxy without logging or exposing host/port/credentials/raw IP.
    */
@@ -631,6 +743,7 @@ class PrivacyRelayService {
       directIp: options.directIp,
       forbiddenIps: Array.from(new Set([...defaultForbidden, ...(options.forbiddenIps || [])])),
       target: options.target,
+      targetCa: options.targetCa,
       timeoutMs: options.timeoutMs || 10000,
       verifyProtectionAndProvenance: options.verifyProtectionAndProvenance !== false
     });
@@ -755,20 +868,45 @@ class PrivacyRelayService {
         });
         try { await this.measureDnsAndIpv6Protection(2000); } catch (_) {}
         const verified = Boolean(resProbe && resProbe.sendAllowed && resProbe.status === 'EGRESS_VERIFIED');
-        if (!verified) {
+        if (verified) {
+          // [RC29 Router/DO-Independent Layer-2 Readiness]
+          // Verified Layer-2 Residential upstream stands ready even if Layer-1 DO node is absent or down!
+          if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+          }
+          const isPhysReady = !this.physicalGate.enabled || Boolean(this.physicalGate.state && this.physicalGate.state.ready && this.physicalGate.isFresh());
+          this.relayReady = Boolean(isPhysReady);
+          this.lifecycleState = this.relayReady ? 'READY' : 'DEGRADED';
+          this.reconnectAttempt = 0;
+          if (this.relayReady) {
+            this.lastDisconnectReason = null;
+            this.startContinuousHealthMonitor();
+          }
+        } else {
+          this.relayReady = false;
+          this.lifecycleState = 'DEGRADED';
           this.destroyActiveTunnels(`RESIDENTIAL_TOGGLE_ON_${resProbe ? resProbe.status : 'FAILED'}`);
         }
         verification = {
           verified,
           status: resProbe ? resProbe.status : 'FAILED',
-          reason: resProbe ? resProbe.detail : 'PROBE_FAILED'
+          reason: resProbe ? resProbe.detail : 'PROBE_FAILED',
+          independentResidentialMode: verified
         };
       } catch (err) {
+        this.relayReady = false;
+        this.lifecycleState = 'DEGRADED';
         this.destroyActiveTunnels('RESIDENTIAL_TOGGLE_ON_EXCEPTION');
         verification = { verified: false, status: 'FAILED', reason: err.message || 'PROBE_EXCEPTION' };
       }
     } else {
-      const verified = Boolean(this.residentialProxyState && this.residentialProxyState.sendAllowed && this.residentialProxyState.status === 'EGRESS_VERIFIED');
+      const verified = this.isResidentialReadyNow();
+      if (verified) {
+        const isPhysReady = !this.physicalGate.enabled || Boolean(this.physicalGate.state && this.physicalGate.state.ready && this.physicalGate.isFresh());
+        this.relayReady = Boolean(isPhysReady);
+        this.lifecycleState = this.relayReady ? 'READY' : 'DEGRADED';
+      }
       verification = { verified, status: this.residentialProxyState ? this.residentialProxyState.status : 'UNVERIFIED' };
     }
     this.log(`[RESIDENTIAL_TOGGLE] enabled=true verified=${Boolean(verification && verification.verified)} status=${verification && verification.status}`);
@@ -782,6 +920,40 @@ class PrivacyRelayService {
   }
 
   /**
+   * [RC31 Fast Network-Switch Residential Recovery]
+   * When a transient network change (e.g., unplugging GL-SFT1200 and switching to regular Wi-Fi/LAN)
+   * marks residentialProxyState as PROXY_UNREACHABLE, immediately kick off a bounded single-flight
+   * health refresh + fast reconnect instead of returning 502 for 20-45s until the slow timer ticks.
+   * Strictly Fail-Closed: NEVER triggers on AUTH_FAILED (HTTP 407), PAUSED, UNCONFIGURED, or PHYSICAL_GATE blocks.
+   */
+  triggerFastResidentialRecovery(reason = 'RESIDENTIAL_SOCKET_ERROR') {
+    if (!this.residentialProxySelected || !this.residentialProxyConfig || this.isPaused) return null;
+    const st = this.residentialProxyState && this.residentialProxyState.status;
+    if (st === 'AUTH_FAILED' || st === 'TRAFFIC_LIMIT_EXHAUSTED' || st === 'UNCONFIGURED') return null;
+    if (!this.reconnectTimer) {
+      this.scheduleSelfHealingReconnect(reason);
+    }
+    const now = Date.now();
+    if (this._inFlightFastResidentialRecovery) {
+      return this._inFlightFastResidentialRecovery;
+    }
+    if (this._lastFastResidentialRecoveryAt && (now - this._lastFastResidentialRecoveryAt) < 1500) {
+      return null;
+    }
+    this._lastFastResidentialRecoveryAt = now;
+    this._inFlightFastResidentialRecovery = (async () => {
+      try {
+        return await this.refreshActiveNodeHealth();
+      } catch (_) {
+        return { verified: false };
+      } finally {
+        this._inFlightFastResidentialRecovery = null;
+      }
+    })();
+    return this._inFlightFastResidentialRecovery;
+  }
+
+  /**
    * [RC3.14 CC1] Single-flight active node canary refresh probe
    */
   async refreshActiveNodeHealth() {
@@ -790,14 +962,60 @@ class PrivacyRelayService {
       return { inFlight: true };
     }
 
+    if (this.isPaused) {
+      return { verified: false, reason: 'RELAY_PAUSED' };
+    }
+
+    // [RC29 Independent Layer-2 Decodo Health Refresh]
+    // When Residential Proxy is selected, refresh Decodo directly WITHOUT depending on Layer-1 DigitalOcean node health!
+    if (this.residentialProxySelected) {
+      if (!this.residentialProxyConfig) {
+        this.relayReady = false;
+        this.lifecycleState = 'DEGRADED';
+        return { verified: false, reason: 'RESIDENTIAL_UNCONFIGURED' };
+      }
+      this.isRefreshingHealth = true;
+      try {
+        const resProbe = await this.probeResidentialUpstream();
+        const resVerified = Boolean(resProbe && resProbe.sendAllowed && resProbe.status === 'EGRESS_VERIFIED');
+        const isPhysReady = !this.physicalGate.enabled || Boolean(this.physicalGate.state && this.physicalGate.state.ready && this.physicalGate.isFresh());
+        if (resVerified && isPhysReady) {
+          this.relayReady = true;
+          this.lifecycleState = 'READY';
+          this.reconnectAttempt = 0;
+          this.lastDisconnectReason = null;
+          if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+          }
+          try { await this.measureDnsAndIpv6Protection(2000); } catch (_) {}
+          this.log(`[PRIVACY_RELAY_HEALTH_MONITOR] Independent Layer-2 residential upstream verified READY (id=${this.residentialProxyConfig.id || 'residential-upstream-primary'})`);
+          return { verified: true, independentResidential: true, node: this.residentialProxyConfig.id || 'residential-upstream-primary' };
+        }
+        const failReason = resVerified ? 'PHYSICAL_GATE_NOT_READY' : `RESIDENTIAL_UPSTREAM_${resProbe ? resProbe.status : 'UNVERIFIED'}`;
+        this.relayReady = false;
+        this.lifecycleState = 'DEGRADED';
+        this.lastDisconnectReason = failReason;
+        this.lastDisconnectTime = Date.now();
+        this.log(`[PRIVACY_RELAY_HEALTH_MONITOR] Independent Layer-2 residential probe FAILED: ${failReason}`);
+        this.scheduleSelfHealingReconnect(failReason);
+        return { verified: false, independentResidential: true, reason: failReason };
+      } catch (err) {
+        this.relayReady = false;
+        this.lifecycleState = 'DEGRADED';
+        this.lastDisconnectReason = `RESIDENTIAL_PROBE_EXCEPTION: ${err.message}`;
+        this.lastDisconnectTime = Date.now();
+        this.scheduleSelfHealingReconnect(this.lastDisconnectReason);
+        return { verified: false, independentResidential: true, reason: err.message };
+      } finally {
+        this.isRefreshingHealth = false;
+      }
+    }
+
     const active = this.getActiveNode();
     if (!active || active.active === false) {
       this.relayReady = false;
       return { verified: false, reason: 'NO_ACTIVE_NODE' };
-    }
-
-    if (this.isPaused) {
-      return { verified: false, reason: 'RELAY_PAUSED' };
     }
 
     this.isRefreshingHealth = true;
@@ -1424,6 +1642,35 @@ class PrivacyRelayService {
 
     this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = null;
+
+      // [RC29 Router-Rotation Auto-Heal] When Layer-2 Residential is selected, recover Decodo directly without requiring DO node!
+      if (this.residentialProxySelected && this.residentialProxyConfig) {
+        this.log(`[SELF_HEALING_RECONNECT_PROBE] Testing independent Layer-2 residential upstream (attempt ${attempt}/${this.maxReconnectAttempts})...`);
+        try {
+          const resSt = await this.probeResidentialUpstream();
+          const okRes = Boolean(resSt && resSt.sendAllowed && resSt.status === 'EGRESS_VERIFIED');
+          const isPhysReady = !this.physicalGate.enabled || Boolean(this.physicalGate.state && this.physicalGate.state.ready && this.physicalGate.isFresh());
+          if (okRes && isPhysReady) {
+            if (this.lastDisconnectReason) {
+              this.lastHistoricalDisconnectReason = this.lastDisconnectReason;
+              this.lastHistoricalDisconnectTime = this.lastDisconnectTime || Date.now();
+              this.lastDisconnectReason = null;
+            }
+            this.relayReady = true;
+            this.lifecycleState = 'READY';
+            this.reconnectAttempt = 0;
+            this.consecutiveFailures = 0;
+            this.startContinuousHealthMonitor();
+            this.log(`[SELF_HEALING_RECONNECT_SUCCESS] Independent Layer-2 residential upstream recovered. Lifecycle: READY`);
+          } else {
+            this.scheduleSelfHealingReconnect(okRes ? 'PHYSICAL_GATE_NOT_READY' : `RESIDENTIAL_UPSTREAM_${resSt ? resSt.status : 'FAILED'}`);
+          }
+        } catch (resErr) {
+          this.scheduleSelfHealingReconnect(`RESIDENTIAL_PROBE_EXCEPTION: ${resErr.message}`);
+        }
+        return;
+      }
+
       const active = this.getActiveNode();
       if (!active) {
         this.log(`[SELF_HEALING_RECONNECT] No active node to reconnect to.`);
@@ -1459,6 +1706,12 @@ class PrivacyRelayService {
    * Eliminates the ready-race window where new requests slip through before failover finishes.
    */
   async handleActiveFailure(reason) {
+    // [RC29 Guard] If Layer-2 Residential is independently verified & selected, a Layer-1 DO node failure must NOT kill Decodo!
+    if (this.residentialProxySelected && this.isResidentialReadyNow() && !String(reason || '').toUpperCase().includes('RESIDENTIAL')) {
+      this.log(`[PRIVACY_RELAY_DO_FAILURE_ISOLATED] Ignoring Layer-1 DO failure (${reason}) because independent Layer-2 residential upstream is verified READY.`);
+      return true;
+    }
+
     // 1. Synchronously revoke ready state IMMEDIATELY (Fail-Closed)
     this.relayReady = false;
     this.lifecycleState = 'DEGRADED';
@@ -1540,13 +1793,16 @@ class PrivacyRelayService {
     const healthAgeMs = (active && active.lastVerifiedAt > 0) ? (Date.now() - active.lastVerifiedAt) : null;
     const isExpired = active && active.lastVerifiedAt > 0 && (Date.now() - active.lastVerifiedAt > ttl);
     const physicalGateReady = !this.physicalGate.enabled || Boolean(this.physicalGate.state && this.physicalGate.state.ready);
-    const residentialUpstreamReady = !this.residentialProxySelected || Boolean(
-      this.residentialProxyConfig &&
-      this.residentialProxyState &&
-      this.residentialProxyState.sendAllowed &&
-      this.residentialProxyState.status === 'EGRESS_VERIFIED'
-    );
-    const ready = !this.isPaused && this.relayReady && isHealthValid && physicalGateReady && residentialUpstreamReady;
+    const resReadyNow = this.isResidentialReadyNow();
+    const residentialUpstreamReady = !this.residentialProxySelected || resReadyNow;
+    const independentResidentialMode = Boolean(this.residentialProxySelected && resReadyNow);
+    const residentialAuthMode = this.getResidentialAuthMode();
+    // [RC29 Independent Layer-2 Readiness]:
+    // - When Residential Proxy (Decodo) is selected: readiness depends strictly on fresh verified Decodo (+ PhysicalGate if explicitly enabled), NEVER on DigitalOcean node health!
+    // - When Residential Proxy is OFF: preserves exact Layer-1 DO/protected-relay fail-closed invariant.
+    const ready = this.residentialProxySelected
+      ? (!this.isPaused && resReadyNow && physicalGateReady)
+      : (!this.isPaused && this.relayReady && isHealthValid && physicalGateReady);
 
     const watchdogInfo = this.getWatchdogInfo();
     const runtimeRoot = path.resolve(__dirname, '..');
@@ -1629,11 +1885,11 @@ class PrivacyRelayService {
     let routeEgressIp = activeIp;
     let routeEgressIpMasked = maskedActiveIp;
     if (decodoSelected && decodoSendAllowed) {
-      routeClassification = opalVpnActive ? 'OPAL ??DIGITALOCEAN ??DECODO' : 'DECODO';
+      routeClassification = opalVpnActive ? 'ROUTER_VPN -> DECODO' : ((active && isHealthValid) ? 'DO_NODE -> DECODO' : 'DECODO_INDEPENDENT');
       routeEgressIp = decodoIp || activeIp;
       routeEgressIpMasked = decodoMasked || maskedActiveIp;
     } else if (active && ready) {
-      routeClassification = opalVpnActive ? 'OPAL ??DIGITALOCEAN' : 'DIGITALOCEAN';
+      routeClassification = opalVpnActive ? 'OPAL -> DIGITALOCEAN' : 'DIGITALOCEAN';
       routeEgressIp = activeIp;
       routeEgressIpMasked = maskedActiveIp;
     }
@@ -1703,18 +1959,27 @@ class PrivacyRelayService {
       controlPort: this.controlPort,
       proxyPort: this.proxyPort,
       rotationMode: this.pool.rotationMode || 'HEALTH_FAILOVER',
-      selectedEgressId: active ? active.id : null,
-      egressFingerprint: active ? active.observedFingerprint : null,
-      observedEgressIp: activeIp,
-      observedEgressIpMasked: maskedActiveIp,
+      selectedEgressId: independentResidentialMode
+        ? ((active && isHealthValid) ? active.id : (this.residentialProxyConfig.id || 'residential-upstream-primary'))
+        : (active ? active.id : null),
+      activeUpstreamId: independentResidentialMode
+        ? (this.residentialProxyConfig.id || 'residential-upstream-primary')
+        : (active ? active.id : null),
+      egressFingerprint: (independentResidentialMode && decodoIp)
+        ? crypto.createHash('sha256').update(String(decodoIp)).digest('hex').substring(0, 16)
+        : (active ? active.observedFingerprint : null),
+      observedEgressIp: independentResidentialMode ? (decodoIp || activeIp) : activeIp,
+      observedEgressIpMasked: independentResidentialMode ? (decodoMasked || maskedActiveIp) : maskedActiveIp,
       egressIpMonitor,
-      transport: active ? active.type : 'NONE',
-      health: isExpired ? 'EXPIRED' : (active ? (active.lastHealth || 'UNKNOWN') : 'NO_NODES'),
+      transport: independentResidentialMode ? (this.residentialProxyConfig.type || 'HTTP_PROXY') : (active ? active.type : 'NONE'),
+      health: independentResidentialMode
+        ? 'HEALTHY'
+        : (isExpired ? 'EXPIRED' : (active ? (active.lastHealth || 'UNKNOWN') : 'NO_NODES')),
       healthTtlMs: ttl,
-      healthAgeMs: healthAgeMs,
+      healthAgeMs: independentResidentialMode ? decodoAgeMs : healthAgeMs,
       healthRefreshIntervalMs: this.getHealthRefreshIntervalMs(),
-      isHealthValid: Boolean(isHealthValid),
-      isExpired: Boolean(isExpired),
+      isHealthValid: Boolean(independentResidentialMode || isHealthValid),
+      isExpired: Boolean(!independentResidentialMode && isExpired),
       lastVerifiedAt: (active && active.lastVerifiedAt) ? active.lastVerifiedAt : 0,
       activeNodeIndex: this.activeNodeIndex,
       totalNodes: this.pool.nodes ? this.pool.nodes.length : 0,
@@ -1725,6 +1990,16 @@ class PrivacyRelayService {
       physicalGate: this.physicalGate.state,
       residentialProxySelected: Boolean(this.residentialProxySelected),
       residentialDisabledByOwner: Boolean(this.residentialDisabledByOwner),
+      independentResidentialMode,
+      residentialAuthMode,
+      residentialEndpoint: this.residentialProxyConfig ? {
+        id: this.residentialProxyConfig.id || 'residential-upstream-primary',
+        host: this.residentialProxyConfig.host,
+        port: Number(this.residentialProxyConfig.port),
+        type: this.residentialProxyConfig.type || 'HTTP_PROXY',
+        hasUsername: Boolean(this.residentialProxyConfig.username),
+        hasPassword: Boolean(this.residentialProxyPassword || this.residentialProxyConfig.credentialRef)
+      } : null,
       residentialStatusLabel,
       localRelayReady,
       protectedEgressVerified,
@@ -1806,18 +2081,20 @@ class PrivacyRelayService {
 
       res.setHeader('Content-Type', 'application/json');
 
-      // Restricted CORS: strictly allow only the exact XPIDER extension ID (Blocker 3)
+      // [RC28 Multi-Origin Suite CORS] Strictly allow only exact chrome-extension://<32-char-[a-p]> IDs in allowlist; reject all others with 403
       const origin = req.headers['origin'];
       if (origin && typeof origin === 'string') {
-        const expectedOrigin = this.allowedExtensionId ? `chrome-extension://${this.allowedExtensionId}` : null;
-        if (expectedOrigin && origin === expectedOrigin) {
+        const isAllowedOrigin = this.allowedOrigins && this.allowedOrigins.size > 0
+          ? this.allowedOrigins.has(origin)
+          : Boolean(this.allowedExtensionId && origin === `chrome-extension://${this.allowedExtensionId}`);
+        if (isAllowedOrigin) {
           res.setHeader('Access-Control-Allow-Origin', origin);
           res.setHeader('Vary', 'Origin');
-          res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+          res.setHeader('Access-Control-Allow-Methods', pathname === '/decodo/api-key' ? 'GET, POST, DELETE, OPTIONS' : 'GET, POST, OPTIONS');
           res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
         } else {
-          // Reject rogue extension origins with 403 Forbidden
-          this.log(`[PRIVACY_RELAY_FORBIDDEN_CORS] origin=${origin} expected=${expectedOrigin}`);
+          // Reject rogue extension or web origins with 403 Forbidden
+          this.log(`[PRIVACY_RELAY_FORBIDDEN_CORS] origin=${origin} allowedCount=${this.allowedOrigins ? this.allowedOrigins.size : 0}`);
           res.writeHead(403, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({
             error: 'FORBIDDEN_ORIGIN',
@@ -1839,20 +2116,18 @@ class PrivacyRelayService {
         const isHealthValid = this.isNodeHealthValid(active);
         const physicalGateFresh = !this.physicalGate.enabled || this.physicalGate.isFresh();
         const physicalGateReady = !this.physicalGate.enabled || Boolean(this.physicalGate.state && this.physicalGate.state.ready && physicalGateFresh);
-        const residentialUpstreamReady = !this.residentialProxySelected || Boolean(
-          this.residentialProxyConfig &&
-          this.residentialProxyState &&
-          this.residentialProxyState.sendAllowed &&
-          this.residentialProxyState.status === 'EGRESS_VERIFIED'
-        );
+        const resReadyNow = this.isResidentialReadyNow();
+        const independentResidentialMode = Boolean(this.residentialProxySelected && resReadyNow);
         const fullRec = this.getRecoveryStatus();
         const coarseRec = {
           recoveryRequired: Boolean(fullRec && fullRec.recoveryRequired),
           status: (fullRec && fullRec.status) || 'NONE',
           stage: (fullRec && fullRec.stage) || null
         };
-        const readyNow = !this.isPaused && this.relayReady && isHealthValid && physicalGateReady && residentialUpstreamReady;
-        const lifecycleNow = this.lifecycleState || (readyNow ? 'READY' : 'DEGRADED');
+        const readyNow = this.residentialProxySelected
+          ? (!this.isPaused && resReadyNow && physicalGateReady)
+          : (!this.isPaused && this.relayReady && isHealthValid && physicalGateReady);
+        const lifecycleNow = readyNow ? 'READY' : (this.lifecycleState || 'DEGRADED');
         const watchdogInfo = this.getWatchdogInfo();
         const runtimeRoot = path.resolve(__dirname, '..');
         const watchdogRoot = watchdogInfo ? watchdogInfo.runtimeRoot : null;
@@ -1868,6 +2143,9 @@ class PrivacyRelayService {
           physicalGateReady,
           physicalGateFresh: this.physicalGate.enabled ? this.physicalGate.isFresh() : true,
           residentialProxySelected: Boolean(this.residentialProxySelected),
+          independentResidentialMode,
+          residentialAuthMode: this.getResidentialAuthMode(),
+          residentialCredentialDecryptable: this.isResidentialCredentialDecryptable(),
           residentialProxy: this.residentialProxyState,
           service: 'XPIDER Privacy Relay',
           version: this.pool.version || '1.0.3',
@@ -1877,7 +2155,9 @@ class PrivacyRelayService {
           apiCapabilities: COMPANION_API_CAPABILITIES,
           controlPort: this.controlPort,
           proxyPort: this.proxyPort,
-          selectedEgressId: active ? active.id : null,
+          selectedEgressId: independentResidentialMode
+            ? ((active && isHealthValid) ? active.id : (this.residentialProxyConfig.id || 'residential-upstream-primary'))
+            : (active ? active.id : null),
           uptimeSeconds: Math.floor((Date.now() - this.startTime) / 1000),
           runtimeRoot,
           companionDir: __dirname,
@@ -1890,6 +2170,7 @@ class PrivacyRelayService {
             rootParity
           },
           recovery: coarseRec,
+          proxyCoordination: this.proxyCoordination,
           lastProbe: this.lastProbeResult ? {
             verified: Boolean(this.lastProbeResult.verified),
             reason: this.lastProbeResult.reason,
@@ -1897,6 +2178,13 @@ class PrivacyRelayService {
             totalElapsedMs: this.lastProbeResult.phaseTiming?.totalElapsedMs || 0
           } : null
         }));
+        return;
+      }
+
+      // [RC28] GET /proxy-coordination/state: Public loopback read-only cooperative state (zero secrets)
+      if (pathname === '/proxy-coordination/state' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(this.proxyCoordination));
         return;
       }
 
@@ -1934,6 +2222,40 @@ class PrivacyRelayService {
       }
 
       // GET /recovery-status: Authenticated endpoint exposing full recovery state (V5 Data Minimization)
+      // [RC28] POST /proxy-coordination/intent: Authenticated cooperative multi-extension proxy intent bus
+      if (pathname === '/proxy-coordination/intent' && req.method === 'POST') {
+        let rawBody = '';
+        req.on('data', (c) => {
+          if (rawBody.length < 16384) rawBody += c;
+        });
+        req.on('end', () => {
+          let body = {};
+          try { body = JSON.parse(rawBody || '{}') || {}; } catch (_) { body = {}; }
+          const desiredState = ['RELAY_ON', 'DIRECT_RELEASED', 'CLAIM_RELAY'].includes(body.desiredState)
+            ? body.desiredState
+            : 'DIRECT_RELEASED';
+          const reqExtId = (typeof body.requesterExtensionId === 'string' && EXTENSION_ID_PATTERN.test(body.requesterExtensionId.trim()))
+            ? body.requesterExtensionId.trim()
+            : null;
+          if (reqExtId && !this.proxyCoordination.knownPeerIds.includes(reqExtId) && this.proxyCoordination.knownPeerIds.length < 12) {
+            this.proxyCoordination.knownPeerIds.push(reqExtId);
+          }
+          this.proxyCoordination.desiredState = desiredState;
+          this.proxyCoordination.requestedBy = reqExtId;
+          if (desiredState === 'RELAY_ON' && reqExtId) {
+            this.proxyCoordination.ownerExtensionId = reqExtId;
+          } else if (desiredState === 'DIRECT_RELEASED') {
+            this.proxyCoordination.ownerExtensionId = null;
+          }
+          this.proxyCoordination.reason = typeof body.reason === 'string' ? body.reason.slice(0, 64) : 'API_INTENT';
+          this.proxyCoordination.generation = (this.proxyCoordination.generation || 0) + 1;
+          this.proxyCoordination.updatedAt = new Date().toISOString();
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, ...this.proxyCoordination }));
+        });
+        return;
+      }
+
       if (pathname === '/recovery-status' && req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
@@ -2359,34 +2681,36 @@ class PrivacyRelayService {
               this.saveConfig();
             }
             if (data.runProbe && this.residentialProxyConfig) {
-              const decPass = this.residentialProxyPassword ? winsec.decrypt(this.residentialProxyPassword) : '';
-              const activeNode = this.getActiveNode();
-              const defaultForbidden = [];
-              if (activeNode && activeNode.host && /^\d+\.\d+\.\d+\.\d+$/.test(activeNode.host)) {
-                defaultForbidden.push(activeNode.host);
-              }
-              if (activeNode && activeNode.expectedEgressIp) {
-                defaultForbidden.push(activeNode.expectedEgressIp);
-              }
-              const probeResult = await residentialAdapter.probe(this.residentialProxyConfig, {
-                password: decPass,
+              await this.probeResidentialUpstream({
                 directIp: data.directIp,
-                forbiddenIps: Array.from(new Set([...defaultForbidden, ...(data.forbiddenIps || [])])),
+                forbiddenIps: data.forbiddenIps,
                 target: data.target,
                 targetCa: data.targetCa,
                 timeoutMs: data.timeoutMs,
                 verifyProtectionAndProvenance: data.verifyProtectionAndProvenance !== false
               });
-              this.residentialProxyState = probeResult;
             }
             if (!this.residentialProxyState || !this.residentialProxyState.sendAllowed || this.residentialProxyState.status !== 'EGRESS_VERIFIED') {
               this.destroyActiveTunnels(`RESIDENTIAL_CONFIGURE_${this.residentialProxyState ? this.residentialProxyState.status : 'UNVERIFIED'}`);
+            } else if (this.residentialProxySelected) {
+              if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+              const isPhysReady = !this.physicalGate.enabled || Boolean(this.physicalGate.state && this.physicalGate.state.ready && this.physicalGate.isFresh());
+              this.relayReady = Boolean(isPhysReady);
+              this.lifecycleState = this.relayReady ? 'READY' : 'DEGRADED';
+              this.reconnectAttempt = 0;
+              if (this.relayReady) {
+                this.lastDisconnectReason = null;
+                this.startContinuousHealthMonitor();
+              }
             }
             res.writeHead(200);
             res.end(JSON.stringify({
               success: true,
               residentialProxySelected: Boolean(this.residentialProxySelected),
-              residentialProxy: this.residentialProxyState
+              residentialAuthMode: this.getResidentialAuthMode(),
+              independentResidentialMode: Boolean(this.residentialProxySelected && this.isResidentialReadyNow()),
+              residentialProxy: this.residentialProxyState,
+              status: this.getStatus()
             }));
           } catch (e) {
             res.writeHead(500);
@@ -2566,6 +2890,52 @@ class PrivacyRelayService {
             }
           } catch (_) { }
           const active = this.getActiveNode();
+          // [RC33 Independent Layer-2 Probe] When residentialProxySelected=true, probe Decodo independently
+          // WITHOUT failing 503 if DO nodes are empty or firewalled!
+          if (this.residentialProxySelected && this.residentialProxyConfig) {
+            let resProbeRes = null;
+            try {
+              resProbeRes = await this.probeResidentialUpstream();
+            } catch (rErr) {
+              this.log(`[PRIVACY_RELAY_PROBE] residential upstream probe error: ${rErr.message}`);
+            }
+            const isResReady = Boolean(this.residentialProxyState && this.residentialProxyState.sendAllowed && this.residentialProxyState.status === 'EGRESS_VERIFIED');
+            const isPhysReady = !this.physicalGate.enabled || Boolean(this.physicalGate.state && this.physicalGate.state.ready);
+            const ok = Boolean(isResReady && isPhysReady);
+            if (ok) {
+              this.relayReady = true;
+              this.lifecycleState = 'READY';
+              this.reconnectAttempt = 0;
+              this.lastDisconnectReason = null;
+              this.startContinuousHealthMonitor();
+            } else {
+              this.relayReady = false;
+              this.lifecycleState = 'DEGRADED';
+            }
+            const probeReason = ok ? null : (!isPhysReady ? 'PHYSICAL_GATE_FAIL_CLOSED' : (resProbeRes ? `RESIDENTIAL_UPSTREAM_${resProbeRes.status} (${resProbeRes.detail || ''})` : 'RESIDENTIAL_UPSTREAM_NOT_VERIFIED'));
+            const egressId = (active && this.isNodeHealthValid(active)) ? active.id : (this.residentialProxyConfig.id || 'residential-upstream-primary');
+            const obsIp = (this.residentialProxyState && this.residentialProxyState.observedIp) || null;
+            const fp = obsIp ? crypto.createHash('sha256').update(String(obsIp)).digest('hex').substring(0, 16) : null;
+            res.writeHead(ok ? 200 : 503);
+            res.end(JSON.stringify({
+              success: ok,
+              verified: ok,
+              independentResidentialMode: ok,
+              selectedEgressId: egressId,
+              activeNode: egressId,
+              observedEgressIp: obsIp,
+              egressFingerprint: fp,
+              rotationCount: this.rotationCount,
+              transport: this.residentialProxyConfig.type || 'HTTP_PROXY',
+              health: ok ? 'HEALTHY' : 'UNHEALTHY',
+              reason: probeReason,
+              details: probeReason || 'VERIFIED',
+              residentialProxy: this.residentialProxyState,
+              physicalGate: this.physicalGate.state
+            }));
+            return;
+          }
+
           if (!active) {
             res.writeHead(503);
             res.end(JSON.stringify({
@@ -3626,67 +3996,103 @@ class PrivacyRelayService {
           res.end('RESIDENTIAL_UPSTREAM_FAIL_CLOSED: IPV6_LITERAL_BLOCKED');
           return;
         }
+        const forwardResidentialHttp = () => {
+          const resCfg = this.residentialProxyConfig;
+          const resPass = this.residentialProxyPassword ? winsec.decrypt(this.residentialProxyPassword) : '';
+          const isResTls = resCfg.type === 'HTTPS_PROXY';
+          const resOptions = {
+            hostname: resCfg.host,
+            port: Number(resCfg.port),
+            path: req.url,
+            method: req.method,
+            headers: { ...req.headers }
+          };
+          if (resCfg.username) {
+            const auth = Buffer.from(`${resCfg.username}:${resPass}`).toString('base64');
+            resOptions.headers['Proxy-Authorization'] = `Basic ${auth}`;
+          }
+          const resHttpModule = isResTls ? https : http;
+          if (isResTls) {
+            resOptions.rejectUnauthorized = true;
+            resOptions.servername = resCfg.host;
+            if (resCfg.ca) resOptions.ca = resCfg.ca;
+          }
+          const resProxyReq = resHttpModule.request(resOptions, (proxyRes) => {
+            if (proxyRes.statusCode === 407 || proxyRes.statusCode === 401) {
+              this.residentialProxyState = residentialAdapter.status('AUTH_FAILED', `HTTP_${proxyRes.statusCode}`);
+              this.trafficStats.failClosedDrops++;
+              res.writeHead(502, { 'Content-Type': 'text/plain' });
+              res.end(`RESIDENTIAL_UPSTREAM_FAIL_CLOSED: AUTH_FAILED_${proxyRes.statusCode}`);
+              try { proxyRes.destroy(); } catch (_) { }
+              return;
+            }
+            try {
+              res.writeHead(proxyRes.statusCode, proxyRes.headers);
+              proxyRes.pipe(res);
+            } catch (_) { }
+            proxyRes.on('error', () => { try { res.destroy(); } catch (_) { } });
+          });
+          let httpClientAborted = false;
+          req.on('error', () => { httpClientAborted = true; try { resProxyReq.destroy(); } catch (_) { } });
+          res.on('error', () => { httpClientAborted = true; try { resProxyReq.destroy(); } catch (_) { } });
+          req.on('close', () => { if (!res.writableEnded) httpClientAborted = true; });
+          resProxyReq.on('error', (err) => {
+            if (httpClientAborted) return;
+            this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
+            this.trafficStats.failClosedDrops++;
+            this.triggerFastResidentialRecovery(`HTTP_UPSTREAM_ERROR_${err.code || 'ERR'}`);
+            try {
+              if (!res.headersSent) {
+                res.writeHead(502, { 'Content-Type': 'text/plain' });
+                res.end(`RESIDENTIAL_UPSTREAM_FAIL_CLOSED: ${err.message}`);
+              } else {
+                res.destroy();
+              }
+            } catch (_) { }
+          });
+          req.pipe(resProxyReq);
+        };
+
         if (!this.residentialProxyState || !this.residentialProxyState.sendAllowed || this.residentialProxyState.status !== 'EGRESS_VERIFIED') {
-          this.trafficStats.failClosedDrops++;
           const st = this.residentialProxyState ? this.residentialProxyState.status : 'UNVERIFIED';
+          if (st === 'PROXY_UNREACHABLE' || st === 'PROXY_READY') {
+            const recPromise = this.triggerFastResidentialRecovery(`HTTP_INLINE_REVERIFY_${st}`);
+            if (recPromise) {
+              Promise.race([recPromise, new Promise(r => setTimeout(() => r(null), 4000))])
+                .then(() => {
+                  if (this.residentialProxyState && this.residentialProxyState.sendAllowed && this.residentialProxyState.status === 'EGRESS_VERIFIED') {
+                    forwardResidentialHttp();
+                    return;
+                  }
+                  this.trafficStats.failClosedDrops++;
+                  const stAfter = this.residentialProxyState ? this.residentialProxyState.status : st;
+                  this.log(`[RESIDENTIAL_UPSTREAM_BLOCK] reason=RESIDENTIAL_UPSTREAM_NOT_VERIFIED status=${stAfter}`);
+                  try {
+                    if (!res.headersSent) {
+                      res.writeHead(502, { 'Content-Type': 'text/plain' });
+                      res.end(`RESIDENTIAL_UPSTREAM_FAIL_CLOSED: ${stAfter}`);
+                    }
+                  } catch (_) { }
+                })
+                .catch(() => {
+                  this.trafficStats.failClosedDrops++;
+                  try {
+                    if (!res.headersSent) {
+                      res.writeHead(502, { 'Content-Type': 'text/plain' });
+                      res.end(`RESIDENTIAL_UPSTREAM_FAIL_CLOSED: ${st}`);
+                    }
+                  } catch (_) { }
+                });
+              return;
+            }
+          }
+          this.trafficStats.failClosedDrops++;
           this.log(`[RESIDENTIAL_UPSTREAM_BLOCK] reason=RESIDENTIAL_UPSTREAM_NOT_VERIFIED status=${st}`);
           res.writeHead(502, { 'Content-Type': 'text/plain' });
           res.end(`RESIDENTIAL_UPSTREAM_FAIL_CLOSED: ${st}`);
           return;
         }
-        const resCfg = this.residentialProxyConfig;
-        const resPass = this.residentialProxyPassword ? winsec.decrypt(this.residentialProxyPassword) : '';
-        const isResTls = resCfg.type === 'HTTPS_PROXY';
-        const resOptions = {
-          hostname: resCfg.host,
-          port: Number(resCfg.port),
-          path: req.url,
-          method: req.method,
-          headers: { ...req.headers }
-        };
-        if (resCfg.username) {
-          const auth = Buffer.from(`${resCfg.username}:${resPass}`).toString('base64');
-          resOptions.headers['Proxy-Authorization'] = `Basic ${auth}`;
-        }
-        const resHttpModule = isResTls ? https : http;
-        if (isResTls) {
-          resOptions.rejectUnauthorized = true;
-          resOptions.servername = resCfg.host;
-          if (resCfg.ca) resOptions.ca = resCfg.ca;
-        }
-        const resProxyReq = resHttpModule.request(resOptions, (proxyRes) => {
-          if (proxyRes.statusCode === 407 || proxyRes.statusCode === 401) {
-            this.residentialProxyState = residentialAdapter.status('AUTH_FAILED', `HTTP_${proxyRes.statusCode}`);
-            this.trafficStats.failClosedDrops++;
-            res.writeHead(502, { 'Content-Type': 'text/plain' });
-            res.end(`RESIDENTIAL_UPSTREAM_FAIL_CLOSED: AUTH_FAILED_${proxyRes.statusCode}`);
-            try { proxyRes.destroy(); } catch (_) { }
-            return;
-          }
-          try {
-            res.writeHead(proxyRes.statusCode, proxyRes.headers);
-            proxyRes.pipe(res);
-          } catch (_) { }
-          proxyRes.on('error', () => { try { res.destroy(); } catch (_) { } });
-        });
-        let httpClientAborted = false;
-        req.on('error', () => { httpClientAborted = true; try { resProxyReq.destroy(); } catch (_) { } });
-        res.on('error', () => { httpClientAborted = true; try { resProxyReq.destroy(); } catch (_) { } });
-        req.on('close', () => { if (!res.writableEnded) httpClientAborted = true; });
-        resProxyReq.on('error', (err) => {
-          if (httpClientAborted) return;
-          this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
-          this.trafficStats.failClosedDrops++;
-          try {
-            if (!res.headersSent) {
-              res.writeHead(502, { 'Content-Type': 'text/plain' });
-              res.end(`RESIDENTIAL_UPSTREAM_FAIL_CLOSED: ${err.message}`);
-            } else {
-              res.destroy();
-            }
-          } catch (_) { }
-        });
-        req.pipe(resProxyReq);
+        forwardResidentialHttp();
         return;
       }
 
@@ -3835,9 +4241,181 @@ class PrivacyRelayService {
           } catch (_) { }
           return;
         }
+        const forwardResidentialConnect = () => {
+          const resCfg = this.residentialProxyConfig;
+          const resPass = this.residentialProxyPassword ? winsec.decrypt(this.residentialProxyPassword) : '';
+          const isResTls = resCfg.type === 'HTTPS_PROXY';
+          let resConnectReq = `CONNECT ${req.url} HTTP/1.1\r\nHost: ${req.url}\r\n`;
+          if (resCfg.username) {
+            const auth = Buffer.from(`${resCfg.username}:${resPass}`).toString('base64');
+            resConnectReq += `Proxy-Authorization: Basic ${auth}\r\n`;
+          }
+          resConnectReq += '\r\n';
+
+          let clientClosed = false;
+          clientSocket.once('close', () => {
+            clientClosed = true;
+          });
+
+          const setupResidentialTunnel = (upstreamSocket) => {
+            let handshakeDone = false;
+            try { upstreamSocket.setKeepAlive(true, 10000); } catch (_) { }
+            upstreamSocket.on('error', (err) => {
+              if (clientClosed) return;
+              this.log(`[RESIDENTIAL_TUNNEL_SOCKET_ERROR] ${err.code || err.message}`);
+              if (!handshakeDone) {
+                handshakeDone = true;
+                this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
+                this.trafficStats.failClosedDrops++;
+                this.triggerFastResidentialRecovery(`CONNECT_SOCKET_ERROR_${err.code || 'ERR'}`);
+                try { clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n'); } catch (_) { }
+              }
+              try { clientSocket.destroy(); } catch (_) { }
+            });
+            clientSocket.on('close', () => {
+              clientClosed = true;
+              handshakeDone = true;
+              try { upstreamSocket.destroy(); } catch (_) { }
+            });
+            upstreamSocket.on('close', () => {
+              if (clientClosed) return;
+              if (!handshakeDone) {
+                handshakeDone = true;
+                this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', 'CONNECTION_CLOSED');
+                this.trafficStats.failClosedDrops++;
+                this.triggerFastResidentialRecovery('CONNECT_UPSTREAM_CLOSED');
+                this.log(`[RESIDENTIAL_TUNNEL_DROPPED] Upstream closed before CONNECT response`);
+                try { clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n'); } catch (_) { }
+                try { clientSocket.destroy(); } catch (_) { }
+              } else {
+                try { clientSocket.end(); } catch (_) { }
+              }
+            });
+
+            upstreamSocket.write(resConnectReq);
+            upstreamSocket.once('data', (data) => {
+              handshakeDone = true;
+              const responseStr = data.toString('utf8');
+              const firstLine = responseStr.split('\r\n')[0] || '';
+              const statusCode = parseInt((firstLine.split(' ')[1] || ''), 10);
+              if (statusCode === 407 || statusCode === 401) {
+                this.residentialProxyState = residentialAdapter.status('AUTH_FAILED', `HTTP_${statusCode}`);
+                this.trafficStats.failClosedDrops++;
+                this.log(`[RESIDENTIAL_CONNECT_AUTH_FAILED] ${firstLine}`);
+                try {
+                  clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+                  clientSocket.destroy();
+                } catch (_) { }
+                try { upstreamSocket.destroy(); } catch (_) { }
+                return;
+              }
+              if (statusCode === 200) {
+                if (isCampaignTarget) {
+                  this.lastCampaignConnectAt = Date.now();
+                  this.campaignConnectTunnels = (this.campaignConnectTunnels || 0) + 1;
+                }
+                try {
+                  if (this.activeTunnelSockets) {
+                    this.activeTunnelSockets.add(clientSocket);
+                    this.activeTunnelSockets.add(upstreamSocket);
+                    clientSocket.once('close', () => { try { this.activeTunnelSockets.delete(clientSocket); } catch (_) { } });
+                    upstreamSocket.once('close', () => { try { this.activeTunnelSockets.delete(upstreamSocket); } catch (_) { } });
+                  }
+                  clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+                  if (head && head.length > 0) upstreamSocket.write(head);
+                  upstreamSocket.pipe(clientSocket);
+                  clientSocket.pipe(upstreamSocket);
+                } catch (_) {
+                  try { clientSocket.destroy(); } catch (__) { }
+                  try { upstreamSocket.destroy(); } catch (__) { }
+                }
+              } else if (statusCode >= 400 && statusCode < 600) {
+                this.trafficStats.failClosedDrops++;
+                this.log(`[RESIDENTIAL_CONNECT_TARGET_BLOCKED] ${firstLine}`);
+                try {
+                  clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+                  clientSocket.destroy();
+                } catch (_) { }
+                try { upstreamSocket.destroy(); } catch (_) { }
+              } else {
+                this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', `HTTP_${statusCode || 'BAD'}`);
+                this.trafficStats.failClosedDrops++;
+                this.triggerFastResidentialRecovery(`CONNECT_REJECTED_${statusCode || 'BAD'}`);
+                this.log(`[RESIDENTIAL_CONNECT_REJECTED] ${firstLine}`);
+                try {
+                  clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+                  clientSocket.destroy();
+                } catch (_) { }
+                try { upstreamSocket.destroy(); } catch (_) { }
+              }
+            });
+          };
+
+          if (isResTls) {
+            const tlsOptions = {
+              host: resCfg.host,
+              port: Number(resCfg.port),
+              rejectUnauthorized: true
+            };
+            if (!net.isIP(resCfg.host)) tlsOptions.servername = resCfg.host;
+            if (resCfg.ca) tlsOptions.ca = resCfg.ca;
+            const tlsSocket = tls.connect(tlsOptions, () => setupResidentialTunnel(tlsSocket));
+            tlsSocket.on('error', (err) => {
+              this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
+              this.trafficStats.failClosedDrops++;
+              this.triggerFastResidentialRecovery(`CONNECT_TLS_ERROR_${err.code || 'ERR'}`);
+              this.log(`[RESIDENTIAL_TLS_CONNECT_ERROR] ${err.message}`);
+              try {
+                clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+                clientSocket.destroy();
+              } catch (_) { }
+            });
+          } else {
+            const upstreamSocket = net.connect(Number(resCfg.port), resCfg.host, () => setupResidentialTunnel(upstreamSocket));
+            upstreamSocket.on('error', (err) => {
+              this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
+              this.trafficStats.failClosedDrops++;
+              this.triggerFastResidentialRecovery(`CONNECT_NET_ERROR_${err.code || 'ERR'}`);
+              this.log(`[RESIDENTIAL_CONNECT_ERROR] ${err.message}`);
+              try {
+                clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+                clientSocket.destroy();
+              } catch (_) { }
+            });
+          }
+        };
+
         if (!this.residentialProxyState || !this.residentialProxyState.sendAllowed || this.residentialProxyState.status !== 'EGRESS_VERIFIED') {
-          this.trafficStats.failClosedDrops++;
           const st = this.residentialProxyState ? this.residentialProxyState.status : 'UNVERIFIED';
+          if (st === 'PROXY_UNREACHABLE' || st === 'PROXY_READY') {
+            const recPromise = this.triggerFastResidentialRecovery(`CONNECT_INLINE_REVERIFY_${st}`);
+            if (recPromise) {
+              Promise.race([recPromise, new Promise(r => setTimeout(() => r(null), 4000))])
+                .then(() => {
+                  if (clientSocket.destroyed) return;
+                  if (this.residentialProxyState && this.residentialProxyState.sendAllowed && this.residentialProxyState.status === 'EGRESS_VERIFIED') {
+                    forwardResidentialConnect();
+                    return;
+                  }
+                  this.trafficStats.failClosedDrops++;
+                  const stAfter = this.residentialProxyState ? this.residentialProxyState.status : st;
+                  this.log(`[RESIDENTIAL_UPSTREAM_BLOCK] reason=RESIDENTIAL_UPSTREAM_NOT_VERIFIED_CONNECT status=${stAfter}`);
+                  try {
+                    clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+                    clientSocket.destroy();
+                  } catch (_) { }
+                })
+                .catch(() => {
+                  this.trafficStats.failClosedDrops++;
+                  try {
+                    clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+                    clientSocket.destroy();
+                  } catch (_) { }
+                });
+              return;
+            }
+          }
+          this.trafficStats.failClosedDrops++;
           this.log(`[RESIDENTIAL_UPSTREAM_BLOCK] reason=RESIDENTIAL_UPSTREAM_NOT_VERIFIED_CONNECT status=${st}`);
           try {
             clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
@@ -3845,142 +4423,7 @@ class PrivacyRelayService {
           } catch (_) { }
           return;
         }
-        const resCfg = this.residentialProxyConfig;
-        const resPass = this.residentialProxyPassword ? winsec.decrypt(this.residentialProxyPassword) : '';
-        const isResTls = resCfg.type === 'HTTPS_PROXY';
-        let resConnectReq = `CONNECT ${req.url} HTTP/1.1\r\nHost: ${req.url}\r\n`;
-        if (resCfg.username) {
-          const auth = Buffer.from(`${resCfg.username}:${resPass}`).toString('base64');
-          resConnectReq += `Proxy-Authorization: Basic ${auth}\r\n`;
-        }
-        resConnectReq += '\r\n';
-
-        let clientClosed = false;
-        clientSocket.once('close', () => {
-          clientClosed = true;
-        });
-
-        const setupResidentialTunnel = (upstreamSocket) => {
-          let handshakeDone = false;
-          try { upstreamSocket.setKeepAlive(true, 10000); } catch (_) { }
-          upstreamSocket.on('error', (err) => {
-            if (clientClosed) return;
-            this.log(`[RESIDENTIAL_TUNNEL_SOCKET_ERROR] ${err.code || err.message}`);
-            if (!handshakeDone) {
-              handshakeDone = true;
-              this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
-              this.trafficStats.failClosedDrops++;
-              try { clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n'); } catch (_) { }
-            }
-            try { clientSocket.destroy(); } catch (_) { }
-          });
-          clientSocket.on('close', () => {
-            clientClosed = true;
-            handshakeDone = true;
-            try { upstreamSocket.destroy(); } catch (_) { }
-          });
-          upstreamSocket.on('close', () => {
-            if (clientClosed) return;
-            if (!handshakeDone) {
-              handshakeDone = true;
-              this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', 'CONNECTION_CLOSED');
-              this.trafficStats.failClosedDrops++;
-              this.log(`[RESIDENTIAL_TUNNEL_DROPPED] Upstream closed before CONNECT response`);
-              try { clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n'); } catch (_) { }
-              try { clientSocket.destroy(); } catch (_) { }
-            } else {
-              try { clientSocket.end(); } catch (_) { }
-            }
-          });
-
-          upstreamSocket.write(resConnectReq);
-          upstreamSocket.once('data', (data) => {
-            handshakeDone = true;
-            const responseStr = data.toString('utf8');
-            const firstLine = responseStr.split('\r\n')[0] || '';
-            const statusCode = parseInt((firstLine.split(' ')[1] || ''), 10);
-            if (statusCode === 407 || statusCode === 401) {
-              this.residentialProxyState = residentialAdapter.status('AUTH_FAILED', `HTTP_${statusCode}`);
-              this.trafficStats.failClosedDrops++;
-              this.log(`[RESIDENTIAL_CONNECT_AUTH_FAILED] ${firstLine}`);
-              try {
-                clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
-                clientSocket.destroy();
-              } catch (_) { }
-              try { upstreamSocket.destroy(); } catch (_) { }
-              return;
-            }
-            if (statusCode === 200) {
-              if (isCampaignTarget) {
-                this.lastCampaignConnectAt = Date.now();
-                this.campaignConnectTunnels = (this.campaignConnectTunnels || 0) + 1;
-              }
-              try {
-                if (this.activeTunnelSockets) {
-                  this.activeTunnelSockets.add(clientSocket);
-                  this.activeTunnelSockets.add(upstreamSocket);
-                  clientSocket.once('close', () => { try { this.activeTunnelSockets.delete(clientSocket); } catch (_) { } });
-                  upstreamSocket.once('close', () => { try { this.activeTunnelSockets.delete(upstreamSocket); } catch (_) { } });
-                }
-                clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-                if (head && head.length > 0) upstreamSocket.write(head);
-                upstreamSocket.pipe(clientSocket);
-                clientSocket.pipe(upstreamSocket);
-              } catch (_) {
-                try { clientSocket.destroy(); } catch (__) { }
-                try { upstreamSocket.destroy(); } catch (__) { }
-              }
-            } else if (statusCode >= 400 && statusCode < 600) {
-              this.trafficStats.failClosedDrops++;
-              this.log(`[RESIDENTIAL_CONNECT_TARGET_BLOCKED] ${firstLine}`);
-              try {
-                clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
-                clientSocket.destroy();
-              } catch (_) { }
-              try { upstreamSocket.destroy(); } catch (_) { }
-            } else {
-              this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', `HTTP_${statusCode || 'BAD'}`);
-              this.trafficStats.failClosedDrops++;
-              this.log(`[RESIDENTIAL_CONNECT_REJECTED] ${firstLine}`);
-              try {
-                clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
-                clientSocket.destroy();
-              } catch (_) { }
-              try { upstreamSocket.destroy(); } catch (_) { }
-            }
-          });
-        };
-
-        if (isResTls) {
-          const tlsOptions = {
-            host: resCfg.host,
-            port: Number(resCfg.port),
-            rejectUnauthorized: true
-          };
-          if (!net.isIP(resCfg.host)) tlsOptions.servername = resCfg.host;
-          if (resCfg.ca) tlsOptions.ca = resCfg.ca;
-          const tlsSocket = tls.connect(tlsOptions, () => setupResidentialTunnel(tlsSocket));
-          tlsSocket.on('error', (err) => {
-            this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
-            this.trafficStats.failClosedDrops++;
-            this.log(`[RESIDENTIAL_TLS_CONNECT_ERROR] ${err.message}`);
-            try {
-              clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
-              clientSocket.destroy();
-            } catch (_) { }
-          });
-        } else {
-          const upstreamSocket = net.connect(Number(resCfg.port), resCfg.host, () => setupResidentialTunnel(upstreamSocket));
-          upstreamSocket.on('error', (err) => {
-            this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
-            this.trafficStats.failClosedDrops++;
-            this.log(`[RESIDENTIAL_CONNECT_ERROR] ${err.message}`);
-            try {
-              clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
-              clientSocket.destroy();
-            } catch (_) { }
-          });
-        }
+        forwardResidentialConnect();
         return;
       }
 
@@ -4240,9 +4683,44 @@ class PrivacyRelayService {
       this.log(`[FIREWALL_GUARDIAN] init error: ${gErr.message}`);
     }
 
-    // Verify initial sticky active node before marking relay ready (Fail-Closed)
+    // [RC31 Fast Independent Layer-2 Startup]
+    // When Residential Proxy is selected, verify Decodo FIRST without blocking 5+ seconds on a
+    // potentially firewalled/absent Layer-1 DigitalOcean node (critical on brand-new PCs / regular Wi-Fi!).
     const active = this.getActiveNode();
-    if (active && active.active !== false) {
+    const prioritizeResidential = Boolean(this.residentialProxySelected && this.residentialProxyConfig && !(this.options && this.options.skipStartupResidentialProbe));
+    if (prioritizeResidential) {
+      this.log(`[PRIVACY_RELAY_STARTUP_PROBE] Checking independent Layer-2 residential upstream FIRST id=${this.residentialProxyConfig.id || 'residential-upstream'}`);
+      try {
+        const resSt = await this.probeResidentialUpstream();
+        if (resSt && resSt.sendAllowed && resSt.status === 'EGRESS_VERIFIED') {
+          if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+          }
+          this.relayReady = true;
+          this.lifecycleState = 'READY';
+          this.reconnectAttempt = 0;
+          this.lastDisconnectReason = null;
+          this.startContinuousHealthMonitor();
+          this.log(`[PRIVACY_RELAY_STARTUP_PROBE] Independent Layer-2 residential upstream verified READY (decoupled from Layer-1 DO/router).`);
+        } else {
+          this.relayReady = false;
+          this.lifecycleState = 'DEGRADED';
+          this.lastDisconnectReason = `RESIDENTIAL_UPSTREAM_${resSt ? resSt.status : 'UNVERIFIED'}`;
+          if (!this.reconnectTimer) {
+            this.scheduleSelfHealingReconnect(this.lastDisconnectReason);
+          }
+        }
+      } catch (resErr) {
+        this.log(`[PRIVACY_RELAY_STARTUP_PROBE] Residential upstream probe exception: ${resErr.message}`);
+        this.relayReady = false;
+        this.lifecycleState = 'DEGRADED';
+        this.lastDisconnectReason = `RESIDENTIAL_UPSTREAM_EXCEPTION: ${resErr.message}`;
+        if (!this.reconnectTimer) {
+          this.scheduleSelfHealingReconnect(this.lastDisconnectReason);
+        }
+      }
+    } else if (active && active.active !== false) {
       this.log(`[PRIVACY_RELAY_STARTUP_PROBE] Checking sticky active node=${active.id}`);
       const vRes = await this.verifyNodeEgress(active, this.pool.healthCheckTimeoutMs || 5000);
       if (vRes.verified) {
@@ -4268,32 +4746,12 @@ class PrivacyRelayService {
           this.log(`[PRIVACY_RELAY_FAIL_CLOSED] rotationMode=${this.pool.rotationMode} sticky node failed, maintaining fail-closed without silent switching`);
         }
 
-        // [RC3.57 P0 FIX] If failover was not possible or candidate failed, schedule self-healing reconnect
-        // so the companion retries with bounded backoff and automatically recovers to READY when network is ready
         if (!failoverSucceeded && !this.reconnectTimer) {
           this.scheduleSelfHealingReconnect(vRes.reason);
         }
       }
     } else {
       this.relayReady = false;
-    }
-
-    // [RC3.60 Two-Layer Persistence] Automatically verify persisted Residential Upstream on startup
-    if (this.residentialProxySelected && this.residentialProxyConfig && !(this.options && this.options.skipStartupResidentialProbe)) {
-      this.log(`[PRIVACY_RELAY_STARTUP_PROBE] Checking persisted residential upstream id=${this.residentialProxyConfig.id || 'residential-upstream'}`);
-      try {
-        const resSt = await this.probeResidentialUpstream();
-        if (!resSt || !resSt.sendAllowed || resSt.status !== 'EGRESS_VERIFIED') {
-          this.relayReady = false;
-          this.lifecycleState = 'DEGRADED';
-          this.lastDisconnectReason = `RESIDENTIAL_UPSTREAM_${resSt ? resSt.status : 'UNVERIFIED'}`;
-        }
-      } catch (resErr) {
-        this.log(`[PRIVACY_RELAY_STARTUP_PROBE] Residential upstream probe exception: ${resErr.message}`);
-        this.relayReady = false;
-        this.lifecycleState = 'DEGRADED';
-        this.lastDisconnectReason = `RESIDENTIAL_UPSTREAM_EXCEPTION: ${resErr.message}`;
-      }
     }
 
     // Evaluate Physical Router Security Gate if enabled (Issue #6 R6.9G.10.3.7.1)

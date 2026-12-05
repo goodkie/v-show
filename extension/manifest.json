@@ -41,6 +41,14 @@
   "background": {
     "service_worker": "background.js"
   },
+  "externally_connectable": {
+    "ids": [
+      "cpfhndadffgodcbbckeanecgmcflelji",
+      "pklbchfpmnlhiboaalfccngnlginjcfb",
+      "jaapjbjgkmmghkacgpebbjjhhknopaop",
+      "bmblbofjlnicclobmkneinmlndfomcph"
+    ]
+  },
   "web_accessible_resources": [
     {
       "resources": [
