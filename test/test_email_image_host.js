@@ -339,6 +339,31 @@ function makePng(width, height) {
       assert.equal('controlledByExtension' in proxyRes, true);
     });
 
+    await run('UPLOAD_TIMEOUT_BUDGET_AND_504_MAPPING', async () => {
+      const seenTimeouts = {};
+      const mgr = new EmailImageHostManager({
+        stateDir: path.join(tmpDir, 's7'),
+        trustedTestMode: true,
+        httpRequest: async ({ url, method, timeoutMs }) => {
+          seenTimeouts[`${method}:${url.includes('/contents/') ? 'PUT_CONTENTS' : (url.includes('/repos/') ? 'GET_REPO' : 'GET_RAW')}`] = timeoutMs;
+          if (method === 'GET' && url.includes('/repos/')) {
+            return { statusCode: 200, headers: {}, bodyBuffer: Buffer.alloc(0), json: { private: false, default_branch: 'main', size: 10 }, error: null };
+          }
+          if (method === 'PUT' && url.includes('/contents/')) {
+            return { statusCode: 0, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: 'TIMEOUT' };
+          }
+          return { statusCode: 200, headers: {}, bodyBuffer: pngBuf, json: null, error: null };
+        }
+      });
+      mgr.saveConfig({ provider: 'GITHUB_PUBLIC_REPO', owner: 'goodkie', repo: 'xpider-email-images', branch: 'main', token: 'mock_test_token_12345', userConsentConfirmed: true });
+      const res = await mgr.uploadAndVerify({ base64Data: pngB64, publicUploadConsentConfirmed: true });
+      assert.equal(res.ok, false);
+      assert.equal(res.statusCode, 504);
+      assert.equal(res.reason, 'UPLOAD_TIMEOUT');
+      assert.ok(seenTimeouts['GET:GET_REPO'] >= 15000, `Expected GET_REPO timeout >= 15000, got ${seenTimeouts['GET:GET_REPO']}`);
+      assert.ok(seenTimeouts['PUT:PUT_CONTENTS'] >= 45000, `Expected PUT_CONTENTS timeout >= 45000, got ${seenTimeouts['PUT:PUT_CONTENTS']}`);
+    });
+
     console.log(`\nALL IMAGE HOST TESTS PASSED (${pass}/${pass})`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

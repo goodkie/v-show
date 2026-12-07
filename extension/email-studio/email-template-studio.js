@@ -1347,13 +1347,15 @@ function callBg(msg, opts = {}) {
     ? 130000
     : (action === 'RECONCILE_CAMPAIGN_RESEND'
     ? 95000
-    : (action === 'SYNC_EMAIL_PRODUCTION_RECIPIENTS'
-      ? 50000
-      : (action === 'PREPARE_GMAIL_QUEUE'
+    : (action === 'UPLOAD_EMAIL_IMAGE'
+      ? 75000
+      : (action === 'SYNC_EMAIL_PRODUCTION_RECIPIENTS'
         ? 50000
-        : ((action === 'SEND_REAL_TEST_EMAIL' || action === 'RUN_EMAIL_PRODUCTION_QUEUE' || action === 'SEND_GMAIL_SELF_TEST' || action === 'RUN_GMAIL_PRODUCTION_QUEUE')
-          ? 45000
-          : ((action === 'VERIFY_RECIPIENT_DOMAINS_DNS' || action === 'START_SECOND_WAVE' || action === 'UPLOAD_EMAIL_IMAGE') ? 30000 : 20000)))));
+        : (action === 'PREPARE_GMAIL_QUEUE'
+          ? 50000
+          : ((action === 'SEND_REAL_TEST_EMAIL' || action === 'RUN_EMAIL_PRODUCTION_QUEUE' || action === 'SEND_GMAIL_SELF_TEST' || action === 'RUN_GMAIL_PRODUCTION_QUEUE')
+            ? 45000
+            : ((action === 'VERIFY_RECIPIENT_DOMAINS_DNS' || action === 'START_SECOND_WAVE') ? 30000 : 20000))))));
   const timeoutMs = Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : defaultTimeoutMs;
   const startedAt = Date.now();
   const isNoisyPoll = action === 'GET_CAMPAIGN_PROGRESS' || action === 'GET_EMAIL_SIDECAR_LOGS';

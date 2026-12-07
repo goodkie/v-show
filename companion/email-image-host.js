@@ -134,8 +134,19 @@ function detectImageSignature(buf) {
   return null;
 }
 
-function defaultHttpsRequest({ url, method = 'GET', headers = {}, body = null, timeoutMs = 10000 } = {}) {
+function defaultHttpsRequest({ url, method = 'GET', headers = {}, body = null, timeoutMs = 15000 } = {}) {
   return new Promise((resolve) => {
+    let settled = false;
+    let deadlineTimer = null;
+    const finish = (out) => {
+      if (settled) return;
+      settled = true;
+      if (deadlineTimer) {
+        clearTimeout(deadlineTimer);
+        deadlineTimer = null;
+      }
+      resolve(out);
+    };
     let payloadBuf = null;
     const reqHeaders = { ...headers };
     if (body !== null && body !== undefined) {
@@ -152,15 +163,22 @@ function defaultHttpsRequest({ url, method = 'GET', headers = {}, body = null, t
         chunks.push(c);
       });
       res.on('end', () => {
-        if (tooLarge) return resolve({ statusCode: 502, headers: res.headers, bodyBuffer: Buffer.alloc(0), json: null, error: 'RESPONSE_TOO_LARGE' });
+        if (tooLarge) return finish({ statusCode: 502, headers: res.headers, bodyBuffer: Buffer.alloc(0), json: null, error: 'RESPONSE_TOO_LARGE' });
         const bodyBuffer = Buffer.concat(chunks);
         let json = null;
         try { json = JSON.parse(bodyBuffer.toString('utf8')); } catch (_) {}
-        resolve({ statusCode: res.statusCode, headers: res.headers, bodyBuffer, json, error: null });
+        finish({ statusCode: res.statusCode, headers: res.headers, bodyBuffer, json, error: null });
       });
     });
-    req.on('timeout', () => { req.destroy(); resolve({ statusCode: 0, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: 'TIMEOUT' }); });
-    req.on('error', (err) => resolve({ statusCode: 0, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: err.code || err.message || 'NETWORK_ERROR' }));
+    deadlineTimer = setTimeout(() => {
+      try { req.destroy(); } catch (_) {}
+      finish({ statusCode: 0, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: 'TIMEOUT' });
+    }, Math.max(1000, Number(timeoutMs) || 15000));
+    req.on('timeout', () => {
+      try { req.destroy(); } catch (_) {}
+      finish({ statusCode: 0, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: 'TIMEOUT' });
+    });
+    req.on('error', (err) => finish({ statusCode: 0, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: err.code || err.message || 'NETWORK_ERROR' }));
     if (payloadBuf !== null) req.write(payloadBuf);
     req.end();
   });
@@ -318,7 +336,11 @@ class EmailImageHostManager {
     const ssrf = await assertPublicHttpsTarget(parsed, this.trustedTestMode);
     if (!ssrf.ok) return { ok: false, statusCode: 400, reason: ssrf.reason, message: ssrf.message };
 
-    const resp = await this.httpRequest({ url: parsed.href, method: 'GET', headers: { 'Accept': 'image/*' }, timeoutMs: 8000 });
+    let resp = await this.httpRequest({ url: parsed.href, method: 'GET', headers: { 'Accept': 'image/*' }, timeoutMs: 15000 });
+    if (!this.trustedTestMode && (resp.error === 'TIMEOUT' || resp.statusCode === 404)) {
+      await new Promise(r => setTimeout(r, 1200));
+      resp = await this.httpRequest({ url: parsed.href, method: 'GET', headers: { 'Accept': 'image/*' }, timeoutMs: 15000 });
+    }
     if (resp.error === 'TIMEOUT') return { ok: false, statusCode: 504, reason: 'PUBLIC_FETCH_TIMEOUT', message: '업로드된 공개 URL 확인 시간이 초과되었습니다.' };
     if (resp.error || resp.statusCode < 200 || resp.statusCode >= 300) {
       return {
@@ -385,7 +407,7 @@ class EmailImageHostManager {
         url: `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}`,
         method: 'GET',
         headers: { 'Authorization': `Bearer ${cfg.token}`, 'User-Agent': 'XPIDER-Email-Studio/7.0', 'Accept': 'application/vnd.github+json' },
-        timeoutMs: 8000
+        timeoutMs: 15000
       });
       if (repoInfo.error || repoInfo.statusCode < 200 || repoInfo.statusCode >= 300 || !repoInfo.json) {
         const statusCode = repoInfo.statusCode === 401 || repoInfo.statusCode === 403 ? repoInfo.statusCode : (repoInfo.error === 'TIMEOUT' ? 504 : 502);
@@ -403,7 +425,7 @@ class EmailImageHostManager {
         method: 'PUT',
         headers: ghHeaders,
         body: { message: `chore(email-assets): upload ${safeName}`, content: buf.toString('base64'), branch: targetBranch },
-        timeoutMs: 12000
+        timeoutMs: 45000
       });
       // Handle empty repository (size === 0, no initial commit / branch ref yet): retry without branch so GitHub initializes default branch
       if ((putRes.statusCode === 404 || putRes.statusCode === 409) && Number(repoInfo.json.size) === 0) {
@@ -412,11 +434,11 @@ class EmailImageHostManager {
           method: 'PUT',
           headers: ghHeaders,
           body: { message: `chore(email-assets): initialize repo and upload ${safeName}`, content: buf.toString('base64') },
-          timeoutMs: 12000
+          timeoutMs: 45000
         });
       }
       if (putRes.error || putRes.statusCode < 200 || putRes.statusCode >= 300) {
-        return { ok: false, statusCode: putRes.statusCode || 502, status: 'ERROR', reason: putRes.statusCode === 401 || putRes.statusCode === 403 ? 'HOST_AUTH_FAILED' : 'UPLOAD_FAILED', message: `GitHub 업로드 실패 (HTTP ${putRes.statusCode || putRes.error}).` };
+        return { ok: false, statusCode: putRes.statusCode || (putRes.error === 'TIMEOUT' ? 504 : 502), status: 'ERROR', reason: putRes.statusCode === 401 || putRes.statusCode === 403 ? 'HOST_AUTH_FAILED' : (putRes.error === 'TIMEOUT' ? 'UPLOAD_TIMEOUT' : 'UPLOAD_FAILED'), message: `GitHub 업로드 실패 (HTTP ${putRes.statusCode || putRes.error}).` };
       }
       const effectiveBranch = (putRes.json && putRes.json.commit && putRes.json.content && targetBranch) || targetBranch;
       publicUrl = `https://raw.githubusercontent.com/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/${encodeURIComponent(effectiveBranch)}/${relPath}`;
@@ -431,7 +453,7 @@ class EmailImageHostManager {
         method: 'PUT',
         headers: { 'Authorization': `Bearer ${cfg.token}`, 'Content-Type': sig.mimeType },
         body: buf,
-        timeoutMs: 12000
+        timeoutMs: 45000
       });
       if (putRes.error || putRes.statusCode < 200 || putRes.statusCode >= 300) {
         return { ok: false, statusCode: putRes.statusCode || 502, status: 'ERROR', reason: putRes.statusCode === 401 || putRes.statusCode === 403 ? 'HOST_AUTH_FAILED' : 'UPLOAD_FAILED', message: `이미지 호스팅 업로드 실패 (HTTP ${putRes.statusCode || putRes.error}).` };

@@ -567,7 +567,7 @@ class EmailTestSidecar {
         if (pathname === '/email/images/upload' && req.method === 'POST') {
           let raw = '';
           let tooLarge = false;
-          req.on('data', c => { raw += c; if (raw.length > 5242880) { tooLarge = true; req.destroy(); } });
+          req.on('data', c => { raw += c; if (raw.length > 6291456) { tooLarge = true; req.destroy(); } });
           req.on('end', async () => {
             if (tooLarge) return;
             try {
