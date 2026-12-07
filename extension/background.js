@@ -5006,31 +5006,6 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
             return true;
         }
 
-        case 'GET_EMAIL_PRODUCTION_PREFLIGHT':
-        case 'SYNC_EMAIL_PRODUCTION_RECIPIENTS':
-        case 'RUN_EMAIL_PRODUCTION_QUEUE':
-        case 'STOP_EMAIL_PRODUCTION_QUEUE':
-        case 'SEND_REAL_TEST_EMAIL':
-        case 'GET_REAL_EMAIL_STATUS':
-        case 'GET_CAMPAIGN_PROGRESS':
-        case 'GET_CAMPAIGN_SEGMENTS':
-        case 'RECONCILE_CAMPAIGN_RESEND':
-        case 'PREVIEW_SECOND_WAVE':
-        case 'START_SECOND_WAVE':
-        case 'GET_MASTER_LIST_SUMMARY':
-        case 'EXPORT_MASTER_LIST_CSV':
-        case 'GET_EMAIL_CONTENT_QA_STATUS':
-        case 'SAVE_GEMINI_COPY_API_KEY':
-        case 'TEST_GEMINI_COPY_CONNECTION':
-        case 'REQUEST_EMAIL_COPY_SUGGESTION':
-        case 'VERIFY_RECIPIENT_DOMAINS_DNS':
-        case 'GET_IMAGE_HOST_STATUS':
-        case 'SAVE_IMAGE_HOST_CONFIG':
-        case 'UPLOAD_EMAIL_IMAGE':
-        case 'GET_UNSUBSCRIBE_STATUS':
-        case 'SAVE_UNSUBSCRIBE_CONFIG':
-        case 'GET_EMAIL_SIDECAR_LOGS':
-        case 'GET_GMAIL_STATUS':
         case 'GET_CHROME_PROXY_STATUS': {
             (async () => {
                 try {
@@ -5110,6 +5085,31 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
             return true;
         }
 
+        case 'GET_EMAIL_PRODUCTION_PREFLIGHT':
+        case 'SYNC_EMAIL_PRODUCTION_RECIPIENTS':
+        case 'RUN_EMAIL_PRODUCTION_QUEUE':
+        case 'STOP_EMAIL_PRODUCTION_QUEUE':
+        case 'SEND_REAL_TEST_EMAIL':
+        case 'GET_REAL_EMAIL_STATUS':
+        case 'GET_CAMPAIGN_PROGRESS':
+        case 'GET_CAMPAIGN_SEGMENTS':
+        case 'RECONCILE_CAMPAIGN_RESEND':
+        case 'PREVIEW_SECOND_WAVE':
+        case 'START_SECOND_WAVE':
+        case 'GET_MASTER_LIST_SUMMARY':
+        case 'EXPORT_MASTER_LIST_CSV':
+        case 'GET_EMAIL_CONTENT_QA_STATUS':
+        case 'SAVE_GEMINI_COPY_API_KEY':
+        case 'TEST_GEMINI_COPY_CONNECTION':
+        case 'REQUEST_EMAIL_COPY_SUGGESTION':
+        case 'VERIFY_RECIPIENT_DOMAINS_DNS':
+        case 'GET_IMAGE_HOST_STATUS':
+        case 'SAVE_IMAGE_HOST_CONFIG':
+        case 'UPLOAD_EMAIL_IMAGE':
+        case 'GET_UNSUBSCRIBE_STATUS':
+        case 'SAVE_UNSUBSCRIBE_CONFIG':
+        case 'GET_EMAIL_SIDECAR_LOGS':
+        case 'GET_GMAIL_STATUS':
         case 'GET_GMAIL_DASHBOARD':
         case 'CHECK_GMAIL_HYGIENE':
         case 'OPTIMIZE_GMAIL_DELIVERABILITY':

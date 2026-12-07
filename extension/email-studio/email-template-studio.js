@@ -303,10 +303,11 @@ async function refreshImageHostStatus() {
   if (!badge) return;
   const { sidecarPort, sidecarToken } = getSidecarConfig();
   const r = await callBg({ action: 'GET_IMAGE_HOST_STATUS', sidecarPort, sidecarToken });
-  if (r && r.ok && r.data) {
+  if (r && r.ok && r.data && typeof r.data.configured === 'boolean') {
     badge.textContent = r.data.configured ? `☁️ ${r.data.destinationLabel}` : '⚙️ CONFIG_REQUIRED (호스팅 설정 필요)';
   } else {
-    badge.textContent = '⚠️ Sidecar 미연결 (호스팅 상태 미확인)';
+    const detail = (r && r.data && r.data.reason) || r?.error || (r?.httpStatus ? `HTTP_${r.httpStatus}` : '');
+    badge.textContent = detail ? `⚠️ Sidecar 미연결 (호스팅 상태 미확인 · ${detail})` : '⚠️ Sidecar 미연결 (호스팅 상태 미확인)';
   }
 }
 
@@ -418,7 +419,7 @@ if (el('btnUploadAndInsertImage')) {
         if (st) st.textContent = `✅ [REMOTE_READY] 업로드 및 익명 공개 GET 검증 완료 (${data.mimeType}, ${data.width}x${data.height}) → ${data.publicUrl}`;
         refreshImageHostStatus();
       } else {
-        const reason = data.reason || resp?.error || 'UPLOAD_FAILED';
+        const reason = data.reason || resp?.error || (resp?.httpStatus ? `HTTP_${resp.httpStatus}` : 'UPLOAD_FAILED');
         if (st) st.textContent = `❌ [${reason}] ${data.message || '이미지 업로드 실패 (기존 이미지 URL 및 초안은 변경되지 않았습니다)'}`;
       }
     } catch (err) {
