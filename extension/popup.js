@@ -2638,14 +2638,18 @@ async function hydrateSettings(overrideV2Store = null) {
                 label = protVerified ? 'RESIDENTIAL: OFF · PROTECTED EGRESS' : 'RESIDENTIAL: OFF · PRIVACY BLOCKED';
                 color = protVerified ? '#38bdf8' : '#ef4444';
             } else if (isResVerified) {
-                label = 'RESIDENTIAL: ON · VERIFIED';
+                const actPort = (decodo && decodo.activePort) || (data.residentialEndpoint && data.residentialEndpoint.activePort);
+                const cfgPort = data.residentialEndpoint && data.residentialEndpoint.port;
+                const portSuffix = (actPort && cfgPort && Number(actPort) !== Number(cfgPort)) ? ` (자동전환 :${actPort})` : '';
+                label = `RESIDENTIAL: ON · VERIFIED${portSuffix}`;
                 color = '#22c55e';
             } else if (is407) {
                 const cls407 = data.http407Classification === 'TRAFFIC_EXHAUSTED' ? 'TRAFFIC EXHAUSTED' : 'HTTP_407';
                 label = `RESIDENTIAL: ON · BLOCKED (${cls407})`;
                 color = '#ef4444';
             } else {
-                label = `RESIDENTIAL: ON · BLOCKED (${decStatus || 'UNVERIFIED'})`;
+                const det = decodo && decodo.detail ? `: ${decodo.detail}` : '';
+                label = `RESIDENTIAL: ON · BLOCKED (${decStatus || 'UNVERIFIED'}${det})`;
                 color = '#eab308';
             }
 

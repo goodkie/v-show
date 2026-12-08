@@ -403,6 +403,22 @@ async function main() {
     process.exit(1);
   }
 
+  // [RC38] Wait briefly (up to 8s) for independent Layer-2 Decodo startup probe to reach relayReady=true
+  try {
+    for (let w = 0; w < 10; w++) {
+      const h = await probeHealth(1000);
+      if (h.ok && h.data) {
+        if (h.data.relayReady) {
+          const rp = h.data.residentialProxy || {};
+          console.log(`   [OK] Privacy Relay egress verified READY (ip=${rp.observedIpMasked || 'verified'}, port=${rp.activePort || 'default'}, authMode=${h.data.residentialAuthMode || 'NONE'}).`);
+          break;
+        }
+        if (!h.data.residentialProxySelected) break;
+      }
+      await new Promise(r => setTimeout(r, 800));
+    }
+  } catch (_) {}
+
   // [RC3.18 / Post-Rotation Hardening] Ensure background supervisor watchdog is active from canonical root
   ensureWatchdogSupervisor();
 

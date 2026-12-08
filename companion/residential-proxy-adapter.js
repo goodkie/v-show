@@ -220,26 +220,84 @@ async function verifyDnsAndIpv6Protection(timeoutMs = 2500) {
   };
 }
 
+function isDecodoGatewayHost(host) {
+  return /(\.|^)(decodo|smartproxy)\.com$/i.test(String(host || '').trim());
+}
+
+/**
+ * [RC38] Returns bounded sibling sticky/rotating fallback ports on the EXACT same authenticated
+ * Decodo/Smartproxy gateway when a single sticky residential peer drops (HTTP_522 / HTTP_502 / TIMEOUT).
+ * NEVER used on AUTH_FAILED (HTTP 407/401) or LEAK_TEST_FAILED (strict Fail-Closed).
+ */
+function buildDecodoFallbackPorts(cfg, explicitFallbackPorts = null) {
+  const primaryPort = Number(cfg && cfg.port);
+  const out = [];
+  const addPort = (p) => {
+    const n = Number(p);
+    if (Number.isInteger(n) && n >= 1 && n <= 65535 && n !== primaryPort && !out.includes(n)) {
+      out.push(n);
+    }
+  };
+  if (Array.isArray(explicitFallbackPorts) && explicitFallbackPorts.length > 0) {
+    for (const p of explicitFallbackPorts) addPort(p);
+    return out;
+  }
+  if (!isDecodoGatewayHost(cfg && cfg.host)) return out;
+  if (primaryPort >= 10001 && primaryPort <= 19999) {
+    // Try next 4 sibling sticky ports (wrapping within 10001..10010 if near top) + Decodo rotating port 10000
+    for (let offset = 1; offset <= 4; offset++) {
+      const candidate = primaryPort + offset <= 19999 ? (primaryPort + offset) : (10000 + offset);
+      addPort(candidate);
+    }
+    addPort(10000);
+  } else if (primaryPort === 10000) {
+    addPort(10001);
+    addPort(10002);
+  }
+  return out;
+}
+
+const TRANSIENT_UNREACHABLE_DETAILS = new Set([
+  'HTTP_502', 'HTTP_503', 'HTTP_522', 'HTTP_524', 'TIMEOUT', 'CONNECTION_CLOSED', 'ECONNRESET', 'EPIPE'
+]);
+
 /**
  * Probe a configured upstream.
  * @param {object} cfg {host,port,type,username,ca?}
- * @param {object} o {password, directIp, forbiddenIps[], target, targetCa, observe(fn)->ip, timeoutMs, verifyProtectionAndProvenance}
+ * @param {object} o {password, directIp, forbiddenIps[], target, targetCa, observe(fn)->ip, timeoutMs, verifyProtectionAndProvenance, fallbackPorts?}
  */
 async function probe(cfg, o = {}) {
   const v = validateConfig(cfg);
   if (!v.ok) return status(STATUS.UNCONFIGURED, v.reason);
   const target = o.target || { host: 'cloudflare.com', port: 443 };
   const timeoutMs = o.timeoutMs || 10000;
+  let activePort = Number(cfg.port);
   let c = await connectViaProxy(cfg, o.password, target, timeoutMs);
-  if (c.status !== STATUS.PROXY_READY && (c.detail === 'HTTP_502' || c.detail === 'HTTP_522' || c.detail === 'TIMEOUT' || c.detail === 'CONNECTION_CLOSED')) {
-    const maxRetries = 2;
-    for (let r = 1; r <= maxRetries && c.status !== STATUS.PROXY_READY; r++) {
-      await new Promise(res => setTimeout(res, 500 * r));
-      c = await connectViaProxy(cfg, o.password, target, timeoutMs);
+  if (c.status === STATUS.PROXY_UNREACHABLE && TRANSIENT_UNREACHABLE_DETAILS.has(c.detail)) {
+    // 1 quick retry on configured primary port
+    await new Promise(res => setTimeout(res, 400));
+    c = await connectViaProxy(cfg, o.password, target, timeoutMs);
+  }
+  // [RC38] Smart Dead-Sticky-Peer Failover: ONLY when primary port returns transient PROXY_UNREACHABLE
+  // (NEVER on AUTH_FAILED 407/401 — auth errors remain 100% strict Fail-Closed!)
+  if (c.status === STATUS.PROXY_UNREACHABLE && TRANSIENT_UNREACHABLE_DETAILS.has(c.detail)) {
+    const fallbackPorts = buildDecodoFallbackPorts(cfg, o.fallbackPorts);
+    for (const fbPort of fallbackPorts) {
+      const fbRes = await connectViaProxy({ ...cfg, port: fbPort }, o.password, target, Math.min(timeoutMs, 7000));
+      if (fbRes.status === STATUS.AUTH_FAILED) {
+        c = fbRes;
+        break;
+      }
+      if (fbRes.status === STATUS.PROXY_READY) {
+        c = fbRes;
+        activePort = fbPort;
+        break;
+      }
+      c = fbRes;
     }
   }
   if (c.status !== STATUS.PROXY_READY) {
-    let failExtra = {};
+    let failExtra = { activePort };
     if (c.upstreamError) failExtra.upstreamError = c.upstreamError;
     if (o.verifyProtectionAndProvenance) {
       const netProt = await verifyDnsAndIpv6Protection(2000);
@@ -249,11 +307,11 @@ async function probe(cfg, o = {}) {
     return status(c.status, c.detail, null, failExtra);
   }
   const observed = o.observe ? await o.observe(c.socket) : await observeIp(c.socket, target.host, timeoutMs, o.targetCa || cfg.targetCa);
-  if (!observed) return status(STATUS.PROXY_READY, 'IP_NOT_OBSERVED');
-  if (o.directIp && observed === o.directIp) return status(STATUS.LEAK_TEST_FAILED, 'EGRESS_EQUALS_DIRECT_IP', observed);
-  if ((o.forbiddenIps || []).includes(observed)) return status(STATUS.LEAK_TEST_FAILED, 'EGRESS_IS_FORBIDDEN_IP', observed);
+  if (!observed) return status(STATUS.PROXY_READY, 'IP_NOT_OBSERVED', null, { activePort });
+  if (o.directIp && observed === o.directIp) return status(STATUS.LEAK_TEST_FAILED, 'EGRESS_EQUALS_DIRECT_IP', observed, { activePort });
+  if ((o.forbiddenIps || []).includes(observed)) return status(STATUS.LEAK_TEST_FAILED, 'EGRESS_IS_FORBIDDEN_IP', observed, { activePort });
 
-  let extra = {};
+  let extra = { activePort };
   if (o.verifyProtectionAndProvenance && !isMockOrReservedTestIp(observed)) {
     const [asnProv, netProt] = await Promise.all([
       verifyAsnProvenance(observed, Math.min(timeoutMs, 4500)),
@@ -261,6 +319,7 @@ async function probe(cfg, o = {}) {
     ]);
     if (asnProv && asnProv.isDatacenterAsn) {
       return status(STATUS.LEAK_TEST_FAILED, 'EGRESS_IS_DATACENTER_ASN', observed, {
+        activePort,
         residentialVerified: false,
         asnProvenance: asnProv,
         dnsProtection: netProt.dnsProtection,
@@ -268,6 +327,7 @@ async function probe(cfg, o = {}) {
       });
     }
     extra = {
+      activePort,
       residentialVerified: Boolean(asnProv && asnProv.verified),
       asnProvenance: asnProv,
       dnsProtection: netProt.dnsProtection,
@@ -289,6 +349,9 @@ function status(s, detail, observedIp, extra = {}) {
     ipv6Protection: extra.ipv6Protection || 'UNKNOWN',
     checkedAt: new Date().toISOString()
   };
+  if (Number.isInteger(Number(extra.activePort)) && Number(extra.activePort) > 0) {
+    res.activePort = Number(extra.activePort);
+  }
   if (extra.asnProvenance) {
     res.asnProvenance = extra.asnProvenance;
   }
@@ -304,4 +367,4 @@ function maskIp(ip) {
   return `${p[0]}.${p[1]}.*.*`;
 }
 
-module.exports = { STATUS, validateConfig, connectViaProxy, observeIp, verifyAsnProvenance, verifyDnsAndIpv6Protection, probe, maskIp, status };
+module.exports = { STATUS, validateConfig, connectViaProxy, observeIp, verifyAsnProvenance, verifyDnsAndIpv6Protection, isDecodoGatewayHost, buildDecodoFallbackPorts, probe, maskIp, status };

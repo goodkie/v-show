@@ -418,6 +418,36 @@ function applyPersonalSeed({
         if (shouldRestorePoolFile(destPool)) {
           writeFileSafe(destPool, pr.egressPoolConfig, false);
           applied.push(`${tgt.label}/egress_pool_config.json`);
+        } else if (seedHasResAuth && seedPoolParsed && fs.existsSync(destPool)) {
+          // [RC38] Even on an existing PC that already had a username saved, sync the seed's authoritative
+          // residentialProxyConfig (host/port/type/username) & physicalGate.enabled=false so stale host/port never breaks!
+          try {
+            const curParsed = JSON.parse(fs.readFileSync(destPool, 'utf8')) || {};
+            const curRes = curParsed.residentialProxyConfig || {};
+            const needsSync = (
+              curRes.host !== seedResCfg.host ||
+              Number(curRes.port) !== Number(seedResCfg.port) ||
+              curRes.username !== seedResCfg.username ||
+              Boolean(curParsed.residentialDisabledByOwner) ||
+              !curParsed.residentialProxySelected
+            );
+            if (needsSync) {
+              const mergedPool = {
+                ...curParsed,
+                residentialProxySelected: Boolean(seedPoolParsed.residentialProxySelected),
+                residentialDisabledByOwner: false,
+                residentialProxyConfig: { ...seedResCfg },
+                physicalGate: { ...(curParsed.physicalGate || {}), enabled: false }
+              };
+              writeFileSafe(destPool, JSON.stringify(mergedPool, null, 2) + '\n', false);
+              applied.push(`${tgt.label}/egress_pool_config.json(res-synced)`);
+            } else {
+              skippedExisting.push(`${tgt.label}/egress_pool_config.json`);
+            }
+          } catch (_) {
+            writeFileSafe(destPool, pr.egressPoolConfig, false);
+            applied.push(`${tgt.label}/egress_pool_config.json`);
+          }
         } else {
           skippedExisting.push(`${tgt.label}/egress_pool_config.json`);
         }

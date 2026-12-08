@@ -1135,6 +1135,159 @@ async function main() {
     }
   });
 
+  // TEST 17: RC38 Decodo Dead-Sticky-Port Failover (HTTP 522 -> Fallback Port) + Strict HTTP 407 Fail-Closed
+  await runTest('17. RC38 Decodo dead sticky port (HTTP 522) auto-fails over to live port while HTTP 407 stays strict Fail-Closed', async () => {
+    const net = require('node:net');
+    const residentialAdapter = require(path.join(ROOT, 'companion', 'residential-proxy-adapter.js'));
+
+    const fbList = residentialAdapter.buildDecodoFallbackPorts({ host: 'us.decodo.com', port: 10001 });
+    assert.deepStrictEqual(fbList, [10002, 10003, 10004, 10005, 10000]);
+
+    let healthyHits = 0;
+    const startMockProxy = (responseHead) => new Promise((resolve) => {
+      const srv = net.createServer((sock) => {
+        sock.once('data', () => {
+          if (responseHead.includes('200')) healthyHits++;
+          sock.write(responseHead);
+        });
+      });
+      srv.listen(0, '127.0.0.1', () => resolve({ srv, port: srv.address().port }));
+    });
+
+    const dead522 = await startMockProxy('HTTP/1.1 522 Origin Connection Time-out\r\n\r\n');
+    const live200 = await startMockProxy('HTTP/1.1 200 Connection Established\r\n\r\n');
+    const auth407 = await startMockProxy('HTTP/1.1 407 Proxy Authentication Required\r\nX-Error-Message: Invalid credentials\r\n\r\n');
+
+    try {
+      // 1. Dead sticky port (522) automatically fails over to healthy fallback port
+      const okRes = await residentialAdapter.probe(
+        { host: '127.0.0.1', port: dead522.port, type: 'HTTP_PROXY', username: 'user-test' },
+        {
+          password: 'pass-test',
+          fallbackPorts: [live200.port],
+          timeoutMs: 3000,
+          verifyProtectionAndProvenance: false,
+          observe: async (sock) => { try { sock.destroy(); } catch (_) {} return '98.45.12.34'; }
+        }
+      );
+      assert.strictEqual(okRes.status, 'EGRESS_VERIFIED');
+      assert.strictEqual(okRes.sendAllowed, true);
+      assert.strictEqual(okRes.activePort, live200.port);
+
+      // 2. HTTP 407 AUTH_FAILED must NEVER hop to fallback port (strict Fail-Closed!)
+      const hitsBefore407 = healthyHits;
+      const fail407 = await residentialAdapter.probe(
+        { host: '127.0.0.1', port: auth407.port, type: 'HTTP_PROXY', username: 'user-test' },
+        {
+          password: 'wrong-pass',
+          fallbackPorts: [live200.port],
+          timeoutMs: 3000,
+          verifyProtectionAndProvenance: false,
+          observe: async (sock) => { try { sock.destroy(); } catch (_) {} return '98.45.12.34'; }
+        }
+      );
+      assert.strictEqual(fail407.status, 'AUTH_FAILED');
+      assert.strictEqual(fail407.sendAllowed, false);
+      assert.strictEqual(healthyHits, hitsBefore407, 'HTTP 407 MUST NEVER try fallback ports');
+    } finally {
+      dead522.srv.close();
+      live200.srv.close();
+      auth407.srv.close();
+    }
+  });
+
+  // TEST 18: RC38 REMOTE_EGRESS_REPAIR_REQUIRED Decodo Recovery (Zero Death Spiral), Single-Blip Grace, Seed Hygiene & Check IP Probe
+  await runTest('18. RC38 Eliminates REMOTE_EGRESS_REPAIR_REQUIRED death spiral, adds single-blip grace, cleans installer seed & wires Check IP probe', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc38_heal_'));
+    const ctrlPort = await getFreePort();
+    const proxyPort = await getFreePort();
+    const cfgPath = path.join(tmpDir, 'egress_pool_config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      version: '1.0.3',
+      nodes: [{ id: 'dead-do', host: '198.51.100.1', port: 8443, type: 'HTTPS_PROXY', active: true }],
+      residentialProxySelected: true,
+      residentialProxyConfig: { id: 'residential-upstream-primary', host: 'us.decodo.com', port: 10001, type: 'HTTP_PROXY', username: 'user-rc38' },
+      physicalGate: { enabled: false }
+    }, null, 2));
+
+    const svc = new PrivacyRelayService({
+      companionDir: tmpDir,
+      configFile: cfgPath,
+      tokenFile: path.join(tmpDir, '.control_token'),
+      controlPort: ctrlPort,
+      proxyPort,
+      disableAutoMigration: true,
+      enableContinuousHealthMonitor: false,
+      skipStartupResidentialProbe: true,
+      maxReconnectAttempts: 1,
+      reconnectBaseBackoffMs: 30,
+      reconnectMaxBackoffMs: 50
+    });
+    let shouldSucceed = false;
+    let probeCalls = 0;
+    svc.probeResidentialUpstream = async (opts = {}) => {
+      probeCalls++;
+      if (shouldSucceed) {
+        svc.residentialConsecutiveFailures = 0;
+        svc.activeResidentialPort = 10002;
+        svc.residentialProxyState = {
+          status: 'EGRESS_VERIFIED',
+          detail: 'OK',
+          activePort: 10002,
+          observedIp: '73.112.44.91',
+          observedIpMasked: '73.112.*.*',
+          residentialVerified: true,
+          sendAllowed: true,
+          checkedAt: new Date().toISOString()
+        };
+        return svc.residentialProxyState;
+      }
+      if (opts.preserveFreshOnSingleTransient && svc.isResidentialReadyNow() && svc.residentialConsecutiveFailures < 1) {
+        svc.residentialConsecutiveFailures++;
+        return { status: 'PROXY_UNREACHABLE', detail: 'HTTP_522', sendAllowed: false, transientGracePreserved: true };
+      }
+      svc.residentialConsecutiveFailures++;
+      svc.residentialProxyState = { status: 'PROXY_UNREACHABLE', detail: 'HTTP_522', sendAllowed: false, checkedAt: new Date().toISOString() };
+      return svc.residentialProxyState;
+    };
+
+    try {
+      await svc.start();
+      // Force service into REMOTE_EGRESS_REPAIR_REQUIRED (where old code got trapped probing dead DO node forever!)
+      svc.reconnectAttempt = 1;
+      shouldSucceed = true;
+      svc.scheduleSelfHealingReconnect('RESIDENTIAL_UPSTREAM_PROXY_UNREACHABLE');
+      assert.strictEqual(svc.lifecycleState, 'REMOTE_EGRESS_REPAIR_REQUIRED');
+      await new Promise(r => setTimeout(r, 140));
+      assert.strictEqual(svc.relayReady, true, 'Must recover from REMOTE_EGRESS_REPAIR_REQUIRED via Decodo keepalive');
+      assert.strictEqual(svc.lifecycleState, 'READY');
+      assert.strictEqual(svc.getEffectiveResidentialConfig().port, 10002);
+
+      // Single-blip grace window: strike 1 preserves relayReady=true; strike 2 fails closed
+      shouldSucceed = false;
+      const g1 = await svc.refreshActiveNodeHealth();
+      assert.strictEqual(g1.verified, true);
+      assert.strictEqual(g1.transientGrace, true);
+      assert.strictEqual(svc.relayReady, true, 'Strike 1 transient HTTP_522 must preserve fresh READY state');
+
+      const g2 = await svc.refreshActiveNodeHealth();
+      assert.strictEqual(g2.verified, false);
+      assert.strictEqual(svc.relayReady, false, 'Strike 2 consecutive failure MUST enforce Fail-Closed');
+
+      // Static contract checks for RC38 installer hygiene, migration sync, Check IP live probe & boot auto-connect
+      const ps1 = fs.readFileSync(path.join(ROOT, 'scripts', 'build_xpider_all5_suite_installer.ps1'), 'utf8');
+      assert.strictEqual(ps1.includes('"egress_pool_config.json"'), true, 'All-5 builder must exclude stale repo egress_pool_config.json');
+      assert.strictEqual(ps1.includes('".control_token"'), true, 'All-5 builder must exclude stale repo .control_token');
+      const pgJs = fs.readFileSync(path.join(ROOT, 'extension', 'modules', 'privacy-gateway.js'), 'utf8');
+      assert.strictEqual(pgJs.includes('async triggerRelayLiveProbe('), true, 'PrivacyGateway must expose triggerRelayLiveProbe for Check IP recovery');
+      const bgJs = fs.readFileSync(path.join(ROOT, 'extension', 'background.js'), 'utf8');
+      assert.strictEqual(bgJs.includes('Auto-connected fresh Chrome profile to verified Privacy Relay'), true, 'background.js must auto-connect fresh Chrome on boot when Relay is READY');
+    } finally {
+      await svc.stop().catch(() => {});
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

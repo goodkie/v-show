@@ -492,6 +492,38 @@
          * [RC3.60 .88 Directive #6497395270] Check Connection & Live Egress IP across all 5 routes
          * Throttled (~20-30s) unless force=true; race-safe async de-duplication.
          */
+        async triggerRelayLiveProbe(timeoutMs = 12000) {
+            try {
+                const ctrlPort = Number(this.config.relayControlPort || 18989);
+                if (!this.ephemeralRelayToken) {
+                    await this.fetchRelayControlToken().catch(() => {});
+                }
+                const token = this.ephemeralRelayToken || (this.config && this.config.relayControlToken) || '';
+                if (!token) return { success: false, reason: 'NO_CONTROL_TOKEN' };
+                const fetchFn = this._mockFetch || (typeof fetch === 'function' ? fetch : null);
+                if (!fetchFn) return { success: false, reason: 'FETCH_UNAVAILABLE' };
+                const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+                try {
+                    const resp = await fetchFn(`http://127.0.0.1:${ctrlPort}/probe`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': `Bearer ${token}`
+                        },
+                        body: JSON.stringify({}),
+                        ...(ctrl ? { signal: ctrl.signal } : {})
+                    });
+                    const data = await resp.json().catch(() => ({}));
+                    return { success: Boolean(resp && resp.ok && data && data.verified), httpStatus: resp ? resp.status : 0, data };
+                } finally {
+                    if (timer) clearTimeout(timer);
+                }
+            } catch (err) {
+                return { success: false, reason: (err && err.message) || 'PROBE_ERROR' };
+            }
+        }
+
         async checkLiveEgressIp(force = false) {
             const now = Date.now();
             if (!force && this.lastEgressMonitor && this._lastEgressCheckTime && (now - this._lastEgressCheckTime < 20000)) {
@@ -512,12 +544,30 @@
                         if (!this.ephemeralRelayToken) {
                             await this.fetchRelayControlToken();
                         }
-                        const relayStatusRes = await this.queryRelayStatus();
+                        let relayStatusRes = await this.queryRelayStatus();
                         if (relayStatusRes && relayStatusRes.success && relayStatusRes.status) {
                             companionStatusRaw = relayStatusRes.status;
                             companionMonitor = relayStatusRes.status.egressIpMonitor || null;
                             relayReady = Boolean(relayStatusRes.status.relayReady);
                             residentialSelected = Boolean(relayStatusRes.status.residentialProxySelected);
+
+                            // [RC38] When user explicitly clicks "Check IP" (force=true) and Decodo is
+                            // PROXY_UNREACHABLE / STALE / PROXY_READY (never on 407 AUTH_FAILED), trigger live POST /probe
+                            // so dead-sticky-port failover immediately recovers & re-verifies before running browser canary!
+                            const rawDecStatus = String((companionMonitor && companionMonitor.decodoResidential && companionMonitor.decodoResidential.status) || '');
+                            const isAuth407 = rawDecStatus === 'BLOCKED_HTTP_407' || rawDecStatus === 'AUTH_FAILED' || rawDecStatus.includes('407');
+                            if (force && residentialSelected && !relayReady && !isAuth407) {
+                                const liveProbe = await this.triggerRelayLiveProbe(12000);
+                                if (liveProbe) {
+                                    relayStatusRes = await this.queryRelayStatus();
+                                    if (relayStatusRes && relayStatusRes.success && relayStatusRes.status) {
+                                        companionStatusRaw = relayStatusRes.status;
+                                        companionMonitor = relayStatusRes.status.egressIpMonitor || null;
+                                        relayReady = Boolean(relayStatusRes.status.relayReady);
+                                        residentialSelected = Boolean(relayStatusRes.status.residentialProxySelected);
+                                    }
+                                }
+                            }
                         }
                     } catch (_) { }
 

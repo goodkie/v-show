@@ -79,7 +79,7 @@ try {
     $rc = Start-Process -FilePath "robocopy.exe" -ArgumentList @(
       $src, $dst, "/E",
       "/XD", ".git", "state", "logs", "tmp", "XPIDER_*", "unsubscribe-worker",
-      "/XF", "COMMIT_PROVENANCE.txt", ".local_credentials*", ".resend_*", ".ai_copy_*", ".email_*", ".gmail_*", ".suppressed_*", ".unsubscribe_*", "*.dpapi*", "*.log", "*.tmp",
+      "/XF", "COMMIT_PROVENANCE.txt", "egress_pool_config.json", ".control_token", ".private_egress_transaction.json", ".watchdog.lock", ".relay.lock", "privacy_relay.log", ".local_credentials*", ".resend_*", ".ai_copy_*", ".email_*", ".gmail_*", ".suppressed_*", ".unsubscribe_*", "*.dpapi*", "*.log", "*.tmp",
       "/NFL", "/NDL", "/NJH", "/NJS", "/NC", "/NS"
     ) -Wait -PassThru -NoNewWindow
     if ($rc.ExitCode -ge 8) { throw "robocopy failed for $sub (exit=$($rc.ExitCode))" }
@@ -91,7 +91,7 @@ try {
   $buildMetaJson = @{
     app = "XPIDER AutoForm Sender Pro"
     packageVersion = "7.1.0"
-    rcLabel = "RC37"
+    rcLabel = "RC38"
     manifestVersion = [string]$extManifestObj.version
     commitShort = $gitShort
     commitFull = $gitFull
@@ -122,7 +122,7 @@ try {
   )
   foreach ($s in $siblings) {
     $dstExt = Join-Path $suiteRoot $s.Folder
-    & $nodeExe $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc37" --rc-label "RC37" --commit-short $gitShort
+    & $nodeExe $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc38" --rc-label "RC38" --commit-short $gitShort
     if ($LASTEXITCODE -ne 0) { throw "PATCH_SIBLING_FAILED role=$($s.Role) exit=$LASTEXITCODE" }
   }
 

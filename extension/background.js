@@ -11442,7 +11442,37 @@ async function restoreCampaignState() {
                                 }
                             } else if (pg.config.transportMode === 'PRIVACY_RELAY') {
                                 console.log('[Boot] Privacy Relay configured — checking status and auto-recovering if offline...');
-                                pg.ensureRelayActive(true).catch(e => console.warn('[Boot] Relay auto-recovery non-fatal:', e.message));
+                                (async () => {
+                                    try {
+                                        await pg.ensureRelayActive(true);
+                                        let stRes = await pg.queryRelayStatus().catch(() => null);
+                                        let st = stRes && stRes.success ? stRes.status : null;
+                                        // [RC38 Zero-Touch New-PC Boot Auto-Connect]
+                                        // On a fresh Chrome profile, if Companion is running with Decodo selected but not yet verified
+                                        // (transient startup blip), trigger one live /probe (with Decodo sticky-port failover),
+                                        // and once relayReady=true automatically enforce 127.0.0.1:18988 without blocking foreign proxies.
+                                        if (st && !st.relayReady && st.residentialProxySelected && st.residentialProxy && st.residentialProxy.status !== 'AUTH_FAILED' && typeof pg.triggerRelayLiveProbe === 'function') {
+                                            await pg.triggerRelayLiveProbe(12000);
+                                            stRes = await pg.queryRelayStatus().catch(() => null);
+                                            st = stRes && stRes.success ? stRes.status : null;
+                                        }
+                                        if (st && st.relayReady && pg.config.keepPrivacyRelayEnforcedBetweenCampaigns !== false && typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && typeof chrome.proxy.settings.get === 'function') {
+                                            const relayHost = pg.config.relayHost || '127.0.0.1';
+                                            const relayProxyPort = Number(pg.config.relayProxyPort || 18988);
+                                            const ctrlPort = Number(pg.config.relayControlPort || 18989);
+                                            const curDetails = await new Promise((resGet) => {
+                                                try { chrome.proxy.settings.get({ incognito: false }, (d) => resGet(d || null)); } catch (_) { resGet(null); }
+                                            });
+                                            const cls = classifyProxyStateForControl(curDetails, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                                            if (!cls.blockingConflict && cls.ownershipStatus !== 'OWNED_RELAY' && cls.ownershipStatus !== 'SHARED_XPIDER_RELAY') {
+                                                await pg.applyManagedProxy('HTTPS_PROXY', relayHost, relayProxyPort, ['<-loopback>']);
+                                                console.log('[Boot] Auto-connected fresh Chrome profile to verified Privacy Relay 127.0.0.1:' + relayProxyPort);
+                                            }
+                                        }
+                                    } catch (bootAutoErr) {
+                                        console.warn('[Boot] Relay auto-recovery non-fatal:', bootAutoErr && bootAutoErr.message);
+                                    }
+                                })();
                             }
                         }
                     } catch (relayBootErr) {

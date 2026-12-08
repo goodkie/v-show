@@ -86,7 +86,7 @@ try {
   $extBuildMeta = @{
     app = "XPIDER AutoForm Sender Pro"
     packageVersion = "7.1.0"
-    rcLabel = "RC37"
+    rcLabel = "RC38"
     manifestVersion = $mf.version
     commitShort = $gitShort
     commitFull = $gitFull
