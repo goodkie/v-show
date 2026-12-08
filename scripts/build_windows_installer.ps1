@@ -83,6 +83,18 @@ try {
     builtAtUtc = (Get-Date).ToUniversalTime().ToString("o")
   } | ConvertTo-Json -Depth 4
   [System.IO.File]::WriteAllText((Join-Path $stageDir "RELEASE_PROVENANCE.json"), $prov + "`n", (New-Object System.Text.UTF8Encoding $false))
+  $extBuildMeta = @{
+    app = "XPIDER AutoForm Sender Pro"
+    packageVersion = "7.1.0"
+    rcLabel = "RC37"
+    manifestVersion = $mf.version
+    commitShort = $gitShort
+    commitFull = $gitFull
+    builtAtUtc = (Get-Date).ToUniversalTime().ToString("o")
+  } | ConvertTo-Json -Depth 3
+  [System.IO.File]::WriteAllText((Join-Path $stageDir "extension\build-meta.json"), $extBuildMeta + "`n", (New-Object System.Text.UTF8Encoding $false))
+  $extBuildMetaJs = "/* XPIDER Build Metadata — auto-stamped at build time (zero secrets) */`nglobalThis.XPIDER_BUILD_META = Object.freeze(" + $extBuildMeta + ");`n"
+  [System.IO.File]::WriteAllText((Join-Path $stageDir "extension\build-meta.js"), $extBuildMetaJs, (New-Object System.Text.UTF8Encoding $false))
 
   $readme = @"
 XPIDER AutoForm Sender Pro v7.1.0 — Windows 10/11 x64 Universal Package (UNSIGNED)

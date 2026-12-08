@@ -85,6 +85,22 @@ try {
     if ($rc.ExitCode -ge 8) { throw "robocopy failed for $sub (exit=$($rc.ExitCode))" }
   }
 
+  # 2b. Stamp live build-meta.json into staged AutoForm extension before mirroring to extensions_suite\01
+  $extManifestObj = Get-Content -Raw -Encoding UTF8 (Join-Path $stageDir "extension\manifest.json") | ConvertFrom-Json
+  $builtAtIso = (Get-Date).ToUniversalTime().ToString("o")
+  $buildMetaJson = @{
+    app = "XPIDER AutoForm Sender Pro"
+    packageVersion = "7.1.0"
+    rcLabel = "RC37"
+    manifestVersion = [string]$extManifestObj.version
+    commitShort = $gitShort
+    commitFull = $gitFull
+    builtAtUtc = $builtAtIso
+  } | ConvertTo-Json -Depth 3
+  [System.IO.File]::WriteAllText((Join-Path $stageDir "extension\build-meta.json"), $buildMetaJson + "`n", (New-Object System.Text.UTF8Encoding $false))
+  $buildMetaJs = "/* XPIDER Build Metadata — auto-stamped at build time (zero secrets) */`nglobalThis.XPIDER_BUILD_META = Object.freeze(" + $buildMetaJson + ");`n"
+  [System.IO.File]::WriteAllText((Join-Path $stageDir "extension\build-meta.js"), $buildMetaJs, (New-Object System.Text.UTF8Encoding $false))
+
   # 3. Build extensions_suite\01..05 (AutoForm Master + 4 hybrid-patched siblings, strictly non-destructive)
   $suiteRoot = Join-Path $stageDir "extensions_suite"
   New-Item -ItemType Directory -Path $suiteRoot -Force | Out-Null
@@ -106,7 +122,7 @@ try {
   )
   foreach ($s in $siblings) {
     $dstExt = Join-Path $suiteRoot $s.Folder
-    & $nodeExe $patcherJs --role $s.Role --source $s.Src --target $dstExt
+    & $nodeExe $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc37" --rc-label "RC37" --commit-short $gitShort
     if ($LASTEXITCODE -ne 0) { throw "PATCH_SIBLING_FAILED role=$($s.Role) exit=$LASTEXITCODE" }
   }
 

@@ -349,6 +349,18 @@ namespace XpiderSetup
                     log("SUITE_EXTENSION_DEPLOYED: " + targetSubDir);
                 }
             }
+            else
+            {
+                // Standalone GitHub updater EXE: keep existing All-5 Master folder synced without touching 02..05 or user data
+                string xpiderParent = Path.GetDirectoryName(installDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                string existingAutoFormSuiteDir = Path.Combine(xpiderParent ?? installDir, "Extensions", "01_XPIDER_AutoForm_Sender_Pro");
+                string standaloneExtSrc = Path.Combine(installDir, "extension");
+                if (Directory.Exists(existingAutoFormSuiteDir) && Directory.Exists(standaloneExtSrc))
+                {
+                    CopyDirectoryRecursive(standaloneExtSrc, existingAutoFormSuiteDir);
+                    log("SUITE_AUTOFORM_SYNCED: " + existingAutoFormSuiteDir);
+                }
+            }
 
             if (!skipRegistry)
             {

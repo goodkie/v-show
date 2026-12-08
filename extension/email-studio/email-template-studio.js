@@ -7472,7 +7472,20 @@ function createBuiltinRecipientManager() {
     });
   }
 
-  // ===== RC23: GitHub Official Release Auto-Updater Controller (Explicit Opt-In + SHA-256 Verified) =====
+  // ===== RC23 / RC37: Clear Studio Version Label + GitHub Official Release Auto-Updater =====
+  (() => {
+    try {
+      const lbl = el('studioVersionLabel');
+      const meta = (typeof globalThis !== 'undefined' && globalThis.XPIDER_BUILD_META) ? globalThis.XPIDER_BUILD_META : null;
+      if (!lbl || !meta || typeof meta !== 'object') return;
+      const pkgVer = String(meta.packageVersion || '7.1.0').replace(/^v/i, '');
+      const rc = String(meta.rcLabel || '').trim();
+      const sha = String(meta.commitShort || '').trim();
+      lbl.textContent = `v${pkgVer}${rc ? ` · ${rc}` : ''}${sha ? ` (${sha})` : ''}`;
+      if (meta.builtAtUtc) lbl.title = `Built: ${meta.builtAtUtc} | Commit: ${meta.commitFull || sha || 'dev'}`;
+    } catch (_) {}
+  })();
+
   let lastCheckedUpdateInfo = null;
 
   if (el('btnCloseAppUpdateBar')) {

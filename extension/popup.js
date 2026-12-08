@@ -12180,4 +12180,198 @@ if (typeof document !== 'undefined') {
     } else {
         setTimeout(checkStage0RecoveryBanner, 350);
     }
+
+    // [RC37] Top Side Panel Clear Version Display & GitHub Official Release Safe Updater
+    const initSidePanelVersionAndUpdater = () => {
+        const pill = document.getElementById('sidepanel-version-pill');
+        const checkBtn = document.getElementById('btn-sidepanel-check-update');
+        const panel = document.getElementById('sidepanel-update-panel');
+        const statusEl = document.getElementById('sidepanel-update-status');
+        const installBtn = document.getElementById('btn-sidepanel-install-update');
+        const releaseLink = document.getElementById('sidepanel-update-release-link');
+        const closeBtn = document.getElementById('btn-sidepanel-close-update');
+        if (!pill && !checkBtn) return;
+
+        let lastSidepanelUpdate = null;
+        let currentBuildMeta = null;
+
+        const renderVersionPill = (meta) => {
+            if (!meta || typeof meta !== 'object') return;
+            const pkgVer = String(meta.packageVersion || '7.1.0').replace(/^v/i, '');
+            const rc = String(meta.rcLabel || '').trim();
+            const sha = String(meta.commitShort || '').trim();
+            const display = `📦 v${pkgVer}${rc ? ` · ${rc}` : ''}${sha ? ` (${sha})` : ''}`;
+            if (pill) {
+                pill.textContent = display;
+                pill.title = `XPIDER AutoForm Sender Pro v${pkgVer}${rc ? ` ${rc}` : ''} | Commit: ${meta.commitFull || sha || 'dev'}${meta.builtAtUtc ? ` | Built: ${meta.builtAtUtc}` : ''}`;
+            }
+            const verTag = document.querySelector('.version-tag');
+            if (verTag && pkgVer) {
+                verTag.textContent = `v${pkgVer}`;
+            }
+        };
+
+        // 1. Hydrate synchronously from bundled build-meta.js (zero network, zero console error)
+        if (typeof globalThis !== 'undefined' && globalThis.XPIDER_BUILD_META && typeof globalThis.XPIDER_BUILD_META === 'object') {
+            currentBuildMeta = globalThis.XPIDER_BUILD_META;
+            renderVersionPill(currentBuildMeta);
+        }
+
+        const sendBgUpdateMsg = (msg, timeoutMs) => new Promise((resolve) => {
+            if (typeof chrome === 'undefined' || !chrome.runtime || typeof chrome.runtime.sendMessage !== 'function') {
+                return resolve({ ok: false, error: 'CHROME_RUNTIME_UNAVAILABLE' });
+            }
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (!settled) {
+                    settled = true;
+                    resolve({ ok: false, error: 'UPDATER_TIMEOUT' });
+                }
+            }, timeoutMs);
+            try {
+                chrome.runtime.sendMessage(msg, (res) => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    if (chrome.runtime && chrome.runtime.lastError) {
+                        return resolve({ ok: false, error: chrome.runtime.lastError.message || 'RUNTIME_ERROR' });
+                    }
+                    resolve(res || { ok: false, error: 'EMPTY_RESPONSE' });
+                });
+            } catch (err) {
+                if (!settled) {
+                    settled = true;
+                    clearTimeout(timer);
+                    resolve({ ok: false, error: (err && err.message) || 'SEND_ERROR' });
+                }
+            }
+        });
+
+        const setPanelClass = (kind) => {
+            if (!panel) return;
+            panel.classList.remove('is-ok', 'is-update', 'is-err');
+            if (kind) panel.classList.add(kind);
+        };
+
+        if (closeBtn && panel) {
+            closeBtn.addEventListener('click', () => {
+                panel.style.display = 'none';
+            });
+        }
+
+        if (checkBtn) {
+            checkBtn.addEventListener('click', async () => {
+                if (panel) panel.style.display = 'block';
+                setPanelClass('');
+                checkBtn.disabled = true;
+                const origBtnText = checkBtn.textContent;
+                checkBtn.textContent = '⏳ 확인 중...';
+                if (statusEl) statusEl.textContent = '⏳ GitHub 공식 릴리스(goodkie/v-show)에서 XPIDER 최신 버전을 확인하는 중...';
+                if (installBtn) installBtn.style.display = 'none';
+
+                try {
+                    const r = await sendBgUpdateMsg({ action: 'CHECK_APP_UPDATE', sidecarPort: 18990 }, 22000);
+                    if (!r || !r.ok || !r.data || !r.data.ok) {
+                        setPanelClass('is-err');
+                        const reason = (r && r.data && (r.data.message || r.data.reason)) || (r && r.error) || 'SIDECAR_OR_NETWORK_ERROR';
+                        if (statusEl) {
+                            statusEl.textContent = `❌ 업데이트 확인 실패: ${reason}\n• 로컬 Sidecar(18990) 실행 여부를 확인하거나 [🔗 GitHub 릴리스] 링크에서 직접 최신 버전을 확인해 주세요.`;
+                        }
+                        return;
+                    }
+                    const d = r.data;
+                    lastSidepanelUpdate = d;
+
+                    if (d.current && d.current.commitShort) {
+                        renderVersionPill({
+                            ...(currentBuildMeta || {}),
+                            packageVersion: d.current.packageVersion || (currentBuildMeta && currentBuildMeta.packageVersion) || '7.1.0',
+                            commitShort: d.current.commitShort,
+                            commitFull: d.current.commitFull || d.current.commitShort,
+                            builtAtUtc: d.current.builtAtUtc || (currentBuildMeta && currentBuildMeta.builtAtUtc) || ''
+                        });
+                    }
+
+                    const curSha = (d.current && d.current.commitShort) || (currentBuildMeta && currentBuildMeta.commitShort) || '알 수 없음';
+                    const curVer = (d.current && d.current.packageVersion) || '7.1.0';
+                    const lat = d.latest || {};
+                    const sizeMb = (lat.setupAsset && lat.setupAsset.size) ? `${(lat.setupAsset.size / (1024 * 1024)).toFixed(1)} MB` : '';
+                    const pubDate = lat.publishedAt ? String(lat.publishedAt).slice(0, 10) : '-';
+
+                    if (releaseLink && lat.htmlUrl && /^https:\/\/github\.com\/goodkie\/v-show\//i.test(lat.htmlUrl)) {
+                        releaseLink.href = lat.htmlUrl;
+                    }
+
+                    if (d.alreadyUpToDate) {
+                        setPanelClass('is-ok');
+                        if (statusEl) {
+                            statusEl.textContent = `✅ 현재 최신 버전입니다!\n• 설치 버전: v${curVer} (${curSha})\n• GitHub 최신: ${lat.tagName || '-'} (${pubDate})`;
+                        }
+                        if (installBtn) {
+                            installBtn.textContent = '🔁 최신 버전 재설치';
+                            installBtn.style.display = 'inline-block';
+                        }
+                    } else {
+                        setPanelClass('is-update');
+                        if (statusEl) {
+                            statusEl.textContent = `🆕 새 업데이트가 있습니다!\n• 현재: v${curVer} (${curSha}) → 최신: ${lat.tagName || '-'}\n• 파일: ${(lat.setupAsset && lat.setupAsset.name) || '-'}${sizeMb ? ` (${sizeMb})` : ''} · ${pubDate}\n• SHA-256 무결성 검증 통과 시에만 설치되며 기존 개인 설정·키는 100% 보존됩니다.`;
+                        }
+                        if (installBtn) {
+                            installBtn.textContent = `⬇️ ${lat.tagName || '최신 버전'} 안전 설치`;
+                            installBtn.style.display = 'inline-block';
+                        }
+                    }
+                } catch (err) {
+                    setPanelClass('is-err');
+                    if (statusEl) statusEl.textContent = `❌ 업데이트 확인 오류: ${(err && err.message) || String(err)}`;
+                } finally {
+                    checkBtn.disabled = false;
+                    checkBtn.textContent = origBtnText || '🔄 업데이트 확인';
+                }
+            });
+        }
+
+        if (installBtn) {
+            installBtn.addEventListener('click', async () => {
+                const targetTag = (lastSidepanelUpdate && lastSidepanelUpdate.latest && lastSidepanelUpdate.latest.tagName) || '';
+                const assetName = (lastSidepanelUpdate && lastSidepanelUpdate.latest && lastSidepanelUpdate.latest.setupAsset && lastSidepanelUpdate.latest.setupAsset.name) || 'XPIDER_V7.1.0_SETUP.exe';
+                const confirmMsg = `GitHub 공식 릴리스(${targetTag || '최신'})의 ${assetName} 파일을 다운로드하고 SHA-256 검증 후 설치할까요?\n\n• 기존 개인 API 키·Gmail OAuth·계정 목록·수신거부 원장(%LOCALAPPDATA%\\XPIDER\\Sidecar)은 100% 유지됩니다.\n• 설치 완료 후 chrome://extensions에서 새로고침(↻)을 한 번 눌러 주세요.`;
+                if (typeof window.confirm === 'function' && !window.confirm(confirmMsg)) return;
+
+                installBtn.disabled = true;
+                setPanelClass('');
+                if (statusEl) statusEl.textContent = `⏳ ${assetName} 다운로드 및 SHA-256 무결성 검증 중... (잠시만 기다려 주세요)`;
+
+                try {
+                    const r = await sendBgUpdateMsg({
+                        action: 'INSTALL_APP_UPDATE',
+                        sidecarPort: 18990,
+                        payload: { confirmInstall: true, tagName: targetTag, launchSilent: true }
+                    }, 130000);
+                    if (!r || !r.ok || !r.data || !r.data.ok) {
+                        setPanelClass('is-err');
+                        const reason = (r && r.data && (r.data.message || r.data.reason)) || (r && r.error) || 'INSTALL_FAILED';
+                        if (statusEl) statusEl.textContent = `❌ 업데이트 다운로드/설치 실패: ${reason}`;
+                        return;
+                    }
+                    const d = r.data;
+                    setPanelClass('is-ok');
+                    if (statusEl) {
+                        statusEl.textContent = `✅ ${d.message || '최신 버전 설치를 시작했습니다!'}\n• SHA-256 검증: ${String(d.verifiedSha256 || '').slice(0, 24)}...\n• 약 5초 후 chrome://extensions에서 XPIDER 확장의 새로고침(↻)을 눌러 반영하세요.`;
+                    }
+                } catch (err) {
+                    setPanelClass('is-err');
+                    if (statusEl) statusEl.textContent = `❌ 업데이트 설치 오류: ${(err && err.message) || String(err)}`;
+                } finally {
+                    installBtn.disabled = false;
+                }
+            });
+        }
+    };
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initSidePanelVersionAndUpdater);
+    } else {
+        initSidePanelVersionAndUpdater();
+    }
 }

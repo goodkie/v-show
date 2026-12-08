@@ -945,6 +945,196 @@ async function main() {
     assert.strictEqual(/probeProxyCanary\(canaryUrl,\s*7[05]00\)/.test(pgSrc), true, 'runPreflight must allow >=7000ms for residential canary');
   });
 
+  // TEST 15: RC37 Side Panel Clear Version Display + AutoForm Master Updater Hub (Trusted Sibling vs Rogue Fail-Closed)
+  await runTest('15. RC37 AutoForm side panel version bar, GET /app/update/current, & Master Updater Hub fail-closed checks', async () => {
+    const popupHtml = fs.readFileSync(path.join(ROOT, 'extension', 'popup.html'), 'utf8');
+    const popupJs = fs.readFileSync(path.join(ROOT, 'extension', 'popup.js'), 'utf8');
+    const bgCode = fs.readFileSync(path.join(ROOT, 'extension', 'background.js'), 'utf8');
+    const buildMeta = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension', 'build-meta.json'), 'utf8'));
+    const studioHtml = fs.readFileSync(path.join(ROOT, 'extension', 'email-studio', 'index.html'), 'utf8');
+
+    assert.strictEqual(popupHtml.includes('id="sidepanel-version-update-bar"'), true, 'popup.html missing top version/update bar');
+    assert.strictEqual(popupHtml.includes('id="sidepanel-version-pill"'), true, 'popup.html missing version pill');
+    assert.strictEqual(popupHtml.includes('id="btn-sidepanel-check-update"'), true, 'popup.html missing check-update button');
+    assert.strictEqual(popupHtml.includes('id="btn-sidepanel-install-update"'), true, 'popup.html missing install-update button');
+    assert.strictEqual(popupHtml.includes('id="build-provenance-badge"'), true, 'popup.html must preserve legacy provenance badge');
+    assert.strictEqual(studioHtml.includes('id="studioVersionLabel"'), true, 'email-studio/index.html missing dynamic version label');
+    assert.strictEqual(buildMeta.packageVersion, '7.1.0');
+    assert.strictEqual(popupJs.includes('initSidePanelVersionAndUpdater'), true);
+    assert.strictEqual(bgCode.includes("GET_APP_VERSION_INFO: '/app/update/current'"), true);
+
+    // VM runtime check of Master external updater endpoints
+    const extListeners = [];
+    const fetchedUrls = [];
+    const chromeMock = {
+      storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
+      proxy: { settings: { get: (_o, cb) => cb && cb({ levelOfControl: 'controllable_by_this_extension', value: { mode: 'system' } }), set: (_o, cb) => cb && cb(), clear: (_o, cb) => cb && cb() } },
+      privacy: { network: { webRTCIPHandlingPolicy: { set: (_d, cb) => cb && cb(), clear: (_d, cb) => cb && cb() }, networkPredictionEnabled: { set: (_d, cb) => cb && cb(), clear: (_d, cb) => cb && cb() } } },
+      runtime: {
+        id: SUITE_IDS.autoform,
+        lastError: null,
+        getManifest: () => ({ version: '7.0.0' }),
+        onMessage: { addListener: () => {} },
+        onMessageExternal: { addListener: (fn) => extListeners.push(fn) },
+        onInstalled: { addListener: () => {} },
+        onStartup: { addListener: () => {} },
+        sendMessage: (_id, _msg, cb) => cb && cb({}),
+        sendNativeMessage: (_host, _msg, cb) => cb && cb({ ok: true, token: 'mock_sidecar_token_1234567890abcdef' })
+      },
+      tabs: { onRemoved: { addListener: () => {} }, onUpdated: { addListener: () => {} }, query: (_q, cb) => cb && cb([]) },
+      windows: { onRemoved: { addListener: () => {} } },
+      alarms: { onAlarm: { addListener: () => {} }, create: () => {}, clear: () => {} },
+      webRequest: { onAuthRequired: { addListener: () => {} } },
+      action: { onClicked: { addListener: () => {} } },
+      sidePanel: { setPanelBehavior: () => Promise.resolve() },
+      declarativeNetRequest: { updateDynamicRules: () => Promise.resolve(), getDynamicRules: () => Promise.resolve([]) }
+    };
+    const sandbox = {
+      chrome: chromeMock,
+      importScripts: () => {},
+      fetch: async (url, opts) => {
+        const u = String(url);
+        fetchedUrls.push({ url: u, method: (opts && opts.method) || 'GET' });
+        if (u.endsWith('/app/update/current')) {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, current: { packageVersion: '7.1.0', commitShort: 'rc37test' } }) };
+        }
+        if (u.endsWith('/app/update/check')) {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, current: { packageVersion: '7.1.0', commitShort: 'old00001' }, latest: { tagName: 'v7.1.0-rc37-new99999', commitShort: 'new99999' }, updateAvailable: true, alreadyUpToDate: false }) };
+        }
+        if (u.endsWith('/app/update/install')) {
+          const parsedBody = JSON.parse(opts.body || '{}');
+          return { ok: true, status: 200, text: async () => JSON.stringify({ ok: Boolean(parsedBody.confirmInstall), verifiedSha256: 'a'.repeat(64), message: '설치 시작' }) };
+        }
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+      },
+      AbortController, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+      console: { log: () => {}, info: () => {}, debug: () => {}, warn: () => {}, error: () => {} },
+      URL, URLSearchParams, Date, Math, JSON, Object, Array, Set, Map, RegExp, Error, Promise, Number, String, Boolean
+    };
+    sandbox.self = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(bgCode, sandbox, { filename: 'background.js' });
+    const listener = extListeners[extListeners.length - 1];
+
+    // Trusted sibling GET_VERSION_INFO
+    const vResp = await new Promise((resolve) => {
+      listener({ action: 'XPIDER_COOP_GET_VERSION_INFO', protocol: 'XPIDER_COOP_PROXY_V1' }, { id: SUITE_IDS.gmaps }, resolve);
+    });
+    assert.strictEqual(vResp.ok, true);
+    assert.strictEqual(vResp.current.commitShort, 'rc37test');
+    assert.strictEqual(vResp.handledByMaster, true);
+
+    // Trusted sibling CHECK_UPDATE
+    const cResp = await new Promise((resolve) => {
+      listener({ action: 'XPIDER_COOP_CHECK_UPDATE', protocol: 'XPIDER_COOP_PROXY_V1' }, { id: SUITE_IDS.bizfinder }, resolve);
+    });
+    assert.strictEqual(cResp.ok, true);
+    assert.strictEqual(cResp.updateAvailable, true);
+    assert.strictEqual(cResp.latest.tagName, 'v7.1.0-rc37-new99999');
+
+    // Trusted sibling INSTALL_UPDATE without confirmInstall === true MUST fail-closed
+    const noConfirmResp = await new Promise((resolve) => {
+      listener({ action: 'XPIDER_COOP_INSTALL_UPDATE', protocol: 'XPIDER_COOP_PROXY_V1' }, { id: SUITE_IDS.crawler }, resolve);
+    });
+    assert.strictEqual(noConfirmResp.ok, false);
+    assert.strictEqual(noConfirmResp.reason, 'UPDATE_CONFIRMATION_REQUIRED');
+
+    // Trusted sibling INSTALL_UPDATE WITH confirmInstall === true succeeds
+    const instResp = await new Promise((resolve) => {
+      listener({ action: 'XPIDER_COOP_INSTALL_UPDATE', protocol: 'XPIDER_COOP_PROXY_V1', confirmInstall: true, tagName: 'v7.1.0-rc37-new99999' }, { id: SUITE_IDS.bingmaps }, resolve);
+    });
+    assert.strictEqual(instResp.ok, true);
+    assert.strictEqual(instResp.verifiedSha256.length, 64);
+
+    // Rogue unknown 6th extension MUST be blocked on updater actions
+    const rogueResp = await new Promise((resolve) => {
+      listener({ action: 'XPIDER_COOP_CHECK_UPDATE', protocol: 'XPIDER_COOP_PROXY_V1' }, { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }, resolve);
+    });
+    assert.strictEqual(rogueResp.ok, false);
+    assert.strictEqual(rogueResp.error, 'UNAUTHORIZED_SENDER');
+
+    // Real EmailTestSidecar GET /app/update/current local-only endpoint check
+    const { EmailTestSidecar } = require(path.join(ROOT, 'companion', 'email-test-sidecar.js'));
+    const tmpSidecar = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc37_sidecar_'));
+    const scPort = await getFreePort();
+    fs.writeFileSync(path.join(tmpSidecar, 'RELEASE_PROVENANCE.json'), JSON.stringify({ packageVersion: '7.1.0', commitShort: 'beef1234' }), 'utf8');
+    const sidecar = new EmailTestSidecar({
+      trustedTestMode: true,
+      port: scPort,
+      stateDir: tmpSidecar,
+      token: 'test_rc37_sidecar_tok_1234567890'
+    });
+    sidecar.appUpdater.appRoot = tmpSidecar;
+    try {
+      await sidecar.start();
+      const curRes = await httpReq({
+        port: scPort,
+        path: '/app/update/current',
+        headers: { Authorization: 'Bearer test_rc37_sidecar_tok_1234567890' }
+      });
+      assert.strictEqual(curRes.status, 200);
+      assert.strictEqual(curRes.json.ok, true);
+      assert.strictEqual(curRes.json.current.commitShort, 'beef1234');
+    } finally {
+      await sidecar.stop().catch(() => {});
+      fs.rmSync(tmpSidecar, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 16: RC37 Non-Destructive Sibling Version Bar Injection (Root + Subdir HTML) & XpiderSetup.cs AutoForm Sync
+  await runTest('16. RC37 Sibling patcher injects CSP-safe version bar into root & subdir HTML without mutating source', async () => {
+    const tmpStage = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc37_vbar_'));
+    try {
+      // Synthetic BizFinder fixture with sidePanel/panel.html (subdirectory) + UTF-8 BOM
+      const synBizSrc = path.join(tmpStage, 'syn_biz_src');
+      fs.mkdirSync(path.join(synBizSrc, 'sidePanel'), { recursive: true });
+      const origBizHtml = '\uFEFF<!doctype html><html><body><div>BizFinder</div></body></html>\n';
+      fs.writeFileSync(path.join(synBizSrc, 'manifest.json'), '\uFEFF' + JSON.stringify({
+        manifest_version: 3,
+        name: 'BizFinder Pro',
+        version: '3.2.0',
+        side_panel: { default_path: 'sidePanel/panel.html' },
+        background: { service_worker: 'background.js' }
+      }, null, 2), 'utf8');
+      fs.writeFileSync(path.join(synBizSrc, 'background.js'), 'console.log("biz");\n', 'utf8');
+      fs.writeFileSync(path.join(synBizSrc, 'sidePanel', 'panel.html'), origBizHtml, 'utf8');
+
+      const bizOut = path.join(tmpStage, 'biz_out');
+      const bizRes = patchStagedSiblingExtension({
+        role: 'bizfinder',
+        sourceExtDir: synBizSrc,
+        targetExtDir: bizOut,
+        suiteVersion: 'v7.1.0-rc37',
+        rcLabel: 'RC37',
+        commitShort: 'abcd1234'
+      });
+      assert.strictEqual(bizRes.ok, true);
+      assert.strictEqual(bizRes.versionBarInjected, true);
+      assert.strictEqual(bizRes.versionBarScriptSrc, '../modules/xpider-suite-version-bar.js');
+
+      const patchedBizHtml = fs.readFileSync(path.join(bizOut, 'sidePanel', 'panel.html'), 'utf8');
+      assert.strictEqual(patchedBizHtml.includes('<script src="../modules/xpider-suite-version-bar.js"></script>'), true);
+      const bizMeta = JSON.parse(fs.readFileSync(path.join(bizOut, 'suite-meta.json'), 'utf8'));
+      assert.strictEqual(bizMeta.commitShort, 'abcd1234');
+      assert.strictEqual(bizMeta.masterExtensionId, SUITE_IDS.autoform);
+      assert.strictEqual(bizMeta.appShortName, 'BizFinder');
+
+      const barSrc = fs.readFileSync(path.join(bizOut, 'modules', 'xpider-suite-version-bar.js'), 'utf8');
+      assert.strictEqual(/onclick\s*=|eval\s*\(/i.test(barSrc), false, 'Version bar must be 100% MV3 CSP-safe');
+      new vm.Script(barSrc, { filename: 'xpider-suite-version-bar.js' });
+
+      // Confirm source fixture remained 100% untouched
+      assert.strictEqual(fs.readFileSync(path.join(synBizSrc, 'sidePanel', 'panel.html'), 'utf8'), origBizHtml);
+
+      // Verify XpiderSetup.cs syncs Extensions\01_XPIDER_AutoForm_Sender_Pro on standalone update
+      const cs = fs.readFileSync(SETUP_CS_PATH, 'utf8');
+      assert.strictEqual(cs.includes('01_XPIDER_AutoForm_Sender_Pro'), true);
+      assert.strictEqual(cs.includes('SUITE_AUTOFORM_SYNCED'), true);
+    } finally {
+      fs.rmSync(tmpStage, { recursive: true, force: true });
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

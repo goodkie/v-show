@@ -20,6 +20,13 @@ const SUITE_IDS = Object.freeze({
   bizfinder: 'bmblbofjlnicclobmkneinmlndfomcph'
 });
 
+const SIBLING_SHORT_NAMES = Object.freeze({
+  gmaps: 'GMaps',
+  bingmaps: 'BingMaps',
+  crawler: 'Crawler',
+  bizfinder: 'BizFinder'
+});
+
 // Deterministic RSA-2048 SPKI public key (NOT a secret) pinning BizFinder Pro to bmblbofjlnicclobmkneinmlndfomcph
 const BIZFINDER_PINNED_PUBLIC_KEY =
   'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoP9aHxRDvJbshPKpELzbfSQT+8S49uKwIOvS/8bkpNE6aS9opYbjra/aLFA7Do1pYfcK0n+Tg67WBFHKrmzqcqNLD1bNeXy1OIxNTZrwH8mPChk/8l4JSO5kSGXh1FggZuc94uChur5+5NpY+ul2HJm54DVXzCFhxdq0391fv/qLmJKbj3mnuxJ/a5EigjKUd5NKOaw4Tfzk9rnvZT+IGaUjTFBwDQ4yMDRD+6Rcga0z2dYQFNh4N3kfHvK4ltu4d/J7NH5StDpcQIaZu6TKNbGP9Dh4UIH9zeuAWi3PCOucW5S5RkIeWpNec3iPknBlWnsV87SEPCHFsC1s5PG+9QIDAQAB';
@@ -52,7 +59,12 @@ function patchStagedSiblingExtension({
   role,
   sourceExtDir,
   targetExtDir,
-  bridgeSourcePath = path.join(__dirname, 'xpider-coop-proxy-bridge.js')
+  bridgeSourcePath = path.join(__dirname, 'xpider-coop-proxy-bridge.js'),
+  versionBarSourcePath = path.join(__dirname, 'xpider-suite-version-bar.js'),
+  suiteVersion = 'v7.1.0-rc37',
+  rcLabel = 'RC37',
+  commitShort = '',
+  builtAtUtc = new Date().toISOString()
 }) {
   if (!role || !SUITE_IDS[role] || role === 'autoform') {
     throw new Error(`INVALID_SIBLING_ROLE: ${role}`);
@@ -62,6 +74,9 @@ function patchStagedSiblingExtension({
   }
   if (!fs.existsSync(bridgeSourcePath)) {
     throw new Error(`BRIDGE_SOURCE_NOT_FOUND: ${bridgeSourcePath}`);
+  }
+  if (!fs.existsSync(versionBarSourcePath)) {
+    throw new Error(`VERSION_BAR_SOURCE_NOT_FOUND: ${versionBarSourcePath}`);
   }
 
   // 1. Copy clean sibling extension into target staging directory (source remains 100% untouched!)
@@ -75,7 +90,9 @@ function patchStagedSiblingExtension({
   if (!fs.existsSync(manifestPath)) {
     throw new Error(`MANIFEST_MISSING: ${manifestPath}`);
   }
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  let manifestRaw = fs.readFileSync(manifestPath, 'utf8');
+  if (manifestRaw.charCodeAt(0) === 0xFEFF) manifestRaw = manifestRaw.slice(1);
+  const manifest = JSON.parse(manifestRaw);
   const expectedId = SUITE_IDS[role];
 
   if (role === 'bizfinder' && !manifest.key) {
@@ -129,6 +146,56 @@ function patchStagedSiblingExtension({
   // Validate patched background.js syntax
   new vm.Script(bgCode, { filename: `${role}/${swRel}` });
 
+  // 5. [RC37] Copy modules/xpider-suite-version-bar.js + suite-meta.json & inject <script> into side panel HTML
+  const suiteMeta = {
+    appRole: role,
+    appShortName: SIBLING_SHORT_NAMES[role] || role,
+    appName: String(manifest.name || ''),
+    appVersion: String(manifest.version || ''),
+    suiteVersion: String(suiteVersion || 'v7.1.0-rc37'),
+    rcLabel: String(rcLabel || 'RC37'),
+    commitShort: String(commitShort || '').trim().toLowerCase(),
+    builtAtUtc: String(builtAtUtc || new Date().toISOString()),
+    masterExtensionId: SUITE_IDS.autoform,
+    releasesUrl: 'https://github.com/goodkie/v-show/releases'
+  };
+  fs.writeFileSync(path.join(targetExtDir, 'suite-meta.json'), JSON.stringify(suiteMeta, null, 2) + '\n', 'utf8');
+
+  const versionBarDestPath = path.join(modulesDir, 'xpider-suite-version-bar.js');
+  const rawVersionBarCode = fs.readFileSync(versionBarSourcePath, 'utf8');
+  const stampedVersionBarCode = `/* Auto-stamped XPIDER Suite Meta */\nglobalThis.__XPIDER_SUITE_META = Object.freeze(${JSON.stringify(suiteMeta)});\n` + rawVersionBarCode;
+  fs.writeFileSync(versionBarDestPath, stampedVersionBarCode, 'utf8');
+  new vm.Script(stampedVersionBarCode, { filename: 'xpider-suite-version-bar.js' });
+
+  const panelHtmlRelRaw = (manifest.side_panel && manifest.side_panel.default_path)
+    || (manifest.action && manifest.action.default_popup)
+    || '';
+  const panelHtmlRel = String(panelHtmlRelRaw || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  let versionBarInjected = false;
+  let versionBarScriptSrc = '';
+  if (panelHtmlRel) {
+    const panelHtmlPath = path.join(targetExtDir, panelHtmlRel);
+    if (!fs.existsSync(panelHtmlPath)) {
+      throw new Error(`PANEL_HTML_MISSING (${role}): ${panelHtmlPath}`);
+    }
+    const panelDirPosix = path.posix.dirname(panelHtmlRel);
+    versionBarScriptSrc = (panelDirPosix === '.' || panelDirPosix === '')
+      ? 'modules/xpider-suite-version-bar.js'
+      : path.posix.relative(panelDirPosix, 'modules/xpider-suite-version-bar.js');
+    let html = fs.readFileSync(panelHtmlPath, 'utf8');
+    if (html.charCodeAt(0) === 0xFEFF) html = html.slice(1);
+    if (!html.includes('xpider-suite-version-bar.js')) {
+      const scriptTag = `  <script src="${versionBarScriptSrc}"></script>\n`;
+      if (/<\/body>/i.test(html)) {
+        html = html.replace(/<\/body>/i, (m) => `${scriptTag}${m}`);
+      } else {
+        html += `\n${scriptTag}`;
+      }
+      fs.writeFileSync(panelHtmlPath, html, 'utf8');
+    }
+    versionBarInjected = true;
+  }
+
   return {
     ok: true,
     role,
@@ -137,7 +204,10 @@ function patchStagedSiblingExtension({
     extensionId: actualId,
     peerCount: mergedIds.length,
     targetExtDir,
-    serviceWorker: swRel
+    serviceWorker: swRel,
+    panelHtml: panelHtmlRel,
+    versionBarInjected,
+    versionBarScriptSrc
   };
 }
 
@@ -150,9 +220,19 @@ if (require.main === module) {
   const role = getArg('--role');
   const src = getArg('--source');
   const dst = getArg('--target');
+  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc37';
+  const rcLabel = getArg('--rc-label') || 'RC37';
+  const commitShort = getArg('--commit-short') || '';
   try {
-    const res = patchStagedSiblingExtension({ role, sourceExtDir: src, targetExtDir: dst });
-    console.log(`SIBLING_PATCHED role=${res.role} id=${res.extensionId} ver=${res.version} peers=${res.peerCount}`);
+    const res = patchStagedSiblingExtension({
+      role,
+      sourceExtDir: src,
+      targetExtDir: dst,
+      suiteVersion,
+      rcLabel,
+      commitShort
+    });
+    console.log(`SIBLING_PATCHED role=${res.role} id=${res.extensionId} ver=${res.version} peers=${res.peerCount} versionBar=${res.versionBarInjected}(${res.versionBarScriptSrc})`);
     process.exit(0);
   } catch (err) {
     console.error(`[SIBLING_PATCH_ERROR] ${err.message}`);

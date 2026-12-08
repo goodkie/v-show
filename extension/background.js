@@ -5137,6 +5137,7 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
         case 'PAUSE_GMAIL_WEB_COMPOSE_QUEUE':
         case 'REMOVE_GMAIL_WEB_COMPOSE_ITEM':
         case 'RESET_GMAIL_WEB_COMPOSE_HISTORY':
+        case 'GET_APP_VERSION_INFO':
         case 'CHECK_APP_UPDATE':
         case 'INSTALL_APP_UPDATE': {
             (async () => {
@@ -5259,6 +5260,7 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                         PAUSE_GMAIL_WEB_COMPOSE_QUEUE: '/email/gmail/web-compose/queue/pause',
                         REMOVE_GMAIL_WEB_COMPOSE_ITEM: '/email/gmail/web-compose/queue/remove',
                         RESET_GMAIL_WEB_COMPOSE_HISTORY: '/email/gmail/web-compose/history/reset',
+                        GET_APP_VERSION_INFO: '/app/update/current',
                         CHECK_APP_UPDATE: '/app/update/check',
                         INSTALL_APP_UPDATE: '/app/update/install'
                     };
@@ -11754,6 +11756,108 @@ async function broadcastCooperativeProxyRelease(reason = 'USER_DISCONNECT', pg =
     };
 }
 
+async function callLocalEmailSidecarForUpdater(action, { port = 18990, payload = null, timeoutMs = 20000 } = {}) {
+    const routeTable = {
+        GET_APP_VERSION_INFO: { method: 'GET', path: '/app/update/current' },
+        CHECK_APP_UPDATE: { method: 'GET', path: '/app/update/check' },
+        INSTALL_APP_UPDATE: { method: 'POST', path: '/app/update/install' }
+    };
+    const spec = routeTable[action];
+    if (!spec) {
+        return { ok: false, httpStatus: 400, data: { ok: false, reason: 'UNKNOWN_UPDATER_ACTION' }, error: 'UNKNOWN_UPDATER_ACTION' };
+    }
+    const ctrlPort = (Number.isInteger(Number(port)) && Number(port) >= 1024 && Number(port) <= 65535) ? Number(port) : 18990;
+    const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+    if (pg && typeof pg.ensureLoopbackPortBypass === 'function') {
+        await Promise.race([
+            pg.ensureLoopbackPortBypass(ctrlPort).catch(() => null),
+            new Promise(r => setTimeout(r, 1500))
+        ]);
+    }
+    const pairTok = async (forceRefresh = false) => {
+        if (!forceRefresh && globalThis.__xpiderPairedSidecarToken) {
+            return globalThis.__xpiderPairedSidecarToken;
+        }
+        if (typeof chrome === 'undefined' || !chrome.runtime || typeof chrome.runtime.sendNativeMessage !== 'function') {
+            return null;
+        }
+        return await new Promise((resolve) => {
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (!settled) { settled = true; resolve(null); }
+            }, 6000);
+            try {
+                chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN', port: ctrlPort, ensureRunning: true }, (res) => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    if (chrome.runtime && chrome.runtime.lastError) return resolve(null);
+                    if (res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
+                        globalThis.__xpiderPairedSidecarToken = res.token.trim();
+                        return resolve(globalThis.__xpiderPairedSidecarToken);
+                    }
+                    resolve(null);
+                });
+            } catch (_) {
+                if (!settled) { settled = true; clearTimeout(timer); resolve(null); }
+            }
+        });
+    };
+    let token = await pairTok(false);
+    const url = `http://127.0.0.1:${ctrlPort}${spec.path}`;
+    const isPost = spec.method === 'POST';
+    const doFetch = async (tok) => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+            return await fetch(url, {
+                method: spec.method,
+                headers: {
+                    ...(isPost ? { 'Content-Type': 'application/json' } : {}),
+                    ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
+                },
+                ...(isPost ? { body: JSON.stringify(payload || {}) } : {}),
+                signal: ctrl.signal
+            });
+        } finally {
+            clearTimeout(timer);
+        }
+    };
+    try {
+        let resp = null;
+        try {
+            resp = await doFetch(token);
+        } catch (firstErr) {
+            const isTimeout = firstErr && (firstErr.name === 'AbortError' || /abort|timeout/i.test(firstErr.message || ''));
+            if (!isTimeout && typeof ensureEmailSidecarStarted === 'function') {
+                globalThis.__xpiderPairedSidecarToken = null;
+                await ensureEmailSidecarStarted(ctrlPort, `coop_${action}`).catch(() => {});
+                token = globalThis.__xpiderPairedSidecarToken || await pairTok(true);
+                resp = await doFetch(token);
+            } else {
+                throw firstErr;
+            }
+        }
+        if (resp.status === 401) {
+            globalThis.__xpiderPairedSidecarToken = null;
+            token = await pairTok(true);
+            if (token) resp = await doFetch(token);
+        }
+        const rawText = await resp.text().catch(() => '');
+        let data = {};
+        try { data = rawText ? JSON.parse(rawText) : {}; } catch (_) { data = {}; }
+        return { ok: resp.ok, httpStatus: resp.status, data, error: resp.ok ? null : (data.message || data.reason || `HTTP_${resp.status}`) };
+    } catch (err) {
+        const isTimeout = err && (err.name === 'AbortError' || /abort|timeout/i.test(err.message || ''));
+        return {
+            ok: false,
+            httpStatus: 0,
+            data: { ok: false, reason: isTimeout ? 'SIDECAR_TIMEOUT' : 'SIDECAR_UNREACHABLE' },
+            error: isTimeout ? `SIDECAR_FETCH_TIMEOUT (${action})` : ((err && err.message) || 'SIDECAR_UNREACHABLE')
+        };
+    }
+}
+
 function handleExternalCooperativeProxyMessage(request, sender, sendResponse) {
     if (!request || typeof request !== 'object') return false;
     const allowedActions = [
@@ -11761,7 +11865,10 @@ function handleExternalCooperativeProxyMessage(request, sender, sendResponse) {
         'XPIDER_COOP_PROXY_PING',
         'XPIDER_COOP_PROXY_CONNECT',
         'XPIDER_COOP_PROXY_DISCONNECT',
-        'XPIDER_COOP_PROXY_STATUS'
+        'XPIDER_COOP_PROXY_STATUS',
+        'XPIDER_COOP_GET_VERSION_INFO',
+        'XPIDER_COOP_CHECK_UPDATE',
+        'XPIDER_COOP_INSTALL_UPDATE'
     ];
     if (!allowedActions.includes(request.action)) {
         return false;
@@ -11772,6 +11879,71 @@ function handleExternalCooperativeProxyMessage(request, sender, sendResponse) {
     if (!senderId || !XPIDER_COOP_EXT_ID_REGEX.test(senderId) || senderId === selfId) {
         sendResponse({ ok: false, released: false, error: 'UNAUTHORIZED_SENDER' });
         return false;
+    }
+
+    // [RC37 Suite Master Updater Hub] Strictly allow ONLY the 4 trusted sibling suite extensions
+    if (
+        request.action === 'XPIDER_COOP_GET_VERSION_INFO' ||
+        request.action === 'XPIDER_COOP_CHECK_UPDATE' ||
+        request.action === 'XPIDER_COOP_INSTALL_UPDATE'
+    ) {
+        if (!XPIDER_COOP_SUITE_PEER_IDS.includes(senderId)) {
+            sendResponse({ ok: false, error: 'UNAUTHORIZED_SENDER', reason: 'NOT_TRUSTED_XPIDER_SIBLING' });
+            return false;
+        }
+        if (request.action === 'XPIDER_COOP_INSTALL_UPDATE' && request.confirmInstall !== true) {
+            sendResponse({
+                ok: false,
+                reason: 'UPDATE_CONFIRMATION_REQUIRED',
+                message: '명시적 설치 동의(confirmInstall=true)가 필요합니다.',
+                handledByMaster: true,
+                masterId: selfId
+            });
+            return false;
+        }
+        (async () => {
+            try {
+                const reqPort = Number(request.sidecarPort);
+                const ctrlPort = (Number.isInteger(reqPort) && reqPort >= 1024 && reqPort <= 65535) ? reqPort : 18990;
+                const actionMap = {
+                    XPIDER_COOP_GET_VERSION_INFO: { act: 'GET_APP_VERSION_INFO', timeoutMs: 8000, payload: null },
+                    XPIDER_COOP_CHECK_UPDATE: { act: 'CHECK_APP_UPDATE', timeoutMs: 20000, payload: null },
+                    XPIDER_COOP_INSTALL_UPDATE: {
+                        act: 'INSTALL_APP_UPDATE',
+                        timeoutMs: 120000,
+                        payload: {
+                            confirmInstall: true,
+                            tagName: String(request.tagName || '').trim(),
+                            launchSilent: request.launchSilent !== false
+                        }
+                    }
+                };
+                const mapped = actionMap[request.action];
+                const res = await callLocalEmailSidecarForUpdater(mapped.act, {
+                    port: ctrlPort,
+                    payload: mapped.payload,
+                    timeoutMs: mapped.timeoutMs
+                });
+                const d = (res && res.data && typeof res.data === 'object') ? res.data : {};
+                sendResponse({
+                    ...d,
+                    ok: Boolean(res && res.ok && d.ok),
+                    httpStatus: res ? res.httpStatus : 0,
+                    error: (res && res.ok && d.ok) ? null : (d.message || d.reason || (res && res.error) || 'SIDECAR_UPDATER_ERROR'),
+                    handledByMaster: true,
+                    masterId: selfId,
+                    protocol: XPIDER_COOP_PROXY_PROTOCOL
+                });
+            } catch (err) {
+                sendResponse({
+                    ok: false,
+                    error: (err && err.message) || 'MASTER_UPDATER_FAILED',
+                    handledByMaster: true,
+                    masterId: selfId
+                });
+            }
+        })();
+        return true;
     }
 
     if (request.action === 'XPIDER_COOP_PROXY_PING') {

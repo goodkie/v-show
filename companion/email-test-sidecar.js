@@ -1621,6 +1621,13 @@ class EmailTestSidecar {
           return;
         }
 
+        if (pathname === '/app/update/current' && req.method === 'GET') {
+          const current = this.appUpdater.getCurrentVersionInfo();
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, statusCode: 200, current }));
+          return;
+        }
+
         if (pathname === '/app/update/check' && req.method === 'GET') {
           this.appUpdater.checkForUpdates({ includePrereleases: true }).then((out) => {
             this._recordDiag(out.ok ? 'INFO' : 'WARN', 'APP_UPDATER', 'CHECK', {
