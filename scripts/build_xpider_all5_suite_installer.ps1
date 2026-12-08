@@ -91,7 +91,7 @@ try {
   $buildMetaJson = @{
     app = "XPIDER AutoForm Sender Pro"
     packageVersion = "7.1.0"
-    rcLabel = "RC40"
+    rcLabel = "RC41"
     manifestVersion = [string]$extManifestObj.version
     commitShort = $gitShort
     commitFull = $gitFull
@@ -122,7 +122,7 @@ try {
   )
   foreach ($s in $siblings) {
     $dstExt = Join-Path $suiteRoot $s.Folder
-    & $nodeExe $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc40" --rc-label "RC40" --commit-short $gitShort
+    & $nodeExe $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc41" --rc-label "RC41" --commit-short $gitShort
     if ($LASTEXITCODE -ne 0) { throw "PATCH_SIBLING_FAILED role=$($s.Role) exit=$LASTEXITCODE" }
   }
 
@@ -161,7 +161,7 @@ try {
   $prov = @{
     app = "XPIDER All-5 Hybrid Proxy Suite Installer"
     packageVersion = "7.1.0-all5"
-    rcLabel = "RC40"
+    rcLabel = "RC41"
     commitFull = $gitFull
     commitShort = $gitShort
     bundledNodeVersion = $nodeVer
@@ -188,8 +188,11 @@ try {
   $suiteExe = Join-Path $OutDir "XPIDER_SUITE_ALL5_PERSONAL_LOCAL_ONLY_${gitShort}.exe"
   if (Test-Path -LiteralPath $suiteExe) { Remove-Item -LiteralPath $suiteExe -Force }
   $csSource = Join-Path $repoRoot "installer\XpiderSetup.cs"
+  $icoPath = Join-Path $repoRoot "installer\xpider.ico"
+  $cscIconArgs = @()
+  if (Test-Path -LiteralPath $icoPath) { $cscIconArgs += "/win32icon:$icoPath" }
   Write-Output "[COMPILE] Building All-5 Suite Personal EXE: $suiteExe ..."
-  & $csc /nologo /target:winexe /platform:x64 /optimize+ `
+  & $csc /nologo /target:winexe /platform:x64 /optimize+ @cscIconArgs `
     /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
     /res:"$payloadZip,XPIDER_PAYLOAD.zip" `
     /res:"$seedTmp,XPIDER_PERSONAL_SEED.bin" `

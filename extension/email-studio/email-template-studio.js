@@ -4067,14 +4067,42 @@ function createBuiltinRecipientManager() {
           : `✅ 상용발송 잠금 해제 · 발송대상/자격 확인 필요 (발송 가능 ${eligibleCount}건 / 권한기록 ${consentedOnDisk}건)`;
       }
       if (!gateOkNow) {
+        const curCampaignId = getProdCampaignId();
+        const gateReasonsRaw = Array.isArray(pre?.data?.deliverabilityGate?.reasons)
+          ? pre.data.deliverabilityGate.reasons.filter(Boolean)
+          : [];
+        const sentAlreadyCount = Number(counts.ACCEPTED || 0) + Number(counts.DELIVERED || 0);
+        const suppressedCnt = Number(counts.SKIPPED_SUPPRESSED || 0);
+        const noConsentCnt = Number(counts.SKIPPED_NO_CONSENT || 0);
+        const haltedCnt = Number(counts.HALTED_RECONCILE_REQUIRED || 0);
+        let effectiveReasons = [...gateReasonsRaw];
+        let actionGuide = '위 "이 수신리스트에 대한 적법한 발송 권한을 확인했습니다" 체크박스를 선택했는지 확인하세요 (수집/스크래핑 목록은 제외됨).';
+        if (effectiveReasons.length === 0) {
+          if (eligibleCount === 0 && sentAlreadyCount > 0 && noConsentCnt === 0) {
+            effectiveReasons = [`ALREADY_SENT_IN_CAMPAIGN (현재 캠페인 ID '${curCampaignId}'에서 ${sentAlreadyCount}건 기발송 완료)`];
+            actionGuide = `현재 캠페인 ID('${curCampaignId}')에서 대상 전원 기발송 완료 → 위 오른쪽 [🆕 새 캠페인 ID 생성] 버튼을 클릭하거나, 모든 기록을 초기화하려면 [🧹 그랜드 리셋]을 누른 뒤 다시 [🚀 대량발송 시작]을 클릭하세요.`;
+          } else if (eligibleCount === 0 && haltedCnt > 0) {
+            effectiveReasons = [`HALTED_RECONCILE_REQUIRED (미확인 중단 ${haltedCnt}건 정리 필요)`];
+            actionGuide = '아래 [🔍 Resend 이력 대조 (Backfill)]로 미확인 발송 건을 먼저 정리하거나 [🧹 그랜드 리셋] 후 새로 시작하세요.';
+          } else if (eligibleCount === 0 && suppressedCnt > 0 && noConsentCnt === 0) {
+            effectiveReasons = [`ALL_RECIPIENTS_SUPPRESSED (${suppressedCnt}건 모두 수신거부 차단 목록에 포함됨)`];
+            actionGuide = '불러온 수신자가 모두 법적 수신거부(Unsubscribe) 차단 목록에 등록되어 발송할 수 없습니다.';
+          } else if (recipients.length === 0) {
+            effectiveReasons = ['NO_RECIPIENTS_LOADED (불러온 수신자 0명)'];
+            actionGuide = '상단 수신자 목록에 CSV를 불러온 뒤 적법 발송 권한 체크박스를 선택하세요.';
+          } else {
+            effectiveReasons = ['RECIPIENT_AUTHORIZATION_UNKNOWN'];
+          }
+        }
         studioDebugLog('WARN', 'PROD', 'PROD_SEND_GATE_BLOCKED', {
+          campaignId: curCampaignId,
           eligibleCount,
           consentedOnDisk,
-          reasons: pre?.data?.deliverabilityGate?.reasons || ['RECIPIENT_AUTHORIZATION_UNKNOWN'],
+          reasons: effectiveReasons,
           counts
         });
         pBox.className = 'status-box status-blocked';
-        pBox.textContent = `🛑 [발송 차단 — 적격 발송 대기 ${eligibleCount}건 / 기존 발송권한 기록 ${consentedOnDisk}건 / 미동의·미확인 제외 ${counts.SKIPPED_NO_CONSENT || 0}건 / 수신거부 제외 ${counts.SKIPPED_SUPPRESSED || 0}건 / 기발송 ${counts.ACCEPTED || 0}건]\n• 사유: ${(pre?.data?.deliverabilityGate?.reasons || ['RECIPIENT_AUTHORIZATION_UNKNOWN']).join(', ')}\n• 안내: 위 "이 수신리스트에 대한 적법한 발송 권한을 확인했습니다" 체크박스를 선택했는지 확인하세요 (수집/스크래핑 목록은 제외됨).`;
+        pBox.textContent = `🛑 [발송 차단 — 적격 발송 대기 ${eligibleCount}건 / 기존 발송권한 기록 ${consentedOnDisk}건 / 미동의·미확인 제외 ${noConsentCnt}건 / 수신거부 제외 ${suppressedCnt}건 / 기발송 ${sentAlreadyCount}건]\n• 사유: ${effectiveReasons.join(', ')}\n• 안내: ${actionGuide}`;
         return;
       }
       pBox.className = 'status-box status-loading';
@@ -7599,6 +7627,147 @@ function createBuiltinRecipientManager() {
       }
     };
   }
+
+  // [RC41] Grand Reset — Reset ALL past campaign history, queues, waves, saved campaigns & local memories
+  async function executeGrandResetAllHistory() {
+    const confirmMsg = [
+      '🧹 [그랜드 리셋 — 모든 캠페인·발송 기록 완전 초기화]',
+      '',
+      '다음 모든 과거 기록과 기억이 완전히 초기화됩니다:',
+      '• 과거 Resend 발송 이력(기발송 ACCEPTED/DELIVERED), 웨이브(default_wave2 등), 마스터 목록, 동의 원장',
+      '• 저장된 캠페인 목록, 테스트 시뮬레이터 기록, 감사 로그',
+      '• Gmail API 발송 큐/쿼터 이력 및 Gmail 웹 작성창 큐/발송 이력',
+      '• 현재 화면에 불러온 수신자 CSV 목록 및 브라우저 캐시',
+      '',
+      '안전하게 보존되는 항목:',
+      '• Resend / Gemini API 키, 이미지 호스팅 설정, 도메인/웹훅 설정',
+      '• Gmail OAuth 인증 & 등록된 발신 계정 목록, Decodo / Privacy Relay 설정',
+      '• 법적 수신거부(Unsubscribe) 차단 목록',
+      '• (초기화 직전 Sidecar\\_grand_reset_backups 폴더에 자동 스냅샷 백업 생성)',
+      '',
+      '정말 모든 캠페인 기록과 기억을 초기화할까요?'
+    ].join('\n');
+    if (typeof window.confirm === 'function' && !window.confirm(confirmMsg)) return;
+
+    const btnHdr = el('btnGrandResetHeader');
+    const btnProd = el('btnGrandResetProd');
+    const pBox = el('prodPreflightStatus');
+    if (btnHdr) btnHdr.disabled = true;
+    if (btnProd) btnProd.disabled = true;
+    if (pBox) {
+      pBox.className = 'status-box status-loading';
+      pBox.textContent = '⏳ 그랜드 리셋 실행 중 — Sidecar 자동 백업 및 모든 과거 캠페인·기록 초기화 중...';
+    }
+
+    try {
+      if (livePollTimer) {
+        clearInterval(livePollTimer);
+        livePollTimer = null;
+        if (el('btnToggleLivePoll')) el('btnToggleLivePoll').textContent = '▶️ 자동 폴링 켜기 (3초)';
+      }
+
+      const { sidecarPort, sidecarToken } = getSidecarConfig();
+      const r = await callBg({
+        action: 'GRAND_RESET_EMAIL_STUDIO',
+        sidecarPort,
+        sidecarToken,
+        payload: {
+          confirmGrandReset: true,
+          clearSavedCampaigns: true,
+          preserveUnsubscribes: true
+        }
+      }, { timeoutMs: 25000 });
+
+      if (!r?.ok || !r.data?.ok) {
+        const errMsg = r?.data?.message || r?.data?.reason || r?.error || 'GRAND_RESET_FAILED';
+        if (pBox) {
+          pBox.className = 'status-box status-error';
+          pBox.textContent = `❌ 그랜드 리셋 실패: ${errMsg}`;
+        }
+        return;
+      }
+
+      // 1. Wipe Email Studio in-memory & browser storage campaign memories cleanly
+      originalRawCsv = '';
+      rawRows = [];
+      importedFiles = [];
+      importMeta = { validCount: 0, duplicateCount: 0, invalidCount: 0 };
+      allValidRecipients = [];
+      recipients = [];
+      selectedEmails.clear();
+      for (const k of Object.keys(manualOverrides)) delete manualOverrides[k];
+      activityHistory = [];
+      queue = null;
+      lastImportStatus = '';
+      lastDnsStatus = '';
+      lastFilterStatus = '';
+      filterStale = false;
+      activeSyncSig = null;
+
+      if (el('recipientCsv')) el('recipientCsv').value = '';
+      if (el('prodCampaignIdInput')) el('prodCampaignIdInput').value = 'default';
+      if (el('consentAttest')) el('consentAttest').checked = false;
+      if (el('consentAttestProd')) el('consentAttestProd').checked = false;
+
+      try { localStorage.removeItem(KEY); } catch (_) {}
+      try { localStorage.removeItem(FULL_CAMPAIGNS_STORAGE_KEY); } catch (_) {}
+      try { localStorage.removeItem(LAST_SELF_TEST_META_KEY); } catch (_) {}
+      try { localStorage.removeItem(MANUAL_CHECKS_STORAGE_KEY); } catch (_) {}
+      if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+        try {
+          chrome.storage.local.remove([FULL_CAMPAIGNS_STORAGE_KEY, LAST_SELF_TEST_META_KEY, MANUAL_CHECKS_STORAGE_KEY]);
+        } catch (_) {}
+      }
+
+      try { persist(); } catch (_) {}
+      try { renderWorkCenter(); } catch (_) {}
+      if (typeof updateWebComposeRecipientSummaryUI === 'function') {
+        try { updateWebComposeRecipientSummaryUI(); } catch (_) {}
+      }
+      if (el('prodQueueBadge')) {
+        el('prodQueueBadge').textContent = '⏸️ QUEUE NOT READY — 0 QUEUED / 0 DOCUMENTED OPT-IN';
+      }
+      if (el('headerProdStateBadge')) {
+        el('headerProdStateBadge').textContent = '✅ 상용발송 잠금 해제 · 초기화 완료 (0건)';
+      }
+
+      // 2. Refresh all live dashboard panels so UI immediately shows clean 0-state
+      try { await loadSavedFullCampaigns(); } catch (_) {}
+      try { await refreshCampaignProgress(); } catch (_) {}
+      if (typeof refreshGmailStatus === 'function') {
+        try { await refreshGmailStatus(); } catch (_) {}
+      }
+      if (typeof refreshGmailWebComposeStatus === 'function') {
+        try { await refreshGmailWebComposeStatus(); } catch (_) {}
+      }
+
+      const d = r.data;
+      if (pBox) {
+        pBox.className = 'status-box status-success';
+        pBox.textContent = [
+          d.message || '✅ 그랜드 리셋 완료: 모든 과거 캠페인·발송 기록이 초기화되었습니다.',
+          `• 초기화 항목: ${d.wipedCount || 0}개 파일 + 브라우저 수신자/캠페인 메모리 완료 (캠페인 ID → default)`,
+          `• 안전 보존: API 키·Gmail OAuth/계정·도메인·수신거부 차단목록 (${d.preservedCount || 0}개 설정 파일 보존)`,
+          `• 자동 백업: %LOCALAPPDATA%\\XPIDER\\Sidecar\\_grand_reset_backups\\${d.backupFolder || ''}`
+        ].join('\n');
+      }
+      studioDebugLog('INFO', 'GRAND_RESET', 'COMPLETED', {
+        wipedCount: d.wipedCount || 0,
+        preservedCount: d.preservedCount || 0,
+        backupFolder: d.backupFolder || null
+      });
+    } catch (err) {
+      if (pBox) {
+        pBox.className = 'status-box status-error';
+        pBox.textContent = `❌ 그랜드 리셋 중 예외 발생: ${err?.message || String(err)}`;
+      }
+    } finally {
+      if (btnHdr) btnHdr.disabled = false;
+      if (btnProd) btnProd.disabled = false;
+    }
+  }
+  if (el('btnGrandResetHeader')) el('btnGrandResetHeader').onclick = executeGrandResetAllHistory;
+  if (el('btnGrandResetProd')) el('btnGrandResetProd').onclick = executeGrandResetAllHistory;
 
   restore();
   syncGmailDispatchModeUI();

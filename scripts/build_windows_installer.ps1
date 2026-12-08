@@ -74,7 +74,7 @@ try {
   $prov = @{
     app = "XPIDER AutoForm Sender Pro"
     packageVersion = "7.1.0"
-    rcLabel = "RC40"
+    rcLabel = "RC41"
     manifestVersion = $mf.version
     pinnedExtensionId = "ldlijlaccfeelfdhgnjbibniocefckjj"
     commitFull = $gitFull
@@ -87,7 +87,7 @@ try {
   $extBuildMeta = @{
     app = "XPIDER AutoForm Sender Pro"
     packageVersion = "7.1.0"
-    rcLabel = "RC40"
+    rcLabel = "RC41"
     manifestVersion = $mf.version
     commitShort = $gitShort
     commitFull = $gitFull
@@ -165,8 +165,11 @@ Code Signing Status: UNSIGNED (no code-signing certificate bundled)
   $setupExe = Join-Path $OutDir "XPIDER_V7.1.0_SETUP_${gitShort}.exe"
   if (Test-Path $setupExe) { Remove-Item $setupExe -Force }
   $csSource = Join-Path $repoRoot "installer\XpiderSetup.cs"
+  $icoPath = Join-Path $repoRoot "installer\xpider.ico"
+  $cscIconArgs = @()
+  if (Test-Path -LiteralPath $icoPath) { $cscIconArgs += "/win32icon:$icoPath" }
   Write-Output "[COMPILE] Building $setupExe (UNSIGNED, embedding XPIDER_PAYLOAD.zip)..."
-  & $csc /nologo /target:winexe /platform:x64 /optimize+ `
+  & $csc /nologo /target:winexe /platform:x64 /optimize+ @cscIconArgs `
     /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
     /res:"$payloadZip,XPIDER_PAYLOAD.zip" `
     /out:"$setupExe" `

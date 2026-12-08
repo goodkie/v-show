@@ -67,6 +67,7 @@ class EmailTestSidecar {
         }
       }
     }
+    this._initOptions = options || {};
     this.port = parseSidecarPort(options.port !== undefined ? options.port : process.env.XPIDER_EMAIL_SIDECAR_PORT, DEFAULT_SIDECAR_PORT);
     this.host = '127.0.0.1';
     const defaultPaths = getSidecarPaths(options.stateDir, { trustedTestMode: this.trustedTestMode });
@@ -138,6 +139,201 @@ class EmailTestSidecar {
     this.diagLogs = [];
     this._diagSeq = 0;
     this._recordDiag('INFO', 'SIDECAR', 'SIDECAR_INIT', { port: this.port, buildId: SIDECAR_BUILD_ID, pid: process.pid });
+  }
+
+  /**
+   * [RC41] Grand Reset — wipes ALL past campaign history, outbox/sent records, waves, master list,
+   * consent ledger, audit logs, simulator ledger, Gmail queue/quota history, Web Compose queue/history,
+   * and saved campaigns (after taking an automatic timestamped backup), while strictly preserving
+   * API keys, Gmail OAuth/accounts, domain/webhook/image-host settings, Privacy Relay credentials,
+   * and legal unsubscribe suppression hashes.
+   */
+  grandResetAllHistory({ confirmGrandReset = false, clearSavedCampaigns = true, preserveUnsubscribes = true } = {}) {
+    if (confirmGrandReset !== true) {
+      return {
+        ok: false,
+        statusCode: 400,
+        reason: 'GRAND_RESET_CONFIRMATION_REQUIRED',
+        message: '그랜드 리셋을 실행하려면 명시적 확인(confirmGrandReset=true)이 필요합니다.'
+      };
+    }
+    if (Boolean(this.pipeline && this.pipeline._activeBgPromise) || Boolean(this.gmailRunner && this.gmailRunner._activeBgPromise)) {
+      return {
+        ok: false,
+        statusCode: 409,
+        reason: 'GRAND_RESET_BLOCKED_ACTIVE_RUN',
+        message: '현재 이메일 발송 배치가 진행 중입니다. 먼저 [⏹️ 운영 큐 중지]를 누른 뒤 그랜드 리셋을 실행하세요.'
+      };
+    }
+
+    const historyFiles = [
+      '.email_draft_outbox.json',
+      '.email_draft_outbox.json.lock',
+      '.email_production_queue.json',
+      '.email_production_audit.jsonl',
+      '.email_consent_ledger.json',
+      '.email_campaign_events.jsonl',
+      '.email_master_list.json',
+      '.email_master_list.json.bak',
+      '.email_campaign_waves.json',
+      '.email_webhook_state.json',
+      '.unsubscribe_tokens.json',
+      '.email_simulator_ledger.jsonl',
+      '.email_gmail_queue.json',
+      '.gmail_quota_ledger.jsonl'
+    ];
+    if (clearSavedCampaigns !== false) {
+      historyFiles.push('.email_saved_campaigns.json');
+    }
+    if (preserveUnsubscribes === false) {
+      historyFiles.push('.suppressed_recipient_hashes.json');
+    }
+
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backupDir = path.join(this.stateDir, '_grand_reset_backups', `backup_${stamp}`);
+    const backedUpFiles = [];
+    const wipedFiles = [];
+
+    try {
+      fs.mkdirSync(backupDir, { recursive: true });
+      const filesToSnapshot = [...historyFiles, '.gmail_web_compose_state.json'];
+      for (const fname of filesToSnapshot) {
+        const src = path.join(this.stateDir, fname);
+        if (fs.existsSync(src)) {
+          try {
+            fs.copyFileSync(src, path.join(backupDir, fname));
+            backedUpFiles.push(fname);
+          } catch (_) {}
+        }
+      }
+
+      // Preserve any legal opt-outs recorded in DraftOutbox.suppressed when preserveUnsubscribes !== false
+      let preservedOutboxSuppressed = [];
+      const outboxFilePath = path.join(this.stateDir, '.email_draft_outbox.json');
+      if (preserveUnsubscribes !== false && fs.existsSync(outboxFilePath)) {
+        try {
+          const parsedOutbox = JSON.parse(fs.readFileSync(outboxFilePath, 'utf8'));
+          if (parsedOutbox && Array.isArray(parsedOutbox.suppressed) && parsedOutbox.suppressed.length > 0) {
+            preservedOutboxSuppressed = parsedOutbox.suppressed;
+          }
+        } catch (_) {}
+      }
+
+      for (const fname of historyFiles) {
+        const target = path.join(this.stateDir, fname);
+        if (fs.existsSync(target)) {
+          fs.unlinkSync(target);
+          wipedFiles.push(fname);
+        }
+      }
+
+      if (preservedOutboxSuppressed.length > 0) {
+        fs.writeFileSync(outboxFilePath, JSON.stringify({ version: 1, jobs: [], suppressed: preservedOutboxSuppressed }, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+      }
+
+      // Preserve Gmail Web Compose registered accounts while wiping all queue/quota/history memories
+      const preservedWebComposeAccounts = (this.gmailWebCompose && this.gmailWebCompose.state && Array.isArray(this.gmailWebCompose.state.accounts))
+        ? this.gmailWebCompose.state.accounts.map(a => ({ ...a }))
+        : [];
+      const webComposeFile = path.join(this.stateDir, '.gmail_web_compose_state.json');
+      if (fs.existsSync(webComposeFile)) {
+        try { fs.unlinkSync(webComposeFile); } catch (_) {}
+      }
+
+      // Clear in-memory caches & re-initialize every Sidecar engine cleanly against wiped disk state
+      this.idempotencyCache.clear();
+      this.lastTestSendAt = 0;
+      this.diagLogs = [];
+      this._diagSeq = 0;
+
+      const opts = this._initOptions || {};
+      const defaultPaths = getSidecarPaths(opts.stateDir, { trustedTestMode: this.trustedTestMode });
+      this.ledger = new EmailSimulatorLedger({
+        ledgerFile: opts.ledgerFile || defaultPaths.ledgerFile,
+        ...(this.trustedTestMode && opts.fsImpl ? { fsImpl: opts.fsImpl } : {})
+      });
+      this.pipeline = new EmailProductionPipeline({
+        stateDir: this.stateDir,
+        trustedTestMode: this.trustedTestMode,
+        dnsResolver: this.trustedTestMode ? opts.dnsResolver : null,
+        providerTransport: this.trustedTestMode ? opts.providerTransport : null,
+        aiCopyProvider: this.trustedTestMode ? opts.aiCopyProvider : null
+      });
+      this.analytics = new CampaignAnalyticsEngine({
+        stateDir: this.stateDir,
+        trustedTestMode: this.trustedTestMode
+      });
+      this.gmailRunner = new GmailCampaignRunner({
+        stateDir: this.stateDir,
+        pipeline: this.pipeline,
+        analytics: this.analytics,
+        vault: this.gmailVault,
+        trustedTestMode: this.trustedTestMode,
+        fetchImpl: this.trustedTestMode ? opts.gmailFetchImpl : null,
+        syncFetchImpl: this.trustedTestMode ? opts.gmailSyncFetchImpl : null
+      });
+      this.gmailWebCompose = new GmailWebComposeEngine({
+        stateDir: this.stateDir,
+        pipeline: this.pipeline,
+        gmailRunner: this.gmailRunner,
+        trustedTestMode: this.trustedTestMode,
+        nowFn: this.trustedTestMode ? opts.gmailNowFn : null
+      });
+      if (preservedWebComposeAccounts.length > 0) {
+        this.gmailWebCompose.state.accounts = preservedWebComposeAccounts;
+        this.gmailWebCompose._saveState();
+        wipedFiles.push('.gmail_web_compose_state.json(queue+history cleared, accounts preserved)');
+      }
+      this.campaignStore = new EmailCampaignStore({
+        stateDir: this.stateDir,
+        trustedTestMode: this.trustedTestMode
+      });
+
+      const preservedConfigFiles = [
+        '.resend_api_key',
+        '.resend_webhook_secret',
+        '.ai_copy_api_key',
+        '.image_host_config.json',
+        '.unsubscribe_config.json',
+        '.unsubscribe_sync_token',
+        '.email_pipeline_hmac_secret',
+        '.gmail_oauth_client.dpapi.json',
+        '.gmail_accounts_vault.dpapi.json',
+        '.gmail_domain_config.json',
+        '.gmail_domain_caps.json',
+        ...(preserveUnsubscribes !== false ? ['.suppressed_recipient_hashes.json'] : [])
+      ].filter(f => fs.existsSync(path.join(this.stateDir, f)));
+
+      this._recordDiag('INFO', 'SIDECAR', 'GRAND_RESET_COMPLETE', {
+        wipedCount: wipedFiles.length,
+        preservedCount: preservedConfigFiles.length,
+        backupFolder: path.basename(backupDir),
+        preserveUnsubscribes: preserveUnsubscribes !== false
+      });
+
+      return {
+        ok: true,
+        statusCode: 200,
+        status: 'GRAND_RESET_COMPLETE',
+        wipedFiles,
+        wipedCount: wipedFiles.length,
+        backedUpCount: backedUpFiles.length,
+        backupFolder: path.basename(backupDir),
+        preservedConfigFiles,
+        preservedCount: preservedConfigFiles.length,
+        preservedWebComposeAccountCount: preservedWebComposeAccounts.length,
+        preserveUnsubscribes: preserveUnsubscribes !== false,
+        resetAt: new Date().toISOString(),
+        message: `✅ 그랜드 리셋 완료: 과거 캠페인·발송 기록 ${wipedFiles.length}개 초기화 (자동 백업: ${path.basename(backupDir)}) · API 키/OAuth/도메인/수신거부 등 설정 ${preservedConfigFiles.length}개 안전 보존됨.`
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        statusCode: 500,
+        reason: err?.code || 'GRAND_RESET_FAILED',
+        message: `그랜드 리셋 중 오류가 발생했습니다: ${err?.message || 'UNKNOWN_ERROR'}`
+      };
+    }
   }
 
   _redactDiagValue(val, depth = 0) {
@@ -1616,6 +1812,35 @@ class EmailTestSidecar {
               this._recordDiag('ERROR', 'GMAIL', 'EXCEPTION', { error: err?.code || err?.message || 'UNKNOWN' });
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ ok: false, status: 'BLOCKED', reason: err?.code || 'GMAIL_EXCEPTION', error: err?.message || 'GMAIL_EXCEPTION' }));
+            }
+          });
+          return;
+        }
+
+        if (pathname === '/email/grand-reset' && req.method === 'POST') {
+          let raw = '';
+          let tooLarge = false;
+          req.on('data', chunk => {
+            raw += chunk;
+            if (raw.length > 8192) {
+              tooLarge = true;
+              req.destroy();
+            }
+          });
+          req.on('end', () => {
+            if (tooLarge) return;
+            try {
+              const payload = raw ? JSON.parse(raw) : {};
+              const out = this.grandResetAllHistory({
+                confirmGrandReset: payload.confirmGrandReset === true,
+                clearSavedCampaigns: payload.clearSavedCampaigns !== false,
+                preserveUnsubscribes: payload.preserveUnsubscribes !== false
+              });
+              res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify(out));
+            } catch (err) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, reason: 'GRAND_RESET_EXCEPTION', message: err?.message || 'GRAND_RESET_EXCEPTION' }));
             }
           });
           return;

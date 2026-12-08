@@ -1,8 +1,9 @@
 <!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>XPIDER Email Template Studio</title>
+<link rel="icon" type="image/png" href="../icons/icon32.png">
 <link rel="stylesheet" href="email-template-studio.css"></head><body>
-<header class="header"><div><h1>XPIDER <span id="studioVersionLabel">v7.1.0</span> · Email Template Studio</h1><div class="sub">vivpr.pro · 이미지 + HTML + 일반 텍스트 · 발송 전 품질 검토</div></div><div class="tag" id="modeTag"><span class="badge-test">🧪 TEST / REAL TEST 활성화</span> · <span class="badge-test" id="headerProdStateBadge">✅ 상용발송 잠금 해제 · 발송대상/자격 확인 필요</span> · <button type="button" class="header-update-btn" id="btnCheckAppUpdate" title="GitHub 공식 릴리스에서 XPIDER 최신 버전 확인 및 안전 업데이트">🔄 최신 업데이트 확인</button></div></header>
+<header class="header"><div><h1>XPIDER <span id="studioVersionLabel">v7.1.0</span> · Email Template Studio</h1><div class="sub">vivpr.pro · 이미지 + HTML + 일반 텍스트 · 발송 전 품질 검토</div></div><div class="tag" id="modeTag"><span class="badge-test">🧪 TEST / REAL TEST 활성화</span> · <span class="badge-test" id="headerProdStateBadge">✅ 상용발송 잠금 해제 · 발송대상/자격 확인 필요</span> · <button type="button" class="header-update-btn" id="btnCheckAppUpdate" title="GitHub 공식 릴리스에서 XPIDER 최신 버전 확인 및 안전 업데이트">🔄 최신 업데이트 확인</button> <button type="button" class="header-grand-reset-btn" id="btnGrandResetHeader" title="과거 모든 캠페인·발송 기록·기억을 초기화 (API 키·OAuth·도메인·수신거부 차단목록은 안전 보존)">🧹 그랜드 리셋</button></div></header>
 <div id="appUpdateBar" class="app-update-bar" style="display:none;" aria-live="polite">
   <div id="appUpdateCard" class="app-update-card">
     <div id="appUpdateStatusText" style="white-space:pre-wrap;flex:1;min-width:260px;">최신 업데이트 확인 대기 중...</div>
@@ -428,7 +429,7 @@
     </select>
   </div>
   <div><label for="prodCampaignIdInput">운영 캠페인 ID (기본 <code>default</code>=중복 발송 방지 · 새 메일 발송 시 ID 변경)</label><input id="prodCampaignIdInput" value="default" maxlength="64" placeholder="default 또는 camp_20261120_01"></div>
-  <div class="actions"><button type="button" id="btnNewProdCampaignId" title="과거 발송 이력과 분리된 새 캠페인 ID를 생성합니다">🆕 새 캠페인 ID 생성</button></div>
+  <div class="actions"><button type="button" id="btnNewProdCampaignId" title="과거 발송 이력과 분리된 새 캠페인 ID를 생성합니다">🆕 새 캠페인 ID 생성</button><button type="button" class="btn-danger-reset" id="btnGrandResetProd" title="과거 모든 캠페인·발송 기록·기억을 깨끗이 초기화합니다 (API 키·OAuth·수신거부 차단목록은 보존)">🧹 그랜드 리셋 (전체 기록 초기화)</button></div>
 </div>
 <div id="resendProviderPanel">
 <p class="desc">vivpr.pro 도메인(SPF/DKIM/DMARC), HTTPS 원클릭 수신 거부(unsubscribe.vivpr.pro), HMAC 검증 및 Webhook이 활성화되어 있습니다. <b>수집/스크래핑된 CSV는 수신 동의로 간주되지 않으며</b>, 적법 발송 권한이 확인된 수신자에게만 발송됩니다 (Resend 계정 플랜의 일일/초당 발송 한도는 공급자 정책에 따라 자동 준수됨).</p>

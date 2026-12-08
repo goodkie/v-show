@@ -1421,6 +1421,170 @@ async function main() {
     }
   });
 
+  // TEST 21: RC41 All-5 Genuine PNG Icons + ICO, Accurate PENDING=0/Already-Sent UI Message & Grand Reset Endpoint
+  await runTest('21. RC41 All-5 true PNG icons & ICO, accurate ALREADY_SENT_IN_CAMPAIGN UI message & Grand Reset fail-closed + preservation E2E', async () => {
+    const isPng = (fp) => {
+      if (!fs.existsSync(fp)) return false;
+      const b = fs.readFileSync(fp);
+      return b.length > 16 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47;
+    };
+    // 1. Verify AutoForm + all 4 sibling suite icons are true PNGs (16/32/48/128) & ICO is valid
+    for (const sz of [16, 32, 48, 128]) {
+      assert.strictEqual(isPng(path.join(ROOT, 'extension', 'icons', `icon${sz}.png`)), true, `AutoForm icon${sz}.png must be genuine PNG`);
+      for (const role of ['gmaps', 'bingmaps', 'crawler', 'bizfinder']) {
+        assert.strictEqual(isPng(path.join(ROOT, 'scripts', 'suite-icons', role, `icon${sz}.png`)), true, `${role} icon${sz}.png must be genuine PNG`);
+      }
+    }
+    const icoBuf = fs.readFileSync(path.join(ROOT, 'installer', 'xpider.ico'));
+    assert.strictEqual(icoBuf.length > 1000 && icoBuf[0] === 0 && icoBuf[1] === 0 && icoBuf[2] === 1 && icoBuf[3] === 0, true, 'installer/xpider.ico must be a valid Windows ICO');
+
+    const afMf = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension', 'manifest.json'), 'utf8'));
+    for (const sz of ['16', '32', '48', '128']) {
+      assert.strictEqual(afMf.icons[sz], `icons/icon${sz}.png`);
+      assert.strictEqual(afMf.action.default_icon[sz], `icons/icon${sz}.png`);
+    }
+
+    // 2. Verify patchStagedSiblingExtension fixes missing action.default_icon & fake JPEG-as-PNG on BizFinder sibling
+    const tmpSib = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc41_icon_'));
+    try {
+      const fakeSrc = path.join(tmpSib, 'src');
+      const patchedDst = path.join(tmpSib, 'dst');
+      fs.mkdirSync(path.join(fakeSrc, 'icons'), { recursive: true });
+      fs.writeFileSync(path.join(fakeSrc, 'manifest.json'), JSON.stringify({
+        manifest_version: 3,
+        name: 'BizFinder Pro Synthetic',
+        version: '3.2.0',
+        background: { service_worker: 'background.js' },
+        side_panel: { default_path: 'sidepanel.html' },
+        icons: { '16': 'icons/icon16.png' }
+      }, null, 2));
+      fs.writeFileSync(path.join(fakeSrc, 'icons', 'icon16.png'), Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])); // fake JPEG!
+      fs.writeFileSync(path.join(fakeSrc, 'background.js'), 'console.log("ok");\n');
+      fs.writeFileSync(path.join(fakeSrc, 'sidepanel.html'), '<html><body>ok</body></html>\n');
+
+      const pr = patchStagedSiblingExtension({ role: 'bizfinder', sourceExtDir: fakeSrc, targetExtDir: patchedDst });
+      assert.strictEqual(pr.iconsInstalled, true);
+      const patchedMf = JSON.parse(fs.readFileSync(path.join(patchedDst, 'manifest.json'), 'utf8'));
+      for (const sz of ['16', '32', '48', '128']) {
+        assert.strictEqual(patchedMf.icons[sz], `icons/icon${sz}.png`);
+        assert.strictEqual(patchedMf.action.default_icon[sz], `icons/icon${sz}.png`);
+        assert.strictEqual(isPng(path.join(patchedDst, 'icons', `icon${sz}.png`)), true);
+      }
+    } finally {
+      fs.rmSync(tmpSib, { recursive: true, force: true });
+    }
+
+    // 3. Verify Email Studio UI contracts (favicon, ALREADY_SENT_IN_CAMPAIGN message, Grand Reset buttons + bg bridge)
+    const studioHtml = fs.readFileSync(path.join(ROOT, 'extension', 'email-studio', 'index.html'), 'utf8');
+    assert.strictEqual(studioHtml.includes('<link rel="icon" type="image/png" href="../icons/icon32.png">'), true);
+    assert.strictEqual(studioHtml.includes('id="btnGrandResetHeader"'), true);
+    assert.strictEqual(studioHtml.includes('id="btnGrandResetProd"'), true);
+    const studioJs = fs.readFileSync(path.join(ROOT, 'extension', 'email-studio', 'email-template-studio.js'), 'utf8');
+    assert.strictEqual(studioJs.includes('ALREADY_SENT_IN_CAMPAIGN'), true);
+    assert.strictEqual(studioJs.includes('GRAND_RESET_EMAIL_STUDIO'), true);
+    const bgJs = fs.readFileSync(path.join(ROOT, 'extension', 'background.js'), 'utf8');
+    assert.strictEqual(bgJs.includes("GRAND_RESET_EMAIL_STUDIO: '/email/grand-reset'"), true);
+
+    // 4. Live EmailTestSidecar POST /email/grand-reset E2E (fail-closed + active-run block + backup + selective wipe + preservation)
+    const { EmailTestSidecar } = require(path.join(ROOT, 'companion', 'email-test-sidecar.js'));
+    const tmpSidecar = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc41_grandreset_'));
+    const scPort = await getFreePort();
+    const scTok = 'rc41_grand_reset_test_token_1234567890';
+    fs.writeFileSync(path.join(tmpSidecar, '.resend_api_key'), 're_test_preserved_key_12345678\n');
+    fs.writeFileSync(path.join(tmpSidecar, '.image_host_config.json'), JSON.stringify({ provider: 'GITHUB_PUBLIC_REPO', owner: 'demo', repo: 'demo' }));
+    fs.writeFileSync(path.join(tmpSidecar, '.suppressed_recipient_hashes.json'), JSON.stringify({ hashes: ['abc123suppressed'] }));
+    fs.writeFileSync(path.join(tmpSidecar, '.email_draft_outbox.json'), JSON.stringify({
+      version: 1,
+      jobs: [{ idempotencyKey: 'default:old1', campaignId: 'default', status: 'DRAFT', recipientHash: 'h1' }],
+      suppressed: [{ emailHash: 'optout_keep_1', reason: 'UNSUBSCRIBED' }]
+    }));
+    fs.writeFileSync(path.join(tmpSidecar, '.email_consent_ledger.json'), JSON.stringify({ records: [{ emailHash: 'h1' }] }));
+    fs.writeFileSync(path.join(tmpSidecar, '.email_production_queue.json'), JSON.stringify({
+      version: 1,
+      items: [{ id: 'q1', campaignId: 'default', status: 'ACCEPTED' }]
+    }));
+    fs.writeFileSync(path.join(tmpSidecar, '.email_master_list.json'), JSON.stringify({ contacts: { a: 1 } }));
+    fs.writeFileSync(path.join(tmpSidecar, '.email_campaign_waves.json'), JSON.stringify({ waves: ['default_wave2'] }));
+    fs.writeFileSync(path.join(tmpSidecar, '.email_saved_campaigns.json'), JSON.stringify({ campaigns: [{ id: 'c1', name: 'Old Campaign' }] }));
+    fs.writeFileSync(path.join(tmpSidecar, '.gmail_web_compose_state.json'), JSON.stringify({
+      schemaVersion: 'xpider-gmail-web-compose-v1',
+      accounts: [{ id: 'acct1', email: 'owner@example.com', active: true }],
+      quotaEvents: [{ tsMs: Date.now(), accountId: 'acct1' }],
+      sentHistoryKeys: ['default:hash1', 'default:hash2'],
+      queue: { campaignId: 'old_camp', entries: [{ id: 'e1', email: 'lead@example.com' }] }
+    }));
+
+    const sidecar = new EmailTestSidecar({
+      port: scPort,
+      stateDir: tmpSidecar,
+      trustedTestMode: true,
+      token: scTok
+    });
+    const postSc = (p, bodyObj) => new Promise((resolve, reject) => {
+      const payload = JSON.stringify(bodyObj || {});
+      const req = http.request({
+        hostname: '127.0.0.1',
+        port: scPort,
+        path: p,
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${scTok}`,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payload)
+        }
+      }, (res) => {
+        let b = '';
+        res.on('data', d => { b += d; });
+        res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(b) }));
+      });
+      req.on('error', reject);
+      req.end(payload);
+    });
+    try {
+      await sidecar.start();
+      // 4a. Unconfirmed call MUST fail closed (400)
+      const rUnconf = await postSc('/email/grand-reset', {});
+      assert.strictEqual(rUnconf.status, 400);
+      assert.strictEqual(rUnconf.json.reason, 'GRAND_RESET_CONFIRMATION_REQUIRED');
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.email_draft_outbox.json')), true);
+
+      // 4b. Active send run MUST block reset (409)
+      sidecar.pipeline._activeBgPromise = Promise.resolve();
+      const rBusy = await postSc('/email/grand-reset', { confirmGrandReset: true });
+      assert.strictEqual(rBusy.status, 409);
+      assert.strictEqual(rBusy.json.reason, 'GRAND_RESET_BLOCKED_ACTIVE_RUN');
+      sidecar.pipeline._activeBgPromise = null;
+
+      // 4c. Confirmed Grand Reset succeeds, backs up, wipes history, preserves keys/unsubscribes/web-compose accounts
+      const rOk = await postSc('/email/grand-reset', { confirmGrandReset: true, clearSavedCampaigns: true, preserveUnsubscribes: true });
+      assert.strictEqual(rOk.status, 200);
+      assert.strictEqual(rOk.json.ok, true);
+      assert.strictEqual(rOk.json.status, 'GRAND_RESET_COMPLETE');
+      assert.strictEqual(rOk.json.wipedCount >= 6, true);
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '_grand_reset_backups', rOk.json.backupFolder, '.email_draft_outbox.json')), true, 'Backup snapshot must contain prior outbox');
+      // Outbox jobs wiped to 0 while legal opt-outs in suppressed are preserved!
+      assert.strictEqual(sidecar.pipeline.outbox.data.jobs.length, 0, 'Outbox jobs must be wiped to 0');
+      assert.strictEqual(sidecar.pipeline.outbox.data.suppressed.length, 1, 'Legal opt-outs in outbox.suppressed must be preserved');
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.email_consent_ledger.json')), false);
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.email_production_queue.json')), false);
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.email_master_list.json')), false);
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.email_campaign_waves.json')), false);
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.email_saved_campaigns.json')), false);
+      // Preserved items
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.resend_api_key')), true, 'Resend API key MUST be preserved');
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.image_host_config.json')), true, 'Image host config MUST be preserved');
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.suppressed_recipient_hashes.json')), true, 'Legal unsubscribe suppression list MUST be preserved');
+      // Gmail Web Compose preserved account but wiped queue + sentHistoryKeys
+      assert.strictEqual(sidecar.gmailWebCompose.state.accounts.length, 1);
+      assert.strictEqual(sidecar.gmailWebCompose.state.sentHistoryKeys.length, 0);
+      assert.strictEqual(sidecar.gmailWebCompose.state.queue.entries.length, 0);
+      assert.strictEqual(sidecar.campaignStore.listCampaigns().campaigns.length, 0);
+    } finally {
+      await sidecar.stop().catch(() => {});
+      fs.rmSync(tmpSidecar, { recursive: true, force: true });
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

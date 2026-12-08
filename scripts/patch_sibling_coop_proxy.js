@@ -61,10 +61,11 @@ function patchStagedSiblingExtension({
   targetExtDir,
   bridgeSourcePath = path.join(__dirname, 'xpider-coop-proxy-bridge.js'),
   versionBarSourcePath = path.join(__dirname, 'xpider-suite-version-bar.js'),
-  suiteVersion = 'v7.1.0-rc40',
-  rcLabel = 'RC40',
+  suiteVersion = 'v7.1.0-rc41',
+  rcLabel = 'RC41',
   commitShort = '',
-  builtAtUtc = new Date().toISOString()
+  builtAtUtc = new Date().toISOString(),
+  suiteIconsRoot = path.join(__dirname, 'suite-icons')
 }) {
   if (!role || !SUITE_IDS[role] || role === 'autoform') {
     throw new Error(`INVALID_SIBLING_ROLE: ${role}`);
@@ -116,6 +117,62 @@ function patchStagedSiblingExtension({
     ids: mergedIds
   };
 
+  // 2b. [RC41 Icon Integrity] Ensure every staged sibling app has genuine PNG icons (16/32/48/128)
+  // in BOTH manifest.icons AND manifest.action.default_icon (fixes fake-PNG JPEGs in Crawler & missing action icon in BizFinder Pro).
+  const isTruePngFile = (fp) => {
+    try {
+      if (!fs.existsSync(fp)) return false;
+      const fd = fs.openSync(fp, 'r');
+      const sig = Buffer.alloc(8);
+      const n = fs.readSync(fd, sig, 0, 8, 0);
+      fs.closeSync(fd);
+      return n === 8 && sig[0] === 0x89 && sig[1] === 0x50 && sig[2] === 0x4E && sig[3] === 0x47;
+    } catch (_) {
+      return false;
+    }
+  };
+  let iconsInstalled = false;
+  const roleIconSrcDir = suiteIconsRoot ? path.join(suiteIconsRoot, role) : '';
+  const requiredSizes = ['16', '32', '48', '128'];
+  if (roleIconSrcDir && fs.existsSync(roleIconSrcDir)) {
+    const targetIconsDir = path.join(targetExtDir, 'icons');
+    fs.mkdirSync(targetIconsDir, { recursive: true });
+    const iconMap = {};
+    for (const sz of requiredSizes) {
+      const srcPng = path.join(roleIconSrcDir, `icon${sz}.png`);
+      if (!isTruePngFile(srcPng)) {
+        throw new Error(`SUITE_ICON_INVALID_PNG (${role}/${sz}): ${srcPng}`);
+      }
+      const dstPng = path.join(targetIconsDir, `icon${sz}.png`);
+      fs.copyFileSync(srcPng, dstPng);
+      // Also mirror into root icon{sz}.png if sibling originally kept root icons (e.g. GMaps)
+      const rootMirror = path.join(targetExtDir, `icon${sz}.png`);
+      if (fs.existsSync(rootMirror)) {
+        fs.copyFileSync(srcPng, rootMirror);
+      }
+      iconMap[sz] = `icons/icon${sz}.png`;
+    }
+    manifest.icons = { ...iconMap };
+    manifest.action = {
+      ...(manifest.action || {}),
+      default_icon: { ...iconMap }
+    };
+    iconsInstalled = true;
+  } else {
+    // Verify existing icons are valid PNGs and action.default_icon is populated
+    if (manifest.icons && typeof manifest.icons === 'object') {
+      if (!manifest.action) manifest.action = {};
+      if (!manifest.action.default_icon) manifest.action.default_icon = { ...manifest.icons };
+    }
+  }
+  // Fail-closed validation: every declared manifest icon must exist and be a true PNG
+  for (const [sz, relIcon] of Object.entries(manifest.icons || {})) {
+    const absIcon = path.join(targetExtDir, String(relIcon));
+    if (!isTruePngFile(absIcon)) {
+      throw new Error(`MANIFEST_ICON_NOT_TRUE_PNG (${role}/${sz}): ${relIcon}`);
+    }
+  }
+
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
 
   // 3. Copy modules/xpider-coop-proxy-bridge.js into staged sibling extension
@@ -152,8 +209,8 @@ function patchStagedSiblingExtension({
     appShortName: SIBLING_SHORT_NAMES[role] || role,
     appName: String(manifest.name || ''),
     appVersion: String(manifest.version || ''),
-    suiteVersion: String(suiteVersion || 'v7.1.0-rc40'),
-    rcLabel: String(rcLabel || 'RC40'),
+    suiteVersion: String(suiteVersion || 'v7.1.0-rc41'),
+    rcLabel: String(rcLabel || 'RC41'),
     commitShort: String(commitShort || '').trim().toLowerCase(),
     builtAtUtc: String(builtAtUtc || new Date().toISOString()),
     masterExtensionId: SUITE_IDS.autoform,
@@ -207,7 +264,8 @@ function patchStagedSiblingExtension({
     serviceWorker: swRel,
     panelHtml: panelHtmlRel,
     versionBarInjected,
-    versionBarScriptSrc
+    versionBarScriptSrc,
+    iconsInstalled
   };
 }
 
@@ -220,8 +278,8 @@ if (require.main === module) {
   const role = getArg('--role');
   const src = getArg('--source');
   const dst = getArg('--target');
-  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc40';
-  const rcLabel = getArg('--rc-label') || 'RC40';
+  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc41';
+  const rcLabel = getArg('--rc-label') || 'RC41';
   const commitShort = getArg('--commit-short') || '';
   try {
     const res = patchStagedSiblingExtension({

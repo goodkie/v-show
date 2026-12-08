@@ -49,6 +49,10 @@
 .preview-pane-actions button{padding:6px 10px;font-size:12px}
 .header-update-btn{background:#2563eb;color:#fff;border:1px solid #60a5fa;border-radius:20px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
 .header-update-btn:hover{background:#1d4ed8}
+.header-grand-reset-btn{background:#b91c1c;color:#fff;border:1px solid #f87171;border-radius:20px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
+.header-grand-reset-btn:hover{background:#991b1b}
+.btn-danger-reset{background:#fef2f2;color:#b91c1c;border:1px solid #f87171;font-weight:600}
+.btn-danger-reset:hover{background:#fee2e2;border-color:#dc2626}
 .app-update-bar{max-width:1600px;margin:10px auto 0;padding:10px 20px}
 .app-update-card{background:#eff6ff;border:1px solid #93c5fd;border-radius:10px;padding:10px 14px;font-size:12px;color:#1e3a8a;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}
 .app-update-card.ok{background:#ecfdf5;border-color:#86efac;color:#065f46}
