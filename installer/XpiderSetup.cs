@@ -219,6 +219,18 @@ namespace XpiderSetup
                             Directory.CreateDirectory(destPath);
                             continue;
                         }
+                        // [RC39 Defense-in-Depth] Never overwrite live per-PC companion runtime state on upgrade
+                        string normRel = rel.Replace('\\', '/').ToLowerInvariant();
+                        bool isProtectedCompanionState =
+                            normRel == "companion/egress_pool_config.json" ||
+                            normRel == "companion/.control_token" ||
+                            normRel == "companion/.private_egress_transaction.json" ||
+                            normRel == "companion/.local_credentials.json";
+                        if (isProtectedCompanionState && File.Exists(destPath))
+                        {
+                            log("PRESERVED_RUNTIME_STATE: " + rel);
+                            continue;
+                        }
                         Directory.CreateDirectory(Path.GetDirectoryName(destPath));
                         ExtractEntryWithRetry(entry, destPath);
                     }

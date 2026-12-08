@@ -1288,6 +1288,63 @@ async function main() {
     }
   });
 
+  // TEST 19: RC39 GitHub Public Updater Zero-Clobber & Blank-Username Self-Heal from Global Backup + Top Version Bar Order
+  await runTest('19. RC39 Public updater never clobbers egress_pool_config.json, self-heals blank username from global backup, & keeps version bar at top', async () => {
+    const pubPs1 = fs.readFileSync(path.join(ROOT, 'scripts', 'build_windows_installer.ps1'), 'utf8');
+    assert.strictEqual(pubPs1.includes('"egress_pool_config.json"'), true, 'Public builder must exclude egress_pool_config.json');
+    assert.strictEqual(pubPs1.includes('".control_token"'), true, 'Public builder must exclude .control_token');
+    assert.strictEqual(pubPs1.includes('".private_egress_transaction.json"'), true, 'Public builder must exclude .private_egress_transaction.json');
+
+    const cs = fs.readFileSync(SETUP_CS_PATH, 'utf8');
+    assert.strictEqual(cs.includes('PRESERVED_RUNTIME_STATE'), true, 'XpiderSetup.cs must preserve existing companion runtime state on extract');
+
+    const popupHtml = fs.readFileSync(path.join(ROOT, 'extension', 'popup.html'), 'utf8');
+    assert.strictEqual(popupHtml.indexOf('id="sidepanel-version-update-bar"') < popupHtml.indexOf('<header class="premium-header">'), true, 'Top version bar must appear above premium-header');
+
+    // Simulate clobbered App/companion/egress_pool_config.json (blank username) + intact %LOCALAPPDATA%\XPIDER_Privacy_Relay backup
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc39_heal_'));
+    const compDir = path.join(tmpRoot, 'App', 'companion');
+    const globalDir = path.join(tmpRoot, 'XPIDER_Privacy_Relay');
+    fs.mkdirSync(compDir, { recursive: true });
+    fs.mkdirSync(globalDir, { recursive: true });
+
+    const clobberedPoolPath = path.join(compDir, 'egress_pool_config.json');
+    fs.writeFileSync(clobberedPoolPath, JSON.stringify({
+      version: '1.0.3',
+      nodes: [],
+      residentialProxySelected: true,
+      residentialProxyConfig: { id: 'residential-upstream-primary', host: 'us.decodo.com', port: 10001, type: 'HTTP_PROXY', username: '' }
+    }, null, 2), 'utf8');
+    fs.writeFileSync(path.join(globalDir, 'egress_pool_config.json'), JSON.stringify({
+      version: '1.0.3',
+      nodes: [],
+      residentialProxySelected: true,
+      residentialProxyConfig: { id: 'residential-upstream-primary', host: 'us.decodo.com', port: 10001, type: 'HTTP_PROXY', username: 'sp_healed_user' }
+    }, null, 2), 'utf8');
+    fs.writeFileSync(path.join(compDir, '.local_credentials.json'), JSON.stringify({
+      'residential-upstream-primary': 'ENV:XPIDER_RC39_MOCK_PASS',
+      nodes: { 'residential-upstream-primary': { credentialRef: 'ENV:XPIDER_RC39_MOCK_PASS' } }
+    }, null, 2), 'utf8');
+
+    const svc = new PrivacyRelayService({
+      companionDir: compDir,
+      configFile: clobberedPoolPath,
+      tokenFile: path.join(compDir, '.control_token'),
+      globalBackupDir: globalDir,
+      disableAutoMigration: true,
+      enableContinuousHealthMonitor: false,
+      skipStartupResidentialProbe: true
+    });
+    try {
+      assert.strictEqual(svc.residentialProxyConfig.username, 'sp_healed_user', 'loadConfig must self-heal blank username from global backup');
+      assert.strictEqual(svc.getResidentialAuthMode(), 'USERNAME_PASSWORD');
+      const healedOnDisk = JSON.parse(fs.readFileSync(clobberedPoolPath, 'utf8'));
+      assert.strictEqual(healedOnDisk.residentialProxyConfig.username, 'sp_healed_user', 'Healed config must be persisted back to App/companion');
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

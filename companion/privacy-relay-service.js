@@ -210,6 +210,7 @@ class PrivacyRelayService {
     this.isRefreshingHealth = false;
     this.configFile = options.configFile || CONFIG_FILE;
     this.tokenFile = options.tokenFile || (options.configFile ? path.join(path.dirname(options.configFile), '.control_token') : TOKEN_FILE);
+    this.globalBackupDir = options.globalBackupDir || null;
     this.disableAutoMigration = Boolean(options.disableAutoMigration);
     this.startTime = Date.now();
     this.activeNodeIndex = 0;
@@ -477,19 +478,32 @@ class PrivacyRelayService {
           } catch (_) { }
         }
         const hydratedNodes = (parsed.nodes || []).map(n => winsec.hydrateNode(n, compDir));
-        if (!this.disableAutoMigration && this.configFile === CONFIG_FILE && (!parsed.residentialProxyConfig || !parsed.residentialProxyConfig.host)) {
+        // [RC39 Self-Heal] If App/companion/egress_pool_config.json lacks host OR username (e.g. blank-username overwrite),
+        // automatically heal residentialProxyConfig from authoritative %LOCALAPPDATA%\XPIDER_Privacy_Relay\egress_pool_config.json!
+        const parsedResHost = parsed.residentialProxyConfig && parsed.residentialProxyConfig.host ? String(parsed.residentialProxyConfig.host).trim() : '';
+        const parsedResUser = parsed.residentialProxyConfig && parsed.residentialProxyConfig.username ? String(parsed.residentialProxyConfig.username).trim() : '';
+        const canHealFromGlobal = Boolean(this.globalBackupDir) || (!this.disableAutoMigration && this.configFile === CONFIG_FILE);
+        if (canHealFromGlobal && (!parsedResHost || !parsedResUser)) {
           try {
             const { getGlobalAppDataDir } = require('./state-migrator');
-            const appDataDir = typeof getGlobalAppDataDir === 'function'
+            const appDataDir = this.globalBackupDir || (typeof getGlobalAppDataDir === 'function'
               ? getGlobalAppDataDir()
-              : (process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'XPIDER_Privacy_Relay') : null);
+              : (process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'XPIDER_Privacy_Relay') : null));
             if (appDataDir) {
               const backupPoolPath = path.join(appDataDir, 'egress_pool_config.json');
               if (fs.existsSync(backupPoolPath)) {
                 const backupParsed = JSON.parse(fs.readFileSync(backupPoolPath, 'utf8'));
-                if (backupParsed && backupParsed.residentialProxyConfig && backupParsed.residentialProxyConfig.host) {
+                const bRes = backupParsed && backupParsed.residentialProxyConfig ? backupParsed.residentialProxyConfig : null;
+                const bHost = bRes && bRes.host ? String(bRes.host).trim() : '';
+                const bUser = bRes && bRes.username ? String(bRes.username).trim() : '';
+                if (bHost && (!parsedResHost || (bUser && !parsedResUser))) {
                   parsed.residentialProxySelected = Boolean(backupParsed.residentialProxySelected);
-                  parsed.residentialProxyConfig = backupParsed.residentialProxyConfig;
+                  parsed.residentialDisabledByOwner = Boolean(backupParsed.residentialDisabledByOwner);
+                  parsed.residentialProxyConfig = { ...bRes };
+                  try {
+                    fs.writeFileSync(this.configFile, JSON.stringify(parsed, null, 2), 'utf8');
+                  } catch (_) { }
+                  this.log(`[PRIVACY_RELAY_CONFIG_SELF_HEAL] Restored authenticated residentialProxyConfig (host=${bHost}, hasUser=${Boolean(bUser)}) from global backup.`);
                 }
               }
             }

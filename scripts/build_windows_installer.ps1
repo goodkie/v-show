@@ -39,7 +39,7 @@ try {
     $rc = Start-Process -FilePath "robocopy.exe" -ArgumentList @(
       $src, $dst, "/E",
       "/XD", ".git", "state", "logs", "tmp", "XPIDER_*", "unsubscribe-worker",
-      "/XF", "COMMIT_PROVENANCE.txt", ".local_credentials*", ".resend_*", ".ai_copy_*", ".email_*", ".gmail_*", ".suppressed_*", ".unsubscribe_*", "*.dpapi*", "*.log", "*.tmp",
+      "/XF", "COMMIT_PROVENANCE.txt", "egress_pool_config.json", ".control_token", ".private_egress_transaction.json", ".watchdog.lock", ".relay.lock", "privacy_relay.log", ".local_credentials*", ".resend_*", ".ai_copy_*", ".email_*", ".gmail_*", ".suppressed_*", ".unsubscribe_*", "*.dpapi*", "*.log", "*.tmp",
       "/NFL", "/NDL", "/NJH", "/NJS", "/NC", "/NS"
     ) -Wait -PassThru -NoNewWindow
     if ($rc.ExitCode -ge 8) { throw "robocopy failed for $sub (exit=$($rc.ExitCode))" }
@@ -86,7 +86,7 @@ try {
   $extBuildMeta = @{
     app = "XPIDER AutoForm Sender Pro"
     packageVersion = "7.1.0"
-    rcLabel = "RC38"
+    rcLabel = "RC39"
     manifestVersion = $mf.version
     commitShort = $gitShort
     commitFull = $gitFull

@@ -61,8 +61,8 @@ function patchStagedSiblingExtension({
   targetExtDir,
   bridgeSourcePath = path.join(__dirname, 'xpider-coop-proxy-bridge.js'),
   versionBarSourcePath = path.join(__dirname, 'xpider-suite-version-bar.js'),
-  suiteVersion = 'v7.1.0-rc38',
-  rcLabel = 'RC38',
+  suiteVersion = 'v7.1.0-rc39',
+  rcLabel = 'RC39',
   commitShort = '',
   builtAtUtc = new Date().toISOString()
 }) {
@@ -152,8 +152,8 @@ function patchStagedSiblingExtension({
     appShortName: SIBLING_SHORT_NAMES[role] || role,
     appName: String(manifest.name || ''),
     appVersion: String(manifest.version || ''),
-    suiteVersion: String(suiteVersion || 'v7.1.0-rc38'),
-    rcLabel: String(rcLabel || 'RC38'),
+    suiteVersion: String(suiteVersion || 'v7.1.0-rc39'),
+    rcLabel: String(rcLabel || 'RC39'),
     commitShort: String(commitShort || '').trim().toLowerCase(),
     builtAtUtc: String(builtAtUtc || new Date().toISOString()),
     masterExtensionId: SUITE_IDS.autoform,
@@ -220,8 +220,8 @@ if (require.main === module) {
   const role = getArg('--role');
   const src = getArg('--source');
   const dst = getArg('--target');
-  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc38';
-  const rcLabel = getArg('--rc-label') || 'RC38';
+  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc39';
+  const rcLabel = getArg('--rc-label') || 'RC39';
   const commitShort = getArg('--commit-short') || '';
   try {
     const res = patchStagedSiblingExtension({

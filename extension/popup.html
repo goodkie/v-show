@@ -22,6 +22,24 @@
             </div>
         </div>
 
+        <!-- [RC37/RC39] Always-Visible Top Version Pill & Safe GitHub Updater Bar (Above Header, Zero Clipping) -->
+        <div id="sidepanel-version-update-bar" class="sidepanel-version-update-bar" aria-label="XPIDER 버전 및 업데이트">
+            <div class="sidepanel-version-info">
+                <span id="sidepanel-version-pill" class="sidepanel-version-pill" title="현재 설치된 XPIDER 패키지 버전">📦 v7.1.0 · RC39</span>
+            </div>
+            <div class="sidepanel-version-actions">
+                <button type="button" id="btn-sidepanel-check-update" class="sidepanel-update-btn" title="GitHub 공식 릴리스(goodkie/v-show)에서 XPIDER 최신 버전 확인 및 안전 업데이트">🔄 업데이트 확인</button>
+            </div>
+        </div>
+        <div id="sidepanel-update-panel" class="sidepanel-update-panel" style="display: none;" aria-live="polite">
+            <div id="sidepanel-update-status" class="sidepanel-update-status">GitHub 공식 릴리스 확인 대기 중...</div>
+            <div class="sidepanel-update-panel-actions">
+                <button type="button" id="btn-sidepanel-install-update" class="sidepanel-install-btn" style="display: none;">⬇️ 최신 버전 설치</button>
+                <a id="sidepanel-update-release-link" class="sidepanel-release-link" href="https://github.com/goodkie/v-show/releases" target="_blank" rel="noopener noreferrer">🔗 GitHub 릴리스</a>
+                <button type="button" id="btn-sidepanel-close-update" class="sidepanel-close-btn" title="닫기">✖</button>
+            </div>
+        </div>
+
         <header class="premium-header">
             <div class="header-main">
                 <div class="title-container">
@@ -33,22 +51,6 @@
                 </div>
             </div>
             <p class="subtitle" data-i18n="app_subtitle">The Next-Gen AI Form Submission Engine</p>
-            <div id="sidepanel-version-update-bar" class="sidepanel-version-update-bar" aria-label="XPIDER 버전 및 업데이트">
-                <div class="sidepanel-version-info">
-                    <span id="sidepanel-version-pill" class="sidepanel-version-pill" title="현재 설치된 XPIDER 패키지 버전">📦 v7.1.0 · RC38</span>
-                </div>
-                <div class="sidepanel-version-actions">
-                    <button type="button" id="btn-sidepanel-check-update" class="sidepanel-update-btn" title="GitHub 공식 릴리스(goodkie/v-show)에서 XPIDER 최신 버전 확인 및 안전 업데이트">🔄 업데이트 확인</button>
-                </div>
-            </div>
-            <div id="sidepanel-update-panel" class="sidepanel-update-panel" style="display: none;" aria-live="polite">
-                <div id="sidepanel-update-status" class="sidepanel-update-status">GitHub 공식 릴리스 확인 대기 중...</div>
-                <div class="sidepanel-update-panel-actions">
-                    <button type="button" id="btn-sidepanel-install-update" class="sidepanel-install-btn" style="display: none;">⬇️ 최신 버전 설치</button>
-                    <a id="sidepanel-update-release-link" class="sidepanel-release-link" href="https://github.com/goodkie/v-show/releases" target="_blank" rel="noopener noreferrer">🔗 GitHub 릴리스</a>
-                    <button type="button" id="btn-sidepanel-close-update" class="sidepanel-close-btn" title="닫기">✖</button>
-                </div>
-            </div>
             <div id="build-mismatch-banner" class="alert-danger" style="display: none; color: #ff4d4f; background: rgba(255, 77, 79, 0.15); border: 1px solid #ff4d4f; padding: 8px 12px; border-radius: 6px; margin: 8px 0; font-weight: bold; text-align: center; font-size: 12px; letter-spacing: 0.5px;">
                 ⚠️ RUNTIME BUILD MISMATCH — RELOAD EXTENSION
             </div>
