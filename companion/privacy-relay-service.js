@@ -2099,6 +2099,7 @@ class PrivacyRelayService {
       residentialDisabledByOwner: Boolean(this.residentialDisabledByOwner),
       independentResidentialMode,
       residentialAuthMode,
+      residentialCredentialDecryptable: this.isResidentialCredentialDecryptable(),
       residentialEndpoint: this.residentialProxyConfig ? {
         id: this.residentialProxyConfig.id || 'residential-upstream-primary',
         host: this.residentialProxyConfig.host,

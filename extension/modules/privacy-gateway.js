@@ -761,6 +761,10 @@
                         residentialDisabledByOwner: Boolean(companionStatusRaw && companionStatusRaw.residentialDisabledByOwner),
                         independentResidentialMode: Boolean(companionStatusRaw && companionStatusRaw.independentResidentialMode),
                         residentialAuthMode: (companionStatusRaw && companionStatusRaw.residentialAuthMode) || null,
+                        residentialCredentialDecryptable: (companionStatusRaw && typeof companionStatusRaw.residentialCredentialDecryptable === 'boolean')
+                            ? companionStatusRaw.residentialCredentialDecryptable
+                            : null,
+                        residentialUpstreamError: (decodo && decodo.error) || (companionStatusRaw && companionStatusRaw.residentialProxy && companionStatusRaw.residentialProxy.upstreamError) || null,
                         residentialEndpoint: (companionStatusRaw && companionStatusRaw.residentialEndpoint) || null,
                         residentialStatusLabel: (companionStatusRaw && companionStatusRaw.residentialStatusLabel) || null,
                         http407Classification: (companionStatusRaw && companionStatusRaw.http407Classification) || null,
@@ -2691,7 +2695,20 @@
                             subgateFailure = 'PHYSICAL_GATE_FAIL_CLOSED';
                         } else if (st.residentialProxySelected && (!st.residentialProxy || !st.residentialProxy.sendAllowed || st.residentialProxy.status !== 'EGRESS_VERIFIED')) {
                             const resDetail = st.residentialProxy ? (st.residentialProxy.detail || st.residentialProxy.status) : 'UNCONFIGURED';
-                            subgateFailure = `RESIDENTIAL_UPSTREAM_BLOCKED (${resDetail})`;
+                            const diagParts = [resDetail];
+                            if (String(resDetail).includes('407') || (st.residentialProxy && st.residentialProxy.status === 'AUTH_FAILED')) {
+                                if (st.residentialAuthMode && st.residentialAuthMode !== 'USERNAME_PASSWORD') {
+                                    diagParts.push(`AUTH=${st.residentialAuthMode}`);
+                                }
+                                if (st.residentialCredentialDecryptable === false) {
+                                    diagParts.push('CRED_UNDECRYPTABLE');
+                                }
+                                const upErr = st.residentialProxy && st.residentialProxy.upstreamError
+                                    ? String(st.residentialProxy.upstreamError).replace(/[\r\n]+/g, ' ').trim().slice(0, 80)
+                                    : '';
+                                if (upErr) diagParts.push(upErr);
+                            }
+                            subgateFailure = `RESIDENTIAL_UPSTREAM_BLOCKED (${diagParts.join(' · ')})`;
                         } else if (st.health === 'NO_NODES' || !st.selectedEgressId) {
                             subgateFailure = 'PRIVACY_RELAY_NO_NODES';
                         } else if (st.health === 'EXPIRED') {
@@ -3247,7 +3264,20 @@
                             }
                         }
                         if (!rStatus.residentialProxy || !rStatus.residentialProxy.sendAllowed || rStatus.residentialProxy.status !== 'EGRESS_VERIFIED') {
-                            failReason = `RESIDENTIAL_UPSTREAM_BLOCKED (${detail})`;
+                            const diagParts = [detail];
+                            if (String(detail).includes('407') || (rStatus.residentialProxy && rStatus.residentialProxy.status === 'AUTH_FAILED')) {
+                                if (rStatus.residentialAuthMode && rStatus.residentialAuthMode !== 'USERNAME_PASSWORD') {
+                                    diagParts.push(`AUTH=${rStatus.residentialAuthMode}`);
+                                }
+                                if (rStatus.residentialCredentialDecryptable === false) {
+                                    diagParts.push('CRED_UNDECRYPTABLE');
+                                }
+                                const upErr = rStatus.residentialProxy && rStatus.residentialProxy.upstreamError
+                                    ? String(rStatus.residentialProxy.upstreamError).replace(/[\r\n]+/g, ' ').trim().slice(0, 80)
+                                    : '';
+                                if (upErr) diagParts.push(upErr);
+                            }
+                            failReason = `RESIDENTIAL_UPSTREAM_BLOCKED (${diagParts.join(' · ')})`;
                         }
                     } else if (this.config.physicalGateEnabled && rStatus.physicalGateEnabled && !rStatus.physicalGateReady) {
                         failReason = 'PHYSICAL_GATE_FAIL_CLOSED';

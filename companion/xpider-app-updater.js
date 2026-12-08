@@ -48,6 +48,7 @@ function readInstalledProvenance(appRoot) {
   const fallback = {
     app: 'XPIDER AutoForm Sender Pro',
     packageVersion: '7.1.0',
+    rcLabel: '',
     manifestVersion: '',
     commitShort: '',
     commitFull: '',
@@ -63,6 +64,7 @@ function readInstalledProvenance(appRoot) {
       return {
         app: String(parsed.app || fallback.app),
         packageVersion: String(parsed.packageVersion || fallback.packageVersion),
+        rcLabel: String(parsed.rcLabel || '').trim(),
         manifestVersion: String(parsed.manifestVersion || ''),
         commitShort: String(parsed.commitShort || '').trim().toLowerCase(),
         commitFull: String(parsed.commitFull || '').trim().toLowerCase(),

@@ -91,7 +91,7 @@ try {
   $buildMetaJson = @{
     app = "XPIDER AutoForm Sender Pro"
     packageVersion = "7.1.0"
-    rcLabel = "RC39"
+    rcLabel = "RC40"
     manifestVersion = [string]$extManifestObj.version
     commitShort = $gitShort
     commitFull = $gitFull
@@ -122,7 +122,7 @@ try {
   )
   foreach ($s in $siblings) {
     $dstExt = Join-Path $suiteRoot $s.Folder
-    & $nodeExe $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc39" --rc-label "RC39" --commit-short $gitShort
+    & $nodeExe $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc40" --rc-label "RC40" --commit-short $gitShort
     if ($LASTEXITCODE -ne 0) { throw "PATCH_SIBLING_FAILED role=$($s.Role) exit=$LASTEXITCODE" }
   }
 
@@ -161,6 +161,7 @@ try {
   $prov = @{
     app = "XPIDER All-5 Hybrid Proxy Suite Installer"
     packageVersion = "7.1.0-all5"
+    rcLabel = "RC40"
     commitFull = $gitFull
     commitShort = $gitShort
     bundledNodeVersion = $nodeVer

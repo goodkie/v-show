@@ -226,6 +226,23 @@ function mirrorStateToGlobalBackup(companionDir) {
             continue;
           }
         }
+        // [RC40 Guard] Never wipe existing credential keys in global .local_credentials.json when mirroring
+        if (f === '.local_credentials.json' && fs.existsSync(dest)) {
+          const srcCreds = readJsonSafe(src);
+          const destCreds = readJsonSafe(dest);
+          if (srcCreds && destCreds && typeof srcCreds === 'object' && typeof destCreds === 'object') {
+            const mergedCreds = {
+              ...destCreds,
+              ...srcCreds,
+              nodes: {
+                ...(destCreds.nodes && typeof destCreds.nodes === 'object' ? destCreds.nodes : {}),
+                ...(srcCreds.nodes && typeof srcCreds.nodes === 'object' ? srcCreds.nodes : {})
+              }
+            };
+            fs.writeFileSync(dest, JSON.stringify(mergedCreds, null, 2), { encoding: 'utf8', mode: 0o600 });
+            continue;
+          }
+        }
         fs.copyFileSync(src, dest);
       }
     }

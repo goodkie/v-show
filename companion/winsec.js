@@ -133,7 +133,7 @@ function getGlobalAppDataDir() {
   return path.join(localAppData, 'XPIDER_Privacy_Relay');
 }
 
-function loadLocalCredentials(companionDir) {
+function loadAllLocalCredentialStores(companionDir) {
   const candidates = [];
   const appData = getGlobalAppDataDir();
   if (appData) {
@@ -148,18 +148,44 @@ function loadLocalCredentials(companionDir) {
     path.join(process.cwd(), '.local_credentials.json')
   );
 
+  const seen = new Set();
+  const stores = [];
   for (const p of candidates) {
+    const norm = path.resolve(p).toLowerCase();
+    if (seen.has(norm)) continue;
+    seen.add(norm);
     try {
       if (fs.existsSync(p)) {
         const raw = fs.readFileSync(p, 'utf8');
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
-          return parsed;
+          stores.push(parsed);
         }
       }
     } catch (_) {}
   }
-  return null;
+  return stores;
+}
+
+function loadLocalCredentials(companionDir) {
+  const stores = loadAllLocalCredentialStores(companionDir);
+  return stores.length > 0 ? stores[0] : null;
+}
+
+function extractCredRefFromStore(store, nodeId) {
+  if (!store || !nodeId) return '';
+  if (typeof store[nodeId] === 'string' && store[nodeId].trim()) {
+    return store[nodeId].trim();
+  }
+  if (store[nodeId] && typeof store[nodeId].credentialRef === 'string' && store[nodeId].credentialRef.trim()) {
+    return store[nodeId].credentialRef.trim();
+  }
+  if (store.nodes && store.nodes[nodeId]) {
+    const ent = store.nodes[nodeId];
+    if (typeof ent === 'string' && ent.trim()) return ent.trim();
+    if (ent && typeof ent.credentialRef === 'string' && ent.credentialRef.trim()) return ent.credentialRef.trim();
+  }
+  return '';
 }
 
 /**
@@ -204,21 +230,42 @@ function saveLocalNodeCredential(nodeId, credentialRef, companionDir) {
 
 /**
  * Hydrates node.credentialRef in memory from .local_credentials.json if empty.
+ * [RC40 Resilience] Scans all candidate stores (global AppData -> package companionDir -> fallbacks);
+ * if store #1 lacks the nodeId or contains an undecryptable blob on this Windows session, falls back
+ * to the first store whose credentialRef actually decrypts cleanly (and also aliases residential IDs
+ * such as 'decodo-ip-auth' to 'residential-upstream-primary' when absent).
  */
 function hydrateNode(node, companionDir) {
   if (!node || typeof node !== 'object') return node;
   const hydrated = { ...node };
   if (!hydrated.credentialRef || hydrated.credentialRef === '') {
-    const store = loadLocalCredentials(companionDir);
-    if (store) {
-      if (typeof store[hydrated.id] === 'string') {
-        hydrated.credentialRef = store[hydrated.id];
-      } else if (store[hydrated.id] && store[hydrated.id].credentialRef) {
-        hydrated.credentialRef = store[hydrated.id].credentialRef;
-      } else if (store.nodes && store.nodes[hydrated.id]) {
-        const ent = store.nodes[hydrated.id];
-        hydrated.credentialRef = typeof ent === 'string' ? ent : ent.credentialRef;
+    const stores = loadAllLocalCredentialStores(companionDir);
+    const lookupIds = [];
+    if (hydrated.id) lookupIds.push(hydrated.id);
+    if (hydrated.id && /decodo|residential/i.test(String(hydrated.id)) && hydrated.id !== 'residential-upstream-primary') {
+      lookupIds.push('residential-upstream-primary');
+    }
+    let firstFoundRef = '';
+    for (const store of stores) {
+      for (const lid of lookupIds) {
+        const ref = extractCredRefFromStore(store, lid);
+        if (!ref) continue;
+        if (!firstFoundRef) firstFoundRef = ref;
+        if (stores.length === 1) {
+          hydrated.credentialRef = ref;
+          return hydrated;
+        }
+        try {
+          const dec = decrypt(ref);
+          if (dec && typeof dec === 'string' && dec.length > 0) {
+            hydrated.credentialRef = ref;
+            return hydrated;
+          }
+        } catch (_) {}
       }
+    }
+    if (firstFoundRef) {
+      hydrated.credentialRef = firstFoundRef;
     }
   }
   return hydrated;

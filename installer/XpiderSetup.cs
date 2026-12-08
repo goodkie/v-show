@@ -194,6 +194,7 @@ namespace XpiderSetup
             Directory.CreateDirectory(installDir);
             Directory.CreateDirectory(stateDir);
 
+            bool payloadHasSuite = false;
             Assembly asm = Assembly.GetExecutingAssembly();
             using (Stream resStream = asm.GetManifestResourceStream(PAYLOAD_RESOURCE))
             {
@@ -210,6 +211,11 @@ namespace XpiderSetup
                     {
                         string rel = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
                         if (string.IsNullOrEmpty(rel)) continue;
+                        if (entry.FullName.StartsWith("extensions_suite/", StringComparison.OrdinalIgnoreCase) ||
+                            entry.FullName.StartsWith("extensions_suite\\", StringComparison.OrdinalIgnoreCase))
+                        {
+                            payloadHasSuite = true;
+                        }
                         string destPath = Path.GetFullPath(Path.Combine(installDir, rel));
                         if (!destPath.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
                             throw new InvalidOperationException("Unsafe zip entry rejected: " + entry.FullName);
@@ -346,9 +352,11 @@ namespace XpiderSetup
             }
 
             // Optional 5-Extension Suite deployment (%LOCALAPPDATA%\XPIDER\Extensions\01..05)
+            // [RC40 Fix] Gate strictly on payloadHasSuite (whether THIS installer's embedded ZIP carries extensions_suite/)
+            // so a standalone GitHub updater NEVER copies stale old App\extensions_suite\01..05 back over Extensions\01..05!
             string bundledSuiteSrc = Path.Combine(installDir, "extensions_suite");
             string suiteExtensionsDir = null;
-            if (Directory.Exists(bundledSuiteSrc))
+            if (payloadHasSuite && Directory.Exists(bundledSuiteSrc))
             {
                 string xpiderParent = Path.GetDirectoryName(installDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
                 suiteExtensionsDir = Path.Combine(xpiderParent ?? installDir, "Extensions");
@@ -363,7 +371,8 @@ namespace XpiderSetup
             }
             else
             {
-                // Standalone GitHub updater EXE: keep existing All-5 Master folder synced without touching 02..05 or user data
+                // Standalone GitHub updater EXE: sync fresh installDir\extension -> Extensions\01_XPIDER_AutoForm_Sender_Pro
+                // (and refresh cached App\extensions_suite\01_XPIDER_AutoForm_Sender_Pro if present) without touching 02..05 or user data
                 string xpiderParent = Path.GetDirectoryName(installDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
                 string existingAutoFormSuiteDir = Path.Combine(xpiderParent ?? installDir, "Extensions", "01_XPIDER_AutoForm_Sender_Pro");
                 string standaloneExtSrc = Path.Combine(installDir, "extension");
@@ -371,6 +380,12 @@ namespace XpiderSetup
                 {
                     CopyDirectoryRecursive(standaloneExtSrc, existingAutoFormSuiteDir);
                     log("SUITE_AUTOFORM_SYNCED: " + existingAutoFormSuiteDir);
+                }
+                string cachedAppSuiteAutoForm = Path.Combine(bundledSuiteSrc, "01_XPIDER_AutoForm_Sender_Pro");
+                if (Directory.Exists(cachedAppSuiteAutoForm) && Directory.Exists(standaloneExtSrc))
+                {
+                    CopyDirectoryRecursive(standaloneExtSrc, cachedAppSuiteAutoForm);
+                    log("SUITE_CACHE_AUTOFORM_SYNCED: " + cachedAppSuiteAutoForm);
                 }
             }
 
@@ -476,17 +491,27 @@ namespace XpiderSetup
                         };
                         using (Process rp = Process.Start(rPsi))
                         {
+                            StringBuilder errSb = new StringBuilder();
+                            rp.ErrorDataReceived += (s, ev) => { if (ev.Data != null) errSb.AppendLine(ev.Data); };
+                            rp.BeginErrorReadLine();
                             string rOut = rp.StandardOutput.ReadToEnd();
-                            string rErr = rp.StandardError.ReadToEnd();
-                            rp.WaitForExit(15000);
-                            log("PRIVACY_RELAY_START_EXIT=" + rp.ExitCode);
+                            bool exited = rp.WaitForExit(25000);
+                            if (exited)
+                            {
+                                log("PRIVACY_RELAY_START_EXIT=" + rp.ExitCode);
+                            }
+                            else
+                            {
+                                log("PRIVACY_RELAY_START_TIMEOUT=25000ms");
+                            }
                             if (!string.IsNullOrWhiteSpace(rOut))
                             {
                                 foreach (string ln in rOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                                     log("[RELAY] " + ln.Trim());
                             }
-                            if (rp.ExitCode != 0 && !string.IsNullOrWhiteSpace(rErr))
-                                log("[RELAY_WARN] " + rErr.Trim());
+                            string rErr = errSb.ToString().Trim();
+                            if (exited && rp.ExitCode != 0 && !string.IsNullOrWhiteSpace(rErr))
+                                log("[RELAY_WARN] " + rErr);
                         }
                     }
                 }

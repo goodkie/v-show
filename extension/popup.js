@@ -2674,10 +2674,15 @@ async function hydrateSettings(overrideV2Store = null) {
             const authModeEl = document.getElementById('res-status-auth-mode');
             if (authModeEl && data.residentialAuthMode) {
                 if (data.residentialAuthMode === 'USERNAME_PASSWORD') {
-                    authModeEl.textContent = 'AUTH: USER/PASS (라우터 IP 독립 ✅)';
-                    authModeEl.style.color = '#34d399';
+                    if (data.residentialCredentialDecryptable === false) {
+                        authModeEl.textContent = 'AUTH: USER/PASS (DPAPI 복호화 실패 ⚠️ — 이 PC에서 재설치/재저장 필요)';
+                        authModeEl.style.color = '#f87171';
+                    } else {
+                        authModeEl.textContent = 'AUTH: USER/PASS (라우터 IP 독립 ✅)';
+                        authModeEl.style.color = '#34d399';
+                    }
                 } else if (data.residentialAuthMode === 'IP_WHITELIST_ONLY') {
-                    authModeEl.textContent = 'AUTH: IP 화이트리스트 전용 (라우터 IP 변경 시 407 주의 ⚠️)';
+                    authModeEl.textContent = 'AUTH: IP 화이트리스트 전용 (계정 미설정 · 407 주의 ⚠️)';
                     authModeEl.style.color = '#fbbf24';
                 } else {
                     authModeEl.textContent = `AUTH: ${data.residentialAuthMode}`;
@@ -2692,9 +2697,15 @@ async function hydrateSettings(overrideV2Store = null) {
                 if (pEl && !pEl.value && ep.port) pEl.value = String(ep.port);
             }
             if (selected && is407) {
+                const diagTags = [];
+                if (data.residentialAuthMode && data.residentialAuthMode !== 'USERNAME_PASSWORD') diagTags.push(`AUTH=${data.residentialAuthMode}`);
+                if (data.residentialCredentialDecryptable === false) diagTags.push('DPAPI 복호화 실패');
+                const upErr = (data.residentialUpstreamError || (decodo && decodo.error) || '').trim();
+                if (upErr) diagTags.push(upErr.slice(0, 80));
+                const diagTxt = diagTags.length > 0 ? ` [${diagTags.join(' · ')}]` : '';
                 const msg407 = data.http407Classification === 'TRAFFIC_EXHAUSTED'
-                    ? '⛔ Decodo HTTP 407 (트래픽 소진 확인됨): 플랜 충전 또는 Residential OFF(DigitalOcean 보호 릴레이 전환)가 필요합니다.'
-                    : '⛔ Decodo HTTP 407 (인증 오류 또는 한도 확인 필요 — API 기준 트래픽 소진 미확인): 자격증명·잔여량을 확인하거나 Residential OFF로 보호 릴레이 전환하세요.';
+                    ? `⛔ Decodo HTTP 407 (트래픽 소진 확인됨${diagTxt}): 플랜 충전 또는 Residential OFF(DigitalOcean 보호 릴레이 전환)가 필요합니다.`
+                    : `⛔ Decodo HTTP 407${diagTxt} (인증 오류 또는 한도 확인 필요): 자격증명·잔여량을 확인하거나 개인 통합 설치기를 다시 실행해 DPAPI를 재봉인하세요.`;
                 setResidentialFeedback('error', msg407);
             }
         };
@@ -12290,6 +12301,7 @@ if (typeof document !== 'undefined') {
                         renderVersionPill({
                             ...(currentBuildMeta || {}),
                             packageVersion: d.current.packageVersion || (currentBuildMeta && currentBuildMeta.packageVersion) || '7.1.0',
+                            rcLabel: d.current.rcLabel || (currentBuildMeta && currentBuildMeta.rcLabel) || '',
                             commitShort: d.current.commitShort,
                             commitFull: d.current.commitFull || d.current.commitShort,
                             builtAtUtc: d.current.builtAtUtc || (currentBuildMeta && currentBuildMeta.builtAtUtc) || ''

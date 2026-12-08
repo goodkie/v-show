@@ -1345,6 +1345,82 @@ async function main() {
     }
   });
 
+  // TEST 20: RC40 payloadHasSuite Updater Fix, winsec Multi-Store Decrypt Fallback + Alias, Credential Merge Guard & 407 UI Diagnostics
+  await runTest('20. RC40 payloadHasSuite updater gate, winsec decryptable fallback/alias, global cred merge guard & 407 diagnostics', async () => {
+    const cs = fs.readFileSync(SETUP_CS_PATH, 'utf8');
+    assert.strictEqual(cs.includes('bool payloadHasSuite = false;'), true, 'XpiderSetup.cs must track payloadHasSuite from actual zip entries');
+    assert.strictEqual(cs.includes('if (payloadHasSuite && Directory.Exists(bundledSuiteSrc))'), true, 'XpiderSetup.cs must gate suite deploy on payloadHasSuite');
+    assert.strictEqual(cs.includes('SUITE_CACHE_AUTOFORM_SYNCED'), true, 'XpiderSetup.cs must refresh cached App\\extensions_suite\\01_XPIDER_AutoForm_Sender_Pro on standalone updates');
+
+    const pgJs = fs.readFileSync(path.join(ROOT, 'extension', 'modules', 'privacy-gateway.js'), 'utf8');
+    assert.strictEqual(pgJs.includes('CRED_UNDECRYPTABLE'), true, 'privacy-gateway.js must surface CRED_UNDECRYPTABLE on 407');
+    assert.strictEqual(pgJs.includes('residentialCredentialDecryptable'), true, 'privacy-gateway.js must forward residentialCredentialDecryptable');
+    const popJs = fs.readFileSync(path.join(ROOT, 'extension', 'popup.js'), 'utf8');
+    assert.strictEqual(popJs.includes('DPAPI 복호화 실패'), true, 'popup.js must surface DPAPI decryption failure in 407 UI');
+
+    // Test winsec multi-store fallback (undecryptable global store -> decryptable package store) + decodo-ip-auth alias + mirror merge
+    const winsec = require(path.join(ROOT, 'companion', 'winsec.js'));
+    const stateMigrator = require(path.join(ROOT, 'companion', 'state-migrator.js'));
+    const updater = require(path.join(ROOT, 'companion', 'xpider-app-updater.js'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc40_resil_'));
+    const fakeLocalAppData = path.join(tmpRoot, 'LocalAppData');
+    const globalPrivDir = path.join(fakeLocalAppData, 'XPIDER_Privacy_Relay');
+    const pkgCompDir = path.join(tmpRoot, 'App', 'companion');
+    fs.mkdirSync(globalPrivDir, { recursive: true });
+    fs.mkdirSync(pkgCompDir, { recursive: true });
+    const origLocal = process.env.LOCALAPPDATA;
+    const origDisableGlobal = process.env.XPIDER_DISABLE_GLOBAL_CRED_STORE;
+    const origEnvPass = process.env.XPIDER_RC40_TEST_PASS;
+    try {
+      process.env.LOCALAPPDATA = fakeLocalAppData;
+      delete process.env.XPIDER_DISABLE_GLOBAL_CRED_STORE;
+      process.env.XPIDER_RC40_TEST_PASS = 'rc40-valid-pass';
+
+      // Global store has undecryptable DPAPI blob for residential-upstream-primary + valid do-node
+      fs.writeFileSync(path.join(globalPrivDir, '.local_credentials.json'), JSON.stringify({
+        'do-node-1': 'ENV:XPIDER_RC40_TEST_PASS',
+        'residential-upstream-primary': 'dpapi:CORRUPTED_OTHER_PC_BLOB',
+        nodes: {
+          'do-node-1': { credentialRef: 'ENV:XPIDER_RC40_TEST_PASS' },
+          'residential-upstream-primary': { credentialRef: 'dpapi:CORRUPTED_OTHER_PC_BLOB' }
+        }
+      }, null, 2));
+      // Package companion store has decryptable credential for residential-upstream-primary (and lacks do-node-1)
+      fs.writeFileSync(path.join(pkgCompDir, '.local_credentials.json'), JSON.stringify({
+        'residential-upstream-primary': 'ENV:XPIDER_RC40_TEST_PASS',
+        nodes: { 'residential-upstream-primary': { credentialRef: 'ENV:XPIDER_RC40_TEST_PASS' } }
+      }, null, 2));
+
+      // 1. Hydrate with mismatched id 'decodo-ip-auth': must alias to residential-upstream-primary AND skip undecryptable global blob to pick decryptable pkgCompDir ref!
+      const hyd = winsec.hydrateNode({ id: 'decodo-ip-auth', host: 'us.decodo.com', port: 10001 }, pkgCompDir);
+      assert.strictEqual(hyd.credentialRef, 'ENV:XPIDER_RC40_TEST_PASS', 'hydrateNode must skip undecryptable blob and alias decodo-ip-auth -> residential-upstream-primary');
+
+      // 2. mirrorStateToGlobalBackup must MERGE .local_credentials.json (keeping global do-node-1 while updating residential-upstream-primary)
+      stateMigrator.mirrorStateToGlobalBackup(pkgCompDir);
+      const mergedGlobal = JSON.parse(fs.readFileSync(path.join(globalPrivDir, '.local_credentials.json'), 'utf8'));
+      assert.strictEqual(mergedGlobal['do-node-1'], 'ENV:XPIDER_RC40_TEST_PASS', 'mirror must preserve existing global node credentials');
+      assert.strictEqual(mergedGlobal['residential-upstream-primary'], 'ENV:XPIDER_RC40_TEST_PASS', 'mirror must merge updated package credential');
+
+      // 3. readInstalledProvenance must expose rcLabel
+      const provRoot = path.join(tmpRoot, 'ProvRoot');
+      fs.mkdirSync(provRoot, { recursive: true });
+      fs.writeFileSync(path.join(provRoot, 'RELEASE_PROVENANCE.json'), JSON.stringify({
+        app: 'XPIDER AutoForm Sender Pro',
+        packageVersion: '7.1.0',
+        rcLabel: 'RC40',
+        commitShort: 'abcdef12'
+      }));
+      const prov = updater.readInstalledProvenance(provRoot);
+      assert.strictEqual(prov.rcLabel, 'RC40');
+      assert.strictEqual(prov.commitShort, 'abcdef12');
+    } finally {
+      if (origLocal === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = origLocal;
+      if (origDisableGlobal === undefined) delete process.env.XPIDER_DISABLE_GLOBAL_CRED_STORE; else process.env.XPIDER_DISABLE_GLOBAL_CRED_STORE = origDisableGlobal;
+      if (origEnvPass === undefined) delete process.env.XPIDER_RC40_TEST_PASS; else process.env.XPIDER_RC40_TEST_PASS = origEnvPass;
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);
