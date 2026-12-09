@@ -51,8 +51,21 @@
   <div class="actions" style="margin-top:4px;">
     <button type="button" id="btnUploadAndInsertImage" class="primary">🖼️ 이미지 업로드 및 자동 삽입</button>
     <button type="button" id="btnCopyUploadedImageUrl">📋 URL 복사</button>
+    <button type="button" id="btnClearInsertedImage" title="현재 이메일 템플릿의 이미지 URL과 로컬 미리보기만 제거 (원격 파일 유지)">🗑️ 삽입된 이미지 제거</button>
+    <button type="button" id="btnDeleteCurrentRemoteImage" class="btn-danger-reset" title="현재 삽입된 공개 HTTPS 이미지를 GitHub/HTTPS 호스트에서 영구 삭제">☁️ 원격 이미지 삭제</button>
   </div>
   <div id="imageUploadStatus" class="note" aria-live="polite" style="margin-top:6px;">대기 중: 로컬 이미지 선택 후 동의 체크 → [🖼️ 이미지 업로드 및 자동 삽입]을 누르면 공개 HTTPS URL이 자동 입력되고 미리보기에 반영됩니다.</div>
+  <details id="remoteImagesManagerPanel" style="margin-top:6px;">
+    <summary style="cursor:pointer;font-size:12px;"><b>🗂️ 원격 업로드 이미지 목록 관리 및 삭제</b></summary>
+    <div style="margin-top:6px;font-size:12px;">
+      <div class="remote-img-toolbar">
+        <button type="button" id="btnRefreshRemoteImages">🔄 업로드 목록 불러오기</button>
+        <span id="remoteImagesCount" class="muted">목록을 열거나 버튼을 눌러 원격 호스팅의 업로드 이미지를 조회하세요.</span>
+      </div>
+      <div class="note" style="margin-top:6px;">⚠️ <b>원격 삭제 주의:</b> 호스팅(GitHub/R2)에서 파일을 영구 삭제하면 <b>이미 발송된 이메일</b>에서도 해당 이미지가 깨져 표시되지 않을 수 있습니다. 현재 초안에서만 빼려면 위 <b>[🗑️ 삽입된 이미지 제거]</b>를 사용하세요.</div>
+      <div id="remoteImagesList" class="remote-img-list" aria-live="polite"></div>
+    </div>
+  </details>
   <details id="imageHostConfigPanel" style="margin-top:6px;">
     <summary style="cursor:pointer;font-size:12px;"><b>🔑 공개 이미지 호스팅 설정 (로컬 Sidecar NTFS 보안 저장 · 토큰 미노출)</b></summary>
     <div style="margin-top:6px;font-size:12px;">

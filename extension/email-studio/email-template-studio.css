@@ -60,5 +60,16 @@
 .app-update-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .app-update-actions button{padding:6px 11px;font-size:12px}
 .app-update-actions a{font-size:12px;font-weight:600;color:#1d4ed8;text-decoration:underline}
+.remote-img-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px}
+.remote-img-toolbar button{padding:5px 10px;font-size:11.5px}
+.remote-img-list{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:240px;overflow-y:auto}
+.remote-img-row{display:flex;flex-direction:column;gap:5px;padding:7px 9px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;white-space:normal}
+.remote-img-row.is-current{border-color:#2563eb;background:#eff6ff}
+.remote-img-meta{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;color:#0f172a;word-break:break-all}
+.remote-img-name{font-weight:600;color:#1e293b}
+.remote-img-sub{font-size:11px;color:#64748b}
+.remote-img-current-badge{display:inline-block;background:#2563eb;color:#fff;padding:1px 6px;border-radius:10px;font-size:10px;font-weight:600}
+.remote-img-actions{display:flex;flex-wrap:wrap;gap:5px}
+.remote-img-actions button{padding:4px 8px;font-size:11px}
 
 

@@ -5140,7 +5140,9 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
         case 'GET_APP_VERSION_INFO':
         case 'CHECK_APP_UPDATE':
         case 'INSTALL_APP_UPDATE':
-        case 'GRAND_RESET_EMAIL_STUDIO': {
+        case 'GRAND_RESET_EMAIL_STUDIO':
+        case 'LIST_UPLOADED_EMAIL_IMAGES':
+        case 'DELETE_UPLOADED_EMAIL_IMAGE': {
             (async () => {
                 const bgT0 = Date.now();
                 const reqPort = Number(request.sidecarPort);
@@ -5204,7 +5206,7 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                         });
                     };
                     let token = explicitToken || await pairTok(false);
-                    const isPost = request.action === 'SYNC_EMAIL_PRODUCTION_RECIPIENTS' || request.action === 'RUN_EMAIL_PRODUCTION_QUEUE' || request.action === 'STOP_EMAIL_PRODUCTION_QUEUE' || request.action === 'SEND_REAL_TEST_EMAIL' || request.action === 'RECONCILE_CAMPAIGN_RESEND' || request.action === 'PREVIEW_SECOND_WAVE' || request.action === 'START_SECOND_WAVE' || request.action === 'SAVE_GEMINI_COPY_API_KEY' || request.action === 'TEST_GEMINI_COPY_CONNECTION' || request.action === 'REQUEST_EMAIL_COPY_SUGGESTION' || request.action === 'VERIFY_RECIPIENT_DOMAINS_DNS' || request.action === 'SAVE_IMAGE_HOST_CONFIG' || request.action === 'UPLOAD_EMAIL_IMAGE' || request.action === 'SAVE_UNSUBSCRIBE_CONFIG' || request.action === 'SAVE_GMAIL_OAUTH_CLIENT' || request.action === 'START_GMAIL_OAUTH' || request.action === 'UPDATE_GMAIL_ACCOUNT' || request.action === 'DISCONNECT_GMAIL_ACCOUNT' || request.action === 'SEND_GMAIL_SELF_TEST' || request.action === 'PREPARE_GMAIL_QUEUE' || request.action === 'RUN_GMAIL_PRODUCTION_QUEUE' || request.action === 'STOP_GMAIL_PRODUCTION_QUEUE' || request.action === 'CHECK_GMAIL_HYGIENE' || request.action === 'OPTIMIZE_GMAIL_DELIVERABILITY' || request.action === 'OPTIMIZE_EMAIL_DELIVERABILITY' || request.action === 'SAVE_GMAIL_DOMAIN_CONFIG' || request.action === 'CHECK_GMAIL_DOMAIN_ALIGNMENT' || request.action === 'SAVE_FULL_CAMPAIGN' || request.action === 'DELETE_SAVED_CAMPAIGN' || request.action === 'SAVE_GMAIL_WEB_COMPOSE_ACCOUNT' || request.action === 'DELETE_GMAIL_WEB_COMPOSE_ACCOUNT' || request.action === 'PREPARE_GMAIL_WEB_COMPOSE_QUEUE' || request.action === 'NEXT_GMAIL_WEB_COMPOSE_BATCH' || request.action === 'MARK_GMAIL_WEB_COMPOSE_ITEM' || request.action === 'PAUSE_GMAIL_WEB_COMPOSE_QUEUE' || request.action === 'REMOVE_GMAIL_WEB_COMPOSE_ITEM' || request.action === 'RESET_GMAIL_WEB_COMPOSE_HISTORY' || request.action === 'INSTALL_APP_UPDATE' || request.action === 'GRAND_RESET_EMAIL_STUDIO';
+                    const isPost = request.action === 'SYNC_EMAIL_PRODUCTION_RECIPIENTS' || request.action === 'RUN_EMAIL_PRODUCTION_QUEUE' || request.action === 'STOP_EMAIL_PRODUCTION_QUEUE' || request.action === 'SEND_REAL_TEST_EMAIL' || request.action === 'RECONCILE_CAMPAIGN_RESEND' || request.action === 'PREVIEW_SECOND_WAVE' || request.action === 'START_SECOND_WAVE' || request.action === 'SAVE_GEMINI_COPY_API_KEY' || request.action === 'TEST_GEMINI_COPY_CONNECTION' || request.action === 'REQUEST_EMAIL_COPY_SUGGESTION' || request.action === 'VERIFY_RECIPIENT_DOMAINS_DNS' || request.action === 'SAVE_IMAGE_HOST_CONFIG' || request.action === 'UPLOAD_EMAIL_IMAGE' || request.action === 'DELETE_UPLOADED_EMAIL_IMAGE' || request.action === 'SAVE_UNSUBSCRIBE_CONFIG' || request.action === 'SAVE_GMAIL_OAUTH_CLIENT' || request.action === 'START_GMAIL_OAUTH' || request.action === 'UPDATE_GMAIL_ACCOUNT' || request.action === 'DISCONNECT_GMAIL_ACCOUNT' || request.action === 'SEND_GMAIL_SELF_TEST' || request.action === 'PREPARE_GMAIL_QUEUE' || request.action === 'RUN_GMAIL_PRODUCTION_QUEUE' || request.action === 'STOP_GMAIL_PRODUCTION_QUEUE' || request.action === 'CHECK_GMAIL_HYGIENE' || request.action === 'OPTIMIZE_GMAIL_DELIVERABILITY' || request.action === 'OPTIMIZE_EMAIL_DELIVERABILITY' || request.action === 'SAVE_GMAIL_DOMAIN_CONFIG' || request.action === 'CHECK_GMAIL_DOMAIN_ALIGNMENT' || request.action === 'SAVE_FULL_CAMPAIGN' || request.action === 'DELETE_SAVED_CAMPAIGN' || request.action === 'SAVE_GMAIL_WEB_COMPOSE_ACCOUNT' || request.action === 'DELETE_GMAIL_WEB_COMPOSE_ACCOUNT' || request.action === 'PREPARE_GMAIL_WEB_COMPOSE_QUEUE' || request.action === 'NEXT_GMAIL_WEB_COMPOSE_BATCH' || request.action === 'MARK_GMAIL_WEB_COMPOSE_ITEM' || request.action === 'PAUSE_GMAIL_WEB_COMPOSE_QUEUE' || request.action === 'REMOVE_GMAIL_WEB_COMPOSE_ITEM' || request.action === 'RESET_GMAIL_WEB_COMPOSE_HISTORY' || request.action === 'INSTALL_APP_UPDATE' || request.action === 'GRAND_RESET_EMAIL_STUDIO';
                     const cid = encodeURIComponent(String(request.campaignId || 'default'));
                     const cutoff = encodeURIComponent(String(request.cutoffHours ?? 24));
                     const logLimit = Math.max(10, Math.min(300, Number(request.limit || 150)));
@@ -5230,6 +5232,8 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                         GET_IMAGE_HOST_STATUS: '/email/images/host/status',
                         SAVE_IMAGE_HOST_CONFIG: '/email/images/host/config',
                         UPLOAD_EMAIL_IMAGE: '/email/images/upload',
+                        LIST_UPLOADED_EMAIL_IMAGES: '/email/images/list',
+                        DELETE_UPLOADED_EMAIL_IMAGE: '/email/images/delete',
                         GET_UNSUBSCRIBE_STATUS: '/email/unsubscribe/status',
                         SAVE_UNSUBSCRIBE_CONFIG: '/email/unsubscribe/config',
                         GET_EMAIL_SIDECAR_LOGS: `/email/diagnostics/logs?limit=${logLimit}`,
@@ -5275,7 +5279,7 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                             ? 65000
                             : (request.action === 'SYNC_EMAIL_PRODUCTION_RECIPIENTS'
                                 ? 45000
-                                : (request.action === 'PREPARE_GMAIL_QUEUE'
+                                : (request.action === 'PREPARE_GMAIL_QUEUE' || request.action === 'LIST_UPLOADED_EMAIL_IMAGES' || request.action === 'DELETE_UPLOADED_EMAIL_IMAGE'
                                     ? 45000
                                     : ((request.action === 'SEND_REAL_TEST_EMAIL' || request.action === 'RUN_EMAIL_PRODUCTION_QUEUE' || request.action === 'SEND_GMAIL_SELF_TEST' || request.action === 'RUN_GMAIL_PRODUCTION_QUEUE')
                                         ? 35000

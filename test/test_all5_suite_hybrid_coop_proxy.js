@@ -1585,6 +1585,272 @@ async function main() {
     }
   });
 
+  // TEST 22: RC42 Email Studio Image Removal + Remote Hosted Image Listing & Fail-Closed Deletion
+  await runTest('22. RC42 Remote image list & fail-closed delete (GitHub + Custom HTTPS PUT), cache invalidation, and Studio UI/bridge wiring', async () => {
+    const studioHtml = fs.readFileSync(path.join(ROOT, 'extension', 'email-studio', 'index.html'), 'utf8');
+    const studioJs = fs.readFileSync(path.join(ROOT, 'extension', 'email-studio', 'email-template-studio.js'), 'utf8');
+    const bgJs = fs.readFileSync(path.join(ROOT, 'extension', 'background.js'), 'utf8');
+    assert.strictEqual(studioHtml.includes('id="btnClearInsertedImage"'), true, 'Missing btnClearInsertedImage');
+    assert.strictEqual(studioHtml.includes('id="btnDeleteCurrentRemoteImage"'), true, 'Missing btnDeleteCurrentRemoteImage');
+    assert.strictEqual(studioHtml.includes('id="remoteImagesManagerPanel"'), true, 'Missing remoteImagesManagerPanel');
+    assert.strictEqual(studioHtml.includes('id="btnRefreshRemoteImages"'), true, 'Missing btnRefreshRemoteImages');
+    assert.strictEqual(studioHtml.includes('id="remoteImagesList"'), true, 'Missing remoteImagesList');
+    assert.strictEqual(/<script(?![^>]*\bsrc=)[^>]*>/i.test(studioHtml), false, 'Studio HTML must not contain inline scripts');
+    assert.strictEqual(studioJs.includes('LIST_UPLOADED_EMAIL_IMAGES'), true, 'Missing LIST_UPLOADED_EMAIL_IMAGES in studio');
+    assert.strictEqual(studioJs.includes('DELETE_UPLOADED_EMAIL_IMAGE'), true, 'Missing DELETE_UPLOADED_EMAIL_IMAGE in studio');
+    assert.strictEqual(studioJs.includes('clearInsertedImageFromTemplate'), true, 'Missing clearInsertedImageFromTemplate');
+    assert.strictEqual(studioJs.includes('executeRemoteImageDelete'), true, 'Missing executeRemoteImageDelete');
+    assert.strictEqual(/\bfetch\s*\(/.test(studioJs), false, 'MV3 Studio JS must not call fetch() directly');
+    assert.strictEqual(bgJs.includes("LIST_UPLOADED_EMAIL_IMAGES: '/email/images/list'"), true, 'Background missing list route');
+    assert.strictEqual(bgJs.includes("DELETE_UPLOADED_EMAIL_IMAGE: '/email/images/delete'"), true, 'Background missing delete route');
+
+    const { EmailTestSidecar } = require(path.join(ROOT, 'companion', 'email-test-sidecar.js'));
+    const tmpSidecar = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc42_imgdel_'));
+    const scPort = await getFreePort();
+    const scTok = 'rc42_img_delete_test_token_1234567890';
+    // Valid 1x1 PNG buffer
+    const png1x1 = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000000020001e221bc330000000049454e44ae426082',
+      'hex'
+    );
+    const ghFiles = new Map();
+    const mockCalls = [];
+    const sha40 = (seed) => require('node:crypto').createHash('sha1').update(seed).digest('hex');
+
+    const sidecar = new EmailTestSidecar({
+      port: scPort,
+      stateDir: tmpSidecar,
+      trustedTestMode: true,
+      token: scTok
+    });
+    sidecar.imageHost.httpRequest = async ({ url, method = 'GET', body = null }) => {
+      mockCalls.push({ method, url });
+      // GitHub repo check
+      if (url === 'https://api.github.com/repos/demo-owner/demo-images' && method === 'GET') {
+        return { statusCode: 200, headers: {}, bodyBuffer: Buffer.alloc(0), json: { private: false, default_branch: 'main', size: 10 }, error: null };
+      }
+      // GitHub Contents API
+      const ghPrefix = 'https://api.github.com/repos/demo-owner/demo-images/contents/';
+      if (url.startsWith(ghPrefix)) {
+        const cleanUrl = url.split('?')[0];
+        const relPath = cleanUrl.slice(ghPrefix.length).split('/').map(decodeURIComponent).join('/');
+        if (method === 'PUT') {
+          const contentBuf = Buffer.from(String(body && body.content || ''), 'base64');
+          const fileSha = sha40(relPath + ':' + contentBuf.length + ':' + mockCalls.length);
+          ghFiles.set(relPath, { buf: contentBuf, sha: fileSha });
+          return { statusCode: 201, headers: {}, bodyBuffer: Buffer.alloc(0), json: { content: { path: relPath, sha: fileSha }, commit: { sha: sha40('c_' + fileSha) } }, error: null };
+        }
+        if (method === 'GET') {
+          if (ghFiles.has(relPath)) {
+            const f = ghFiles.get(relPath);
+            return { statusCode: 200, headers: {}, bodyBuffer: Buffer.alloc(0), json: { type: 'file', path: relPath, name: path.posix.basename(relPath), sha: f.sha, size: f.buf.length }, error: null };
+          }
+          // Directory listing
+          const dirPrefix = relPath ? relPath + '/' : '';
+          const entries = [];
+          const seenDirs = new Set();
+          for (const [k, v] of ghFiles.entries()) {
+            if (!k.startsWith(dirPrefix)) continue;
+            const rest = k.slice(dirPrefix.length);
+            const slashIdx = rest.indexOf('/');
+            if (slashIdx === -1) {
+              entries.push({ type: 'file', name: rest, path: k, sha: v.sha, size: v.buf.length });
+            } else {
+              const sub = rest.slice(0, slashIdx);
+              if (!seenDirs.has(sub)) {
+                seenDirs.add(sub);
+                entries.push({ type: 'dir', name: sub, path: dirPrefix + sub });
+              }
+            }
+          }
+          if (entries.length === 0) return { statusCode: 404, headers: {}, bodyBuffer: Buffer.alloc(0), json: { message: 'Not Found' }, error: null };
+          return { statusCode: 200, headers: {}, bodyBuffer: Buffer.alloc(0), json: entries, error: null };
+        }
+        if (method === 'DELETE') {
+          const f = ghFiles.get(relPath);
+          if (!f) return { statusCode: 404, headers: {}, bodyBuffer: Buffer.alloc(0), json: { message: 'Not Found' }, error: null };
+          if (!body || body.sha !== f.sha) return { statusCode: 409, headers: {}, bodyBuffer: Buffer.alloc(0), json: { message: 'SHA mismatch' }, error: null };
+          ghFiles.delete(relPath);
+          return { statusCode: 200, headers: {}, bodyBuffer: Buffer.alloc(0), json: { commit: { sha: sha40('del_' + f.sha) } }, error: null };
+        }
+      }
+      // GitHub raw anonymous public GET verification
+      const rawPrefix = 'https://raw.githubusercontent.com/demo-owner/demo-images/main/';
+      if (url.startsWith(rawPrefix) && method === 'GET') {
+        const relPath = url.slice(rawPrefix.length);
+        const f = ghFiles.get(relPath);
+        if (!f) return { statusCode: 404, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: null };
+        return { statusCode: 200, headers: { 'content-type': 'image/png' }, bodyBuffer: f.buf, json: null, error: null };
+      }
+      // Custom HTTPS PUT/DELETE
+      if (url.startsWith('https://upload.example-cdn.test/')) {
+        const key = url.slice('https://upload.example-cdn.test/'.length);
+        if (method === 'PUT') { ghFiles.set('custom:' + key, { buf: body, sha: 'custom' }); return { statusCode: 200, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: null }; }
+        if (method === 'DELETE') {
+          if (!ghFiles.has('custom:' + key)) return { statusCode: 404, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: null };
+          ghFiles.delete('custom:' + key);
+          return { statusCode: 204, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: null };
+        }
+      }
+      if (url.startsWith('https://cdn.example-cdn.test/') && method === 'GET') {
+        const key = url.slice('https://cdn.example-cdn.test/'.length);
+        const f = ghFiles.get('custom:' + key);
+        if (!f) return { statusCode: 404, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: null };
+        return { statusCode: 200, headers: { 'content-type': 'image/png' }, bodyBuffer: f.buf, json: null, error: null };
+      }
+      return { statusCode: 404, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: null };
+    };
+
+    const reqSc = (method, p, bodyObj = null) => new Promise((resolve, reject) => {
+      const payload = bodyObj !== null ? JSON.stringify(bodyObj) : null;
+      const headers = { Authorization: `Bearer ${scTok}` };
+      if (payload !== null) {
+        headers['Content-Type'] = 'application/json';
+        headers['Content-Length'] = Buffer.byteLength(payload);
+      }
+      const req = http.request({ hostname: '127.0.0.1', port: scPort, path: p, method, headers }, (res) => {
+        let b = '';
+        res.on('data', d => { b += d; });
+        res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(b) }));
+      });
+      req.on('error', reject);
+      if (payload !== null) req.end(payload);
+      else req.end();
+    });
+
+    try {
+      await sidecar.start();
+      // Configure GitHub Public Repo
+      const cfgRes = await reqSc('POST', '/email/images/host/config', {
+        provider: 'GITHUB_PUBLIC_REPO',
+        owner: 'demo-owner',
+        repo: 'demo-images',
+        branch: 'main',
+        pathPrefix: 'images',
+        token: 'ghp_test_rc42_synthetic_token_00001',
+        userConsentConfirmed: true
+      });
+      assert.strictEqual(cfgRes.status, 200);
+
+      // Empty listing initially
+      const listEmpty = await reqSc('GET', '/email/images/list');
+      assert.strictEqual(listEmpty.status, 200);
+      assert.strictEqual(listEmpty.json.ok, true);
+      assert.strictEqual(listEmpty.json.items.length, 0);
+
+      // Upload image #1
+      const up1 = await reqSc('POST', '/email/images/upload', {
+        filename: 'banner.png',
+        base64Data: png1x1.toString('base64'),
+        publicUploadConsentConfirmed: true
+      });
+      assert.strictEqual(up1.status, 200);
+      assert.strictEqual(up1.json.status, 'REMOTE_READY');
+      assert.strictEqual(typeof up1.json.publicUrl, 'string');
+
+      // Second upload of identical bytes hits idempotent cache
+      const up1Replay = await reqSc('POST', '/email/images/upload', {
+        filename: 'banner.png',
+        base64Data: png1x1.toString('base64'),
+        publicUploadConsentConfirmed: true
+      });
+      assert.strictEqual(up1Replay.json.idempotentReplay, true);
+
+      // List returns 1 image with sha + publicUrl
+      const list1 = await reqSc('GET', '/email/images/list');
+      assert.strictEqual(list1.status, 200);
+      assert.strictEqual(list1.json.items.length, 1);
+      assert.strictEqual(list1.json.items[0].publicUrl, up1.json.publicUrl);
+      assert.strictEqual(list1.json.items[0].sha.length, 40);
+
+      // Fail-closed: unconfirmed delete -> 400
+      const delNoConfirm = await reqSc('POST', '/email/images/delete', { publicUrl: up1.json.publicUrl });
+      assert.strictEqual(delNoConfirm.status, 400);
+      assert.strictEqual(delNoConfirm.json.reason, 'REMOTE_IMAGE_DELETE_CONFIRMATION_REQUIRED');
+
+      // Fail-closed: path traversal / non-image / outside pathPrefix / foreign repo -> 400
+      for (const badPayload of [
+        { confirmRemoteDelete: true, relPath: 'images/../README.png' },
+        { confirmRemoteDelete: true, relPath: 'images/20261209/secret.txt' },
+        { confirmRemoteDelete: true, relPath: 'other-folder/20261209/pic.png' },
+        { confirmRemoteDelete: true, publicUrl: 'https://raw.githubusercontent.com/other-owner/demo-images/main/images/20261209/pic.png' }
+      ]) {
+        const badRes = await reqSc('POST', '/email/images/delete', badPayload);
+        assert.strictEqual(badRes.status, 400);
+        assert.strictEqual(badRes.json.reason, 'INVALID_REMOTE_IMAGE_TARGET');
+      }
+
+      // Valid delete by publicUrl ONLY (auto-fetches SHA, deletes file, invalidates uploadCache)
+      const del1 = await reqSc('POST', '/email/images/delete', {
+        publicUrl: up1.json.publicUrl,
+        confirmRemoteDelete: true
+      });
+      assert.strictEqual(del1.status, 200);
+      assert.strictEqual(del1.json.ok, true);
+      assert.strictEqual(del1.json.status, 'DELETED');
+      assert.strictEqual(del1.json.cacheCleared, 1);
+
+      // Listing is now empty again
+      const listAfterDel = await reqSc('GET', '/email/images/list');
+      assert.strictEqual(listAfterDel.status, 200);
+      assert.strictEqual(listAfterDel.json.items.length, 0);
+
+      // Re-uploading the exact same PNG performs a fresh upload (NOT stale cached replay!)
+      const up2 = await reqSc('POST', '/email/images/upload', {
+        filename: 'banner.png',
+        base64Data: png1x1.toString('base64'),
+        publicUploadConsentConfirmed: true
+      });
+      assert.strictEqual(up2.status, 200);
+      assert.strictEqual(Boolean(up2.json.idempotentReplay), false, 'Cache must be invalidated after remote delete');
+
+      // Valid delete by explicit relPath + sha from list
+      const list2 = await reqSc('GET', '/email/images/list');
+      assert.strictEqual(list2.json.items.length, 1);
+      const del2 = await reqSc('POST', '/email/images/delete', {
+        relPath: list2.json.items[0].path,
+        sha: list2.json.items[0].sha,
+        confirmRemoteDelete: true
+      });
+      assert.strictEqual(del2.status, 200);
+      assert.strictEqual(del2.json.status, 'DELETED');
+
+      // Custom HTTPS PUT host: listSupported=false, direct delete works, foreign host rejected
+      const customCfg = await reqSc('POST', '/email/images/host/config', {
+        provider: 'CUSTOM_HTTPS_PUT',
+        uploadEndpoint: 'https://upload.example-cdn.test',
+        publicBaseUrl: 'https://cdn.example-cdn.test',
+        token: 'r2_test_rc42_synthetic_token_00002',
+        userConsentConfirmed: true
+      });
+      assert.strictEqual(customCfg.status, 200);
+      const customList = await reqSc('GET', '/email/images/list');
+      assert.strictEqual(customList.status, 200);
+      assert.strictEqual(customList.json.listSupported, false);
+      const customUp = await reqSc('POST', '/email/images/upload', {
+        filename: 'hero.png',
+        base64Data: png1x1.toString('base64'),
+        publicUploadConsentConfirmed: true
+      });
+      assert.strictEqual(customUp.status, 200);
+      const customBad = await reqSc('POST', '/email/images/delete', {
+        publicUrl: 'https://evil.example-cdn.test/email-assets/20261209/a.png',
+        confirmRemoteDelete: true
+      });
+      assert.strictEqual(customBad.status, 400);
+      assert.strictEqual(customBad.json.reason, 'INVALID_REMOTE_IMAGE_TARGET');
+      const customDel = await reqSc('POST', '/email/images/delete', {
+        publicUrl: customUp.json.publicUrl,
+        confirmRemoteDelete: true
+      });
+      assert.strictEqual(customDel.status, 200);
+      assert.strictEqual(customDel.json.status, 'DELETED');
+    } finally {
+      await sidecar.stop().catch(() => {});
+      fs.rmSync(tmpSidecar, { recursive: true, force: true });
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

@@ -779,6 +779,52 @@ class EmailTestSidecar {
           return;
         }
 
+        if (pathname === '/email/images/list' && req.method === 'GET') {
+          (async () => {
+            try {
+              const limitParam = Number(urlObj.searchParams.get('limit') || 60);
+              const out = await this.imageHost.listUploadedImages({ limit: limitParam });
+              this._recordDiag(out.ok ? 'INFO' : 'WARN', 'IMAGE_HOST', 'LIST_UPLOADED_IMAGES', {
+                ok: Boolean(out.ok),
+                provider: out.provider || null,
+                count: Array.isArray(out.items) ? out.items.length : 0,
+                reason: out.reason || out.status || null
+              });
+              res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify(out));
+            } catch (err) {
+              res.writeHead(500, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, status: 'ERROR', reason: 'LIST_EXCEPTION', message: err.message, items: [] }));
+            }
+          })();
+          return;
+        }
+
+        if (pathname === '/email/images/delete' && req.method === 'POST') {
+          let raw = '';
+          let tooLarge = false;
+          req.on('data', c => { raw += c; if (raw.length > 16384) { tooLarge = true; req.destroy(); } });
+          req.on('end', async () => {
+            if (tooLarge) return;
+            try {
+              const payload = raw ? JSON.parse(raw) : {};
+              const out = await this.imageHost.deleteUploadedImage(payload);
+              this._recordDiag(out.ok ? 'INFO' : 'WARN', 'IMAGE_HOST', 'DELETE_UPLOADED_IMAGE', {
+                ok: Boolean(out.ok),
+                provider: out.provider || null,
+                relPath: out.relPath || null,
+                reason: out.reason || out.status || null
+              });
+              res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify(out));
+            } catch (err) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, status: 'ERROR', reason: 'INVALID_JSON', message: err.message }));
+            }
+          });
+          return;
+        }
+
         if (pathname === '/email/content-qa/key' && req.method === 'POST') {
           let raw = '';
           let tooLarge = false;

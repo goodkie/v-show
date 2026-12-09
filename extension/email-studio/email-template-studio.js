@@ -367,6 +367,246 @@ if (el('btnCopyUploadedImageUrl')) {
   };
 }
 
+let remoteImagesLoadedOnce = false;
+let remoteImagesCache = [];
+let remoteImageOpInFlight = false;
+
+function clearInsertedImageFromTemplate(statusMessage) {
+  if (el('image')) el('image').value = '';
+  clearLocalPreviewImage();
+  remoteProbeState = { url: '', status: 'IDLE', detail: '' };
+  render();
+  if (typeof saveTemplateDraft === 'function') saveTemplateDraft();
+  if (remoteImagesCache.length > 0) renderRemoteImagesList(remoteImagesCache);
+  const st = el('imageUploadStatus');
+  if (st && statusMessage) st.textContent = statusMessage;
+}
+
+if (el('btnClearInsertedImage')) {
+  el('btnClearInsertedImage').onclick = () => {
+    const hadAny = Boolean(val('image') || previewFileUrl || previewDataUrl || (el('imageFile') && el('imageFile').value));
+    clearInsertedImageFromTemplate(
+      hadAny
+        ? '✅ [IMAGE_CLEARED] 템플릿에 삽입된 이미지 URL과 로컬 미리보기를 제거했습니다 (원격 호스팅 파일은 유지됩니다).'
+        : 'ℹ️ 현재 템플릿에 삽입된 이미지가 없습니다.'
+    );
+  };
+}
+
+function renderRemoteImagesList(items) {
+  const listEl = el('remoteImagesList');
+  if (!listEl) return;
+  while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+  const arr = Array.isArray(items) ? items : [];
+  if (arr.length === 0) {
+    const emptyDiv = document.createElement('div');
+    emptyDiv.className = 'muted';
+    emptyDiv.textContent = '표시할 원격 업로드 이미지가 없습니다.';
+    listEl.appendChild(emptyDiv);
+    return;
+  }
+  const currentUrl = url(val('image'));
+  for (const item of arr) {
+    const row = document.createElement('div');
+    const isCur = Boolean(currentUrl && item.publicUrl && currentUrl === item.publicUrl);
+    row.className = isCur ? 'remote-img-row is-current' : 'remote-img-row';
+
+    const meta = document.createElement('div');
+    meta.className = 'remote-img-meta';
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'remote-img-name';
+    nameSpan.textContent = item.name || item.path || '(unnamed)';
+    meta.appendChild(nameSpan);
+
+    if (isCur) {
+      const curBadge = document.createElement('span');
+      curBadge.className = 'remote-img-current-badge';
+      curBadge.textContent = '현재 삽입됨';
+      meta.appendChild(curBadge);
+    }
+
+    const subSpan = document.createElement('span');
+    subSpan.className = 'remote-img-sub';
+    const kb = Math.max(1, Math.round((Number(item.sizeBytes) || 0) / 1024));
+    const datePart = item.dateFolder ? `${item.dateFolder} · ` : '';
+    subSpan.textContent = `${datePart}${kb}KB`;
+    meta.appendChild(subSpan);
+    row.appendChild(meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'remote-img-actions';
+
+    const btnUse = document.createElement('button');
+    btnUse.type = 'button';
+    btnUse.textContent = '📥 삽입';
+    btnUse.onclick = () => {
+      if (!item.publicUrl) return;
+      if (el('image')) el('image').value = item.publicUrl;
+      if (el('loadRemoteImages')) el('loadRemoteImages').checked = true;
+      clearLocalPreviewImage();
+      render();
+      probeRemotePreviewImage();
+      if (typeof saveTemplateDraft === 'function') saveTemplateDraft();
+      renderRemoteImagesList(remoteImagesCache);
+      const st = el('imageUploadStatus');
+      if (st) st.textContent = `✅ 원격 업로드 이미지를 템플릿에 삽입했습니다 → ${item.publicUrl}`;
+    };
+    actions.appendChild(btnUse);
+
+    const btnCopy = document.createElement('button');
+    btnCopy.type = 'button';
+    btnCopy.textContent = '📋 복사';
+    btnCopy.onclick = async () => {
+      const st = el('imageUploadStatus');
+      if (!item.publicUrl) return;
+      try {
+        await navigator.clipboard.writeText(item.publicUrl);
+        if (st) st.textContent = `📋 복사됨: ${item.publicUrl}`;
+      } catch (_) {
+        if (st) st.textContent = `ℹ️ URL: ${item.publicUrl}`;
+      }
+    };
+    actions.appendChild(btnCopy);
+
+    const btnDel = document.createElement('button');
+    btnDel.type = 'button';
+    btnDel.className = 'btn-danger-reset';
+    btnDel.textContent = '🗑️ 원격 삭제';
+    btnDel.onclick = async () => {
+      await executeRemoteImageDelete({
+        publicUrl: item.publicUrl,
+        relPath: item.path,
+        sha: item.sha,
+        label: item.path || item.name || item.publicUrl
+      });
+    };
+    actions.appendChild(btnDel);
+
+    row.appendChild(actions);
+    listEl.appendChild(row);
+  }
+}
+
+async function loadRemoteImagesList() {
+  const countEl = el('remoteImagesCount');
+  const btn = el('btnRefreshRemoteImages');
+  if (btn) btn.disabled = true;
+  if (countEl) countEl.textContent = '⏳ 원격 호스팅에서 업로드 이미지 목록을 불러오는 중...';
+  try {
+    const { sidecarPort, sidecarToken } = getSidecarConfig();
+    const resp = await callBg({ action: 'LIST_UPLOADED_EMAIL_IMAGES', sidecarPort, sidecarToken });
+    const data = (resp && resp.data) || {};
+    if (resp && resp.ok && data.ok) {
+      remoteImagesLoadedOnce = true;
+      remoteImagesCache = Array.isArray(data.items) ? data.items : [];
+      if (countEl) {
+        countEl.textContent = data.listSupported === false
+          ? (data.message || '커스텀 호스트는 목록 조회를 지원하지 않습니다.')
+          : `총 ${remoteImagesCache.length}건 (${data.destinationLabel || data.provider || 'Remote'})`;
+      }
+      renderRemoteImagesList(remoteImagesCache);
+    } else {
+      const reason = data.reason || resp?.error || (resp?.httpStatus ? `HTTP_${resp.httpStatus}` : 'LIST_FAILED');
+      if (countEl) countEl.textContent = `❌ [${reason}] ${data.message || '원격 이미지 목록 조회 실패'}`;
+      renderRemoteImagesList([]);
+    }
+  } catch (err) {
+    if (countEl) countEl.textContent = `❌ [LIST_EXCEPTION] ${err.message}`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function executeRemoteImageDelete({ publicUrl = '', relPath = '', sha = '', label = '' } = {}) {
+  const st = el('imageUploadStatus');
+  if (remoteImageOpInFlight) return;
+  const targetLabel = label || relPath || publicUrl;
+  if (!targetLabel) {
+    if (st) st.textContent = '⚠️ 삭제할 원격 이미지 대상이 지정되지 않았습니다.';
+    return;
+  }
+  const confirmed = window.confirm(
+    `[원격 호스팅 이미지 영구 삭제]\n\n` +
+    `대상: ${targetLabel}\n\n` +
+    `⚠️ 주의:\n` +
+    `1) GitHub / HTTPS 호스팅에서 이미지 파일이 영구 삭제됩니다.\n` +
+    `2) 이 이미지를 포함해 이미 발송된 이메일에서도 이미지가 깨져 보일 수 있습니다.\n\n` +
+    `현재 템플릿에서만 이미지를 빼고 원격 파일은 유지하려면 [취소]를 누르고 [🗑️ 삽입된 이미지 제거] 버튼을 사용하세요.\n\n` +
+    `정말로 원격 호스팅에서 이 이미지를 영구 삭제하시겠습니까?`
+  );
+  if (!confirmed) {
+    if (st) st.textContent = 'ℹ️ 원격 이미지 삭제가 취소되었습니다 (원격 파일 및 템플릿 변경 없음).';
+    return;
+  }
+
+  remoteImageOpInFlight = true;
+  const delCurBtn = el('btnDeleteCurrentRemoteImage');
+  if (delCurBtn) delCurBtn.disabled = true;
+  try {
+    if (st) st.textContent = `⏳ 원격 호스팅에서 이미지 삭제 중 (${targetLabel})...`;
+    const { sidecarPort, sidecarToken } = getSidecarConfig();
+    const resp = await callBg({
+      action: 'DELETE_UPLOADED_EMAIL_IMAGE',
+      sidecarPort,
+      sidecarToken,
+      payload: {
+        publicUrl,
+        relPath,
+        sha,
+        confirmRemoteDelete: true
+      }
+    });
+    const data = (resp && resp.data) || {};
+    if (resp && resp.ok && data.ok) {
+      const deletedUrl = String(data.publicUrl || publicUrl || '').trim();
+      const curInputUrl = url(val('image'));
+      if (curInputUrl && deletedUrl && (curInputUrl === deletedUrl || curInputUrl === String(publicUrl || '').trim())) {
+        clearInsertedImageFromTemplate('');
+      }
+      remoteImagesCache = remoteImagesCache.filter(it => it.path !== data.relPath && it.publicUrl !== deletedUrl);
+      if (remoteImagesLoadedOnce) {
+        renderRemoteImagesList(remoteImagesCache);
+        const countEl = el('remoteImagesCount');
+        if (countEl) countEl.textContent = `총 ${remoteImagesCache.length}건 (삭제 반영 완료)`;
+      }
+      if (st) st.textContent = `✅ [REMOTE_DELETED] ${data.message || '원격 이미지를 삭제했습니다.'}`;
+    } else {
+      const reason = data.reason || resp?.error || (resp?.httpStatus ? `HTTP_${resp.httpStatus}` : 'REMOTE_DELETE_FAILED');
+      if (st) st.textContent = `❌ [${reason}] ${data.message || '원격 이미지 삭제 실패 (기존 파일/초안 유지)'}`;
+    }
+  } catch (err) {
+    if (st) st.textContent = `❌ [REMOTE_DELETE_EXCEPTION] ${err.message}`;
+  } finally {
+    remoteImageOpInFlight = false;
+    if (delCurBtn) delCurBtn.disabled = false;
+  }
+}
+
+if (el('btnDeleteCurrentRemoteImage')) {
+  el('btnDeleteCurrentRemoteImage').onclick = async () => {
+    const curUrl = url(val('image'));
+    const st = el('imageUploadStatus');
+    if (!curUrl) {
+      if (st) st.textContent = '⚠️ 현재 템플릿에 삭제할 공개 HTTPS 이미지 URL이 입력되어 있지 않습니다. 아래 [🗂️ 원격 업로드 이미지 목록 관리 및 삭제]에서 업로드된 이미지를 선택해 삭제할 수 있습니다.';
+      return;
+    }
+    await executeRemoteImageDelete({ publicUrl: curUrl, label: curUrl });
+  };
+}
+
+if (el('btnRefreshRemoteImages')) {
+  el('btnRefreshRemoteImages').onclick = () => { loadRemoteImagesList(); };
+}
+
+if (el('remoteImagesManagerPanel')) {
+  el('remoteImagesManagerPanel').addEventListener('toggle', () => {
+    if (el('remoteImagesManagerPanel').open && !remoteImagesLoadedOnce) {
+      loadRemoteImagesList();
+    }
+  });
+}
+
 if (el('btnUploadAndInsertImage')) {
   let uploadInFlight = false;
   el('btnUploadAndInsertImage').onclick = async () => {
@@ -418,6 +658,9 @@ if (el('btnUploadAndInsertImage')) {
         if (typeof saveTemplateDraft === 'function') saveTemplateDraft();
         if (st) st.textContent = `✅ [REMOTE_READY] 업로드 및 익명 공개 GET 검증 완료 (${data.mimeType}, ${data.width}x${data.height}) → ${data.publicUrl}`;
         refreshImageHostStatus();
+        if (el('remoteImagesManagerPanel') && el('remoteImagesManagerPanel').open) {
+          loadRemoteImagesList();
+        }
       } else {
         const reason = data.reason || resp?.error || (resp?.httpStatus ? `HTTP_${resp.httpStatus}` : 'UPLOAD_FAILED');
         if (st) st.textContent = `❌ [${reason}] ${data.message || '이미지 업로드 실패 (기존 이미지 URL 및 초안은 변경되지 않았습니다)'}`;
@@ -1351,7 +1594,7 @@ function callBg(msg, opts = {}) {
       ? 75000
       : (action === 'SYNC_EMAIL_PRODUCTION_RECIPIENTS'
         ? 50000
-        : (action === 'PREPARE_GMAIL_QUEUE'
+        : (action === 'PREPARE_GMAIL_QUEUE' || action === 'LIST_UPLOADED_EMAIL_IMAGES' || action === 'DELETE_UPLOADED_EMAIL_IMAGE'
           ? 50000
           : ((action === 'SEND_REAL_TEST_EMAIL' || action === 'RUN_EMAIL_PRODUCTION_QUEUE' || action === 'SEND_GMAIL_SELF_TEST' || action === 'RUN_GMAIL_PRODUCTION_QUEUE')
             ? 45000
