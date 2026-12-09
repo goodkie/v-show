@@ -128,6 +128,103 @@
     topRow.appendChild(checkBtn);
     root.appendChild(topRow);
 
+    // [RC45] AutoCruiser Pro Accidental-Tab Auto-Close Guard Bridge & Live Toggle Pill (GMaps & BingMaps)
+    const appRoleRaw = String((typeof globalThis !== 'undefined' && globalThis.__XPIDER_SUITE_META && globalThis.__XPIDER_SUITE_META.appRole) || '').toLowerCase();
+    const isCruiserApp = appRoleRaw === 'gmaps' || appRoleRaw === 'bingmaps' || /gmaps|bing/i.test(String(manifest.name || ''));
+    if (isCruiserApp && typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
+      const guardRow = document.createElement('div');
+      guardRow.id = 'xpider-cruiser-tab-guard-row';
+      guardRow.style.display = 'flex';
+      guardRow.style.alignItems = 'center';
+      guardRow.style.justifyContent = 'space-between';
+      guardRow.style.gap = '6px';
+      guardRow.style.marginTop = '5px';
+
+      const guardBadge = document.createElement('button');
+      guardBadge.id = 'xpider-cruiser-tab-guard-btn';
+      guardBadge.type = 'button';
+      guardBadge.title = 'AutoCruiser Pro 작동 중 실수로 열린 외부 탭을 자동으로 닫고 지도 탭으로 복귀합니다 (클릭하여 ON/OFF 전환)';
+      guardBadge.style.display = 'inline-flex';
+      guardBadge.style.alignItems = 'center';
+      guardBadge.style.gap = '4px';
+      guardBadge.style.padding = '2px 8px';
+      guardBadge.style.borderRadius = '999px';
+      guardBadge.style.fontSize = '10.5px';
+      guardBadge.style.fontWeight = '700';
+      guardBadge.style.cursor = 'pointer';
+      guardBadge.style.border = '1px solid rgba(52, 211, 153, 0.5)';
+      guardBadge.style.background = 'rgba(6, 78, 59, 0.45)';
+      guardBadge.style.color = '#a7f3d0';
+      guardBadge.textContent = '🛡️ 크루저 탭 자동닫기: ON';
+
+      guardRow.appendChild(guardBadge);
+      root.appendChild(guardRow);
+
+      let guardUiState = { active: false, enabled: true, closedCount: 0 };
+      const renderGuardBadge = (st) => {
+        if (st && typeof st === 'object') {
+          guardUiState = {
+            active: Boolean(st.active),
+            enabled: st.enabled !== false,
+            closedCount: Number(st.closedCount) || 0
+          };
+        }
+        if (!guardUiState.enabled) {
+          guardBadge.style.background = 'rgba(71, 85, 105, 0.45)';
+          guardBadge.style.borderColor = 'rgba(148, 163, 184, 0.45)';
+          guardBadge.style.color = '#cbd5e1';
+          guardBadge.textContent = '🛡️ 크루저 탭 자동닫기: OFF';
+        } else if (guardUiState.active) {
+          guardBadge.style.background = 'rgba(5, 150, 105, 0.55)';
+          guardBadge.style.borderColor = 'rgba(110, 231, 183, 0.85)';
+          guardBadge.style.color = '#ecfdf5';
+          guardBadge.textContent = `🛡️ 탭 자동닫기 활성 (닫음 ${guardUiState.closedCount}건)`;
+        } else {
+          guardBadge.style.background = 'rgba(6, 78, 59, 0.45)';
+          guardBadge.style.borderColor = 'rgba(52, 211, 153, 0.5)';
+          guardBadge.style.color = '#a7f3d0';
+          guardBadge.textContent = guardUiState.closedCount > 0
+            ? `🛡️ 크루저 탭 자동닫기: ON (누적 ${guardUiState.closedCount}건)`
+            : '🛡️ 크루저 탭 자동닫기: ON';
+        }
+      };
+
+      const notifyGuard = (payload) => {
+        try {
+          chrome.runtime.sendMessage(payload, (res) => {
+            if (chrome.runtime && chrome.runtime.lastError) return;
+            if (res && res.state) renderGuardBadge(res.state);
+          });
+        } catch (_) {}
+      };
+
+      guardBadge.addEventListener('click', () => {
+        notifyGuard({ action: 'XPIDER_CRUISER_TAB_GUARD_SET_ENABLED', enabled: !guardUiState.enabled });
+      });
+
+      // Listen to sidepanel xpiderSendMessage postMessage mirror (works for BOTH BingMaps & GMaps at t=0ms)
+      window.addEventListener('message', (ev) => {
+        if (!ev || ev.source !== window || !ev.data || ev.data.type !== 'XPIDER_INVOKE' || ev.data.channel !== 'xpider-ext-send-message') return;
+        const args = ev.data.args || {};
+        const act = args.message && args.message.action;
+        if (act === 'startCruiser') {
+          notifyGuard({ action: 'XPIDER_CRUISER_TAB_GUARD_STATE', active: true, tabId: args.tabId, source: 'sidepanel_startCruiser' });
+        } else if (act === 'stopCruiser' || act === 'stopScraping' || act === 'stop' || act === 'clearData') {
+          notifyGuard({ action: 'XPIDER_CRUISER_TAB_GUARD_STATE', active: false, source: `sidepanel_${act}` });
+        }
+      });
+
+      if (chrome.runtime.onMessage && typeof chrome.runtime.onMessage.addListener === 'function') {
+        chrome.runtime.onMessage.addListener((msg) => {
+          if (msg && msg.action === 'XPIDER_CRUISER_TAB_GUARD_UPDATE' && msg.state) {
+            renderGuardBadge(msg.state);
+          }
+        });
+      }
+
+      notifyGuard({ action: 'XPIDER_CRUISER_TAB_GUARD_GET_STATUS' });
+    }
+
     const panel = document.createElement('div');
     panel.id = 'xpider-suite-update-panel';
     panel.setAttribute('aria-live', 'polite');

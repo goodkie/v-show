@@ -2025,6 +2025,176 @@ async function main() {
     assert.strictEqual(ps1.includes('1.2.5.1'), true);
   });
 
+  // TEST 25: RC45 AutoCruiser Pro Accidental-Tab Auto-Close Guard (BingMaps & GMaps)
+  await runTest('25. RC45 AutoCruiser Tab Guard closes accidental tabs (opener, webNavigation, noopener) & refocuses Maps while preserving Ctrl+T, Stage 2, and non-cruiser tabs', async () => {
+    const guardCode = fs.readFileSync(path.join(ROOT, 'scripts', 'xpider-autocruiser-tab-guard.js'), 'utf8');
+    const listeners = {
+      onCreated: [],
+      onUpdated: [],
+      onActivated: [],
+      onRemoved: [],
+      onNavTarget: [],
+      onMessage: []
+    };
+    const removedTabs = [];
+    const updatedTabs = [];
+    const focusedWins = [];
+    let nextCreatedId = 206;
+
+    const sb = {
+      console,
+      Date,
+      Map,
+      Set,
+      Number,
+      Boolean,
+      String,
+      RegExp,
+      Math,
+      setTimeout,
+      clearTimeout,
+      Promise,
+      chrome: {
+        runtime: {
+          lastError: null,
+          sendMessage: () => Promise.resolve(),
+          onMessage: { addListener: (fn) => listeners.onMessage.push(fn) }
+        },
+        storage: {
+          session: {
+            get: (_k, cb) => { if (cb) cb({}); },
+            set: () => Promise.resolve()
+          }
+        },
+        windows: {
+          update: (winId, opts, cb) => { focusedWins.push({ winId, opts }); if (cb) cb(); return Promise.resolve(); }
+        },
+        tabs: {
+          create: (props, cb) => {
+            const tab = { id: nextCreatedId++, windowId: 1, active: Boolean(props.active), url: props.url || '' };
+            for (const fn of listeners.onCreated) fn(tab);
+            if (cb) { cb(tab); return; }
+            return Promise.resolve(tab);
+          },
+          get: (id, cb) => {
+            const tab = { id, windowId: 1, active: true };
+            if (cb) { cb(tab); return; }
+            return Promise.resolve(tab);
+          },
+          remove: (id, cb) => { removedTabs.push(id); if (cb) cb(); return Promise.resolve(); },
+          update: (id, opts, cb) => { updatedTabs.push({ id, opts }); if (cb) cb(); return Promise.resolve(); },
+          sendMessage: () => Promise.resolve(),
+          onCreated: { addListener: (fn) => listeners.onCreated.push(fn) },
+          onUpdated: { addListener: (fn) => listeners.onUpdated.push(fn) },
+          onActivated: { addListener: (fn) => listeners.onActivated.push(fn) },
+          onRemoved: { addListener: (fn) => listeners.onRemoved.push(fn) }
+        },
+        webNavigation: {
+          onCreatedNavigationTarget: { addListener: (fn) => listeners.onNavTarget.push(fn) }
+        }
+      }
+    };
+    sb.globalThis = sb;
+    vm.runInNewContext(guardCode, sb, { filename: 'xpider-autocruiser-tab-guard.js' });
+    const api = sb.__XPIDER_AUTOCRUISER_TAB_GUARD__;
+    assert.ok(api, 'Guard inspection API missing');
+
+    // 1. AutoCruiser OFF -> must NOT close tab opened from tab #10
+    listeners.onCreated.forEach(fn => fn({ id: 200, openerTabId: 10, windowId: 1, active: true, pendingUrl: 'https://example.com' }));
+    assert.strictEqual(removedTabs.length, 0, 'Must never close tabs when AutoCruiser is inactive');
+
+    // 2. Arm AutoCruiser on Maps tab #10 (window #1)
+    listeners.onMessage.forEach(fn => fn({ action: 'XPIDER_CRUISER_TAB_GUARD_STATE', active: true, tabId: 10, windowId: 1 }, {}, () => {}));
+    assert.strictEqual(api.getState().active, true);
+    assert.strictEqual(api.getState().cruiserTabId, 10);
+
+    // 2a. Trigger 1: OPENER_MATCH (target=_blank business link)
+    listeners.onCreated.forEach(fn => fn({ id: 201, openerTabId: 10, windowId: 1, active: true, pendingUrl: 'https://dubrovnikny.com' }));
+    assert.strictEqual(removedTabs.includes(201), true, 'Opener-matched accidental tab must be closed');
+    assert.strictEqual(updatedTabs.some(u => u.id === 10 && u.opts.active === true), true, 'Maps tab #10 must be refocused');
+
+    // 2b. Trigger 2: WEB_NAV_TARGET (window.open popup)
+    listeners.onNavTarget.forEach(fn => fn({ sourceTabId: 10, tabId: 202, url: 'https://yelp.com/biz/test' }));
+    assert.strictEqual(removedTabs.includes(202), true, 'webNavigation popup target must be closed');
+
+    // 2c. Trigger 3: NOOPENER_ACTIVE_STEAL (rel=noopener external link)
+    listeners.onCreated.forEach(fn => fn({ id: 203, windowId: 1, active: true, pendingUrl: 'https://opentable.com/r/test' }));
+    assert.strictEqual(removedTabs.includes(203), true, 'noopener active external tab stealing focus from Maps must be closed');
+
+    // 2d. Trigger 3b: NOOPENER_DEFERRED_URL (created blank, URL arrives via onUpdated)
+    listeners.onCreated.forEach(fn => fn({ id: 204, windowId: 1, active: true, url: '', pendingUrl: '' }));
+    assert.strictEqual(removedTabs.includes(204), false, 'Blank tab must wait for URL before closing');
+    listeners.onUpdated.forEach(fn => fn(204, { url: 'https://doordash.com/store/1' }, { id: 204, url: 'https://doordash.com/store/1' }));
+    assert.strictEqual(removedTabs.includes(204), true, 'Deferred external URL tab must be closed');
+    assert.strictEqual(api.getState().closedCount, 4);
+
+    // 3. ZERO False Positives
+    // 3a. User Ctrl+T (chrome://newtab/) -> KEPT OPEN
+    listeners.onCreated.forEach(fn => fn({ id: 205, windowId: 1, active: true, pendingUrl: 'chrome://newtab/' }));
+    assert.strictEqual(removedTabs.includes(205), false, 'User Ctrl+T chrome://newtab must NEVER be closed');
+
+    // 3b. Extension Stage 2 enrichment tab via wrapped chrome.tabs.create({ active: false }) -> KEPT OPEN
+    const stage2Tab = await sb.chrome.tabs.create({ url: 'https://business-site.com', active: false });
+    assert.strictEqual(removedTabs.includes(stage2Tab.id), false, 'Stage 2 extension-created tab must NEVER be closed');
+
+    // 3c. Exempt GitHub releases link -> KEPT OPEN
+    listeners.onCreated.forEach(fn => fn({ id: 207, openerTabId: 10, windowId: 1, active: true, pendingUrl: 'https://github.com/goodkie/v-show/releases' }));
+    assert.strictEqual(removedTabs.includes(207), false, 'Exempt GitHub releases link must NEVER be closed');
+
+    // 3d. User manually switches to another tab (#99) and opens a link from #99 -> KEPT OPEN
+    listeners.onActivated.forEach(fn => fn({ tabId: 99, windowId: 1 }));
+    listeners.onCreated.forEach(fn => fn({ id: 208, openerTabId: 99, windowId: 1, active: true, pendingUrl: 'https://news.ycombinator.com' }));
+    assert.strictEqual(removedTabs.includes(208), false, 'Tab opened from another user tab must NEVER be closed');
+    listeners.onActivated.forEach(fn => fn({ tabId: 10, windowId: 1 }));
+
+    // 3e. Operator disables guard via pill toggle -> KEPT OPEN
+    listeners.onMessage.forEach(fn => fn({ action: 'XPIDER_CRUISER_TAB_GUARD_SET_ENABLED', enabled: false }, {}, () => {}));
+    listeners.onCreated.forEach(fn => fn({ id: 209, openerTabId: 10, windowId: 1, active: true, pendingUrl: 'https://yelp.com/biz/allowed' }));
+    assert.strictEqual(removedTabs.includes(209), false, 'Disabled guard must NOT close tabs');
+    listeners.onMessage.forEach(fn => fn({ action: 'XPIDER_CRUISER_TAB_GUARD_SET_ENABLED', enabled: true }, {}, () => {}));
+
+    // 3f. AutoCruiser finishes via cruiserUpdate { finished: true } -> disarms cleanly
+    listeners.onMessage.forEach(fn => fn({ action: 'cruiserUpdate', data: { finished: true, status: 'Mission Complete' } }, { tab: { id: 10, windowId: 1 } }, () => {}));
+    assert.strictEqual(api.getState().active, false);
+    listeners.onCreated.forEach(fn => fn({ id: 210, openerTabId: 10, windowId: 1, active: true, pendingUrl: 'https://yelp.com/biz/after' }));
+    assert.strictEqual(removedTabs.includes(210), false, 'Disarmed guard must NOT close tabs after cruise completes');
+
+    // 4. Patcher injects tab guard into GMaps & BingMaps ONLY (not BizFinder)
+    const patcherMod = require(path.join(ROOT, 'scripts', 'patch_sibling_coop_proxy.js'));
+    const tmpStage = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc45_guard_'));
+    try {
+      const bmSrc = path.join(tmpStage, 'bm_src');
+      const bfSrc = path.join(tmpStage, 'bf_src');
+      fs.mkdirSync(bmSrc, { recursive: true });
+      fs.mkdirSync(bfSrc, { recursive: true });
+      fs.writeFileSync(path.join(bmSrc, 'manifest.json'), JSON.stringify({
+        manifest_version: 3, name: 'Bing Maps Business Finder', version: '1.2.5.1',
+        key: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuL1nGFotcWpP8tkSV3xCPOt7yPEDipESCjnT1h0zKsIxSmy4YDFsoRFxsxwFN9dFnWLGagUpA9AeNvl0NCKzYhuLunVJF6BUX4cd1zIQsQ5DKLbCg5tv9sye4U30wAMht+huC9pgKX939yRbpt1FCEQth1Ron2UcJaxdRLghHJU1PhGiWnTHIMB7fG32uiW60HYmJ2fPREJgZPVdUIlrq/utEJENpLYrb+n4S/ATN/pdYXEztEmTJRMcwilbhf/lsDEYVoTWXsZd9W+JER1dnIq5ZHJwKq42l0pCORCnoCuSC1EZ6yUCY1dCP0myIhPx4wkCp27piEskamKsKLCiIQIDAQAB',
+        side_panel: { default_path: 'sidepanel.html' }, background: { service_worker: 'background.js' }
+      }));
+      fs.writeFileSync(path.join(bmSrc, 'background.js'), '\uFEFFconsole.log("bm");\n');
+      fs.writeFileSync(path.join(bmSrc, 'sidepanel.html'), '<!doctype html><html><body>bm</body></html>\n');
+      fs.writeFileSync(path.join(bfSrc, 'manifest.json'), JSON.stringify({
+        manifest_version: 3, name: 'BizFinder Pro', version: '3.3.0',
+        side_panel: { default_path: 'panel.html' }, background: { service_worker: 'background.js' }
+      }));
+      fs.writeFileSync(path.join(bfSrc, 'background.js'), 'console.log("bf");\n');
+      fs.writeFileSync(path.join(bfSrc, 'panel.html'), '<!doctype html><html><body>bf</body></html>\n');
+
+      const bmOut = path.join(tmpStage, 'bm_out');
+      const bfOut = path.join(tmpStage, 'bf_out');
+      const bmRes = patcherMod.patchStagedSiblingExtension({ role: 'bingmaps', sourceExtDir: bmSrc, targetExtDir: bmOut, enforceMinVersion: true });
+      const bfRes = patcherMod.patchStagedSiblingExtension({ role: 'bizfinder', sourceExtDir: bfSrc, targetExtDir: bfOut, enforceMinVersion: true });
+      assert.strictEqual(bmRes.cruiserTabGuardInstalled, true);
+      assert.strictEqual(fs.existsSync(path.join(bmOut, 'modules', 'xpider-autocruiser-tab-guard.js')), true);
+      assert.strictEqual(fs.readFileSync(path.join(bmOut, 'background.js'), 'utf8').includes("importScripts('modules/xpider-autocruiser-tab-guard.js');"), true);
+      assert.strictEqual(bfRes.cruiserTabGuardInstalled, false);
+      assert.strictEqual(fs.existsSync(path.join(bfOut, 'modules', 'xpider-autocruiser-tab-guard.js')), false);
+    } finally {
+      fs.rmSync(tmpStage, { recursive: true, force: true });
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

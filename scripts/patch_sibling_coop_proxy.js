@@ -83,8 +83,9 @@ function patchStagedSiblingExtension({
   targetExtDir,
   bridgeSourcePath = path.join(__dirname, 'xpider-coop-proxy-bridge.js'),
   versionBarSourcePath = path.join(__dirname, 'xpider-suite-version-bar.js'),
-  suiteVersion = 'v7.1.0-rc44',
-  rcLabel = 'RC44',
+  cruiserTabGuardSourcePath = path.join(__dirname, 'xpider-autocruiser-tab-guard.js'),
+  suiteVersion = 'v7.1.0-rc45',
+  rcLabel = 'RC45',
   commitShort = '',
   builtAtUtc = new Date().toISOString(),
   suiteIconsRoot = path.join(__dirname, 'suite-icons'),
@@ -215,18 +216,39 @@ function patchStagedSiblingExtension({
   // Validate bridge JS syntax
   new vm.Script(bridgeCode, { filename: 'xpider-coop-proxy-bridge.js' });
 
-  // 4. Prepend importScripts('modules/xpider-coop-proxy-bridge.js') at top of background.js (idempotent)
+  // 3b. [RC45] For GMaps & BingMaps, install modules/xpider-autocruiser-tab-guard.js
+  let cruiserTabGuardInstalled = false;
+  const shouldInstallCruiserGuard = (role === 'gmaps' || role === 'bingmaps');
+  if (shouldInstallCruiserGuard) {
+    if (!fs.existsSync(cruiserTabGuardSourcePath)) {
+      throw new Error(`CRUISER_TAB_GUARD_SOURCE_NOT_FOUND: ${cruiserTabGuardSourcePath}`);
+    }
+    const guardCode = fs.readFileSync(cruiserTabGuardSourcePath, 'utf8');
+    new vm.Script(guardCode, { filename: 'xpider-autocruiser-tab-guard.js' });
+    fs.writeFileSync(path.join(modulesDir, 'xpider-autocruiser-tab-guard.js'), guardCode, 'utf8');
+    cruiserTabGuardInstalled = true;
+  }
+
+  // 4. Prepend importScripts('modules/xpider-coop-proxy-bridge.js') (+ tab guard for GMaps/BingMaps) at top of background.js (idempotent)
   const swRel = (manifest.background && manifest.background.service_worker) || 'background.js';
   const bgPath = path.join(targetExtDir, swRel);
   if (!fs.existsSync(bgPath)) {
     throw new Error(`BACKGROUND_SW_MISSING: ${bgPath}`);
   }
   let bgCode = fs.readFileSync(bgPath, 'utf8');
+  if (bgCode.charCodeAt(0) === 0xFEFF) bgCode = bgCode.slice(1);
   const importLine = "importScripts('modules/xpider-coop-proxy-bridge.js');";
+  const guardImportLine = "importScripts('modules/xpider-autocruiser-tab-guard.js');";
+  let bgModified = false;
+  if (shouldInstallCruiserGuard && !bgCode.includes('xpider-autocruiser-tab-guard.js')) {
+    bgCode = `${guardImportLine}\n${bgCode}`;
+    bgModified = true;
+  }
   if (!bgCode.includes('xpider-coop-proxy-bridge.js')) {
-    // Strip UTF-8 BOM if present so importScripts stays cleanly on line 1
-    if (bgCode.charCodeAt(0) === 0xFEFF) bgCode = bgCode.slice(1);
     bgCode = `// [XPIDER Suite All-5 Hybrid Master-First + Fallback Proxy Bridge]\n${importLine}\n` + bgCode;
+    bgModified = true;
+  }
+  if (bgModified) {
     fs.writeFileSync(bgPath, bgCode, 'utf8');
   }
 
@@ -239,8 +261,8 @@ function patchStagedSiblingExtension({
     appShortName: SIBLING_SHORT_NAMES[role] || role,
     appName: String(manifest.name || ''),
     appVersion: String(manifest.version || ''),
-    suiteVersion: String(suiteVersion || 'v7.1.0-rc44'),
-    rcLabel: String(rcLabel || 'RC44'),
+    suiteVersion: String(suiteVersion || 'v7.1.0-rc45'),
+    rcLabel: String(rcLabel || 'RC45'),
     commitShort: String(commitShort || '').trim().toLowerCase(),
     builtAtUtc: String(builtAtUtc || new Date().toISOString()),
     masterExtensionId: SUITE_IDS.autoform,
@@ -295,7 +317,8 @@ function patchStagedSiblingExtension({
     panelHtml: panelHtmlRel,
     versionBarInjected,
     versionBarScriptSrc,
-    iconsInstalled
+    iconsInstalled,
+    cruiserTabGuardInstalled
   };
 }
 
@@ -308,8 +331,8 @@ if (require.main === module) {
   const role = getArg('--role');
   const src = getArg('--source');
   const dst = getArg('--target');
-  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc44';
-  const rcLabel = getArg('--rc-label') || 'RC44';
+  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc45';
+  const rcLabel = getArg('--rc-label') || 'RC45';
   const commitShort = getArg('--commit-short') || '';
   const enforceMinVersion = args.includes('--enforce-min-version');
   try {
