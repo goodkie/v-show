@@ -1969,6 +1969,62 @@ async function main() {
     assert.strictEqual(r8.source, 'memory_cache');
   });
 
+  // TEST 24: RC44 Fail-Closed Sibling Minimum Version Guard (prevents stale BingMaps v1.2.1 / BizFinder v3.2.0 packaging)
+  await runTest('24. RC44 Sibling patcher & All-5 builder enforce minimum verified versions (BingMaps >= 1.2.5.1, GMaps >= 1.1.74, Crawler >= 1.2.68, BizFinder >= 3.3.0)', async () => {
+    const patcherMod = require(path.join(ROOT, 'scripts', 'patch_sibling_coop_proxy.js'));
+    assert.strictEqual(patcherMod.MIN_SIBLING_VERSIONS.bingmaps, '1.2.5.1');
+    assert.strictEqual(patcherMod.MIN_SIBLING_VERSIONS.gmaps, '1.1.74');
+    assert.strictEqual(patcherMod.MIN_SIBLING_VERSIONS.crawler, '1.2.68');
+    assert.strictEqual(patcherMod.MIN_SIBLING_VERSIONS.bizfinder, '3.3.0');
+    assert.strictEqual(patcherMod.compareDottedVersion('1.2.1', '1.2.5.1') < 0, true);
+    assert.strictEqual(patcherMod.compareDottedVersion('1.2.5', '1.2.5.1') < 0, true);
+    assert.strictEqual(patcherMod.compareDottedVersion('1.2.5.1', '1.2.5.1'), 0);
+    assert.strictEqual(patcherMod.compareDottedVersion('1.2.6', '1.2.5.1') > 0, true);
+
+    const tmpStage = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc44_minver_'));
+    try {
+      const staleSrc = path.join(tmpStage, 'stale_bm');
+      const goodSrc = path.join(tmpStage, 'good_bm');
+      fs.mkdirSync(staleSrc, { recursive: true });
+      fs.mkdirSync(goodSrc, { recursive: true });
+      const mkManifest = (ver) => JSON.stringify({
+        manifest_version: 3,
+        name: 'Bing Maps Business Finder',
+        version: ver,
+        key: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuL1nGFotcWpP8tkSV3xCPOt7yPEDipESCjnT1h0zKsIxSmy4YDFsoRFxsxwFN9dFnWLGagUpA9AeNvl0NCKzYhuLunVJF6BUX4cd1zIQsQ5DKLbCg5tv9sye4U30wAMht+huC9pgKX939yRbpt1FCEQth1Ron2UcJaxdRLghHJU1PhGiWnTHIMB7fG32uiW60HYmJ2fPREJgZPVdUIlrq/utEJENpLYrb+n4S/ATN/pdYXEztEmTJRMcwilbhf/lsDEYVoTWXsZd9W+JER1dnIq5ZHJwKq42l0pCORCnoCuSC1EZ6yUCY1dCP0myIhPx4wkCp27piEskamKsKLCiIQIDAQAB',
+        side_panel: { default_path: 'sidepanel.html' },
+        background: { service_worker: 'background.js' }
+      }, null, 2);
+      for (const [d, v] of [[staleSrc, '1.2.1'], [goodSrc, '1.2.5.1']]) {
+        fs.writeFileSync(path.join(d, 'manifest.json'), mkManifest(v), 'utf8');
+        fs.writeFileSync(path.join(d, 'background.js'), 'console.log("bm");\n', 'utf8');
+        fs.writeFileSync(path.join(d, 'sidepanel.html'), '<!doctype html><html><body>bm</body></html>\n', 'utf8');
+      }
+      assert.throws(() => patcherMod.patchStagedSiblingExtension({
+        role: 'bingmaps',
+        sourceExtDir: staleSrc,
+        targetExtDir: path.join(tmpStage, 'out_stale'),
+        enforceMinVersion: true
+      }), /SIBLING_VERSION_TOO_OLD/);
+
+      const okRes = patcherMod.patchStagedSiblingExtension({
+        role: 'bingmaps',
+        sourceExtDir: goodSrc,
+        targetExtDir: path.join(tmpStage, 'out_good'),
+        enforceMinVersion: true
+      });
+      assert.strictEqual(okRes.ok, true);
+      assert.strictEqual(okRes.version, '1.2.5.1');
+    } finally {
+      fs.rmSync(tmpStage, { recursive: true, force: true });
+    }
+
+    const ps1 = fs.readFileSync(path.join(ROOT, 'scripts', 'build_xpider_all5_suite_installer.ps1'), 'utf8');
+    assert.strictEqual(ps1.includes('SIBLING_VERSION_TOO_OLD'), true);
+    assert.strictEqual(ps1.includes('--enforce-min-version'), true);
+    assert.strictEqual(ps1.includes('1.2.5.1'), true);
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

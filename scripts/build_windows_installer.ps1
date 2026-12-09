@@ -74,7 +74,7 @@ try {
   $prov = @{
     app = "XPIDER AutoForm Sender Pro"
     packageVersion = "7.1.0"
-    rcLabel = "RC43"
+    rcLabel = "RC44"
     manifestVersion = $mf.version
     pinnedExtensionId = "ldlijlaccfeelfdhgnjbibniocefckjj"
     commitFull = $gitFull
@@ -87,7 +87,7 @@ try {
   $extBuildMeta = @{
     app = "XPIDER AutoForm Sender Pro"
     packageVersion = "7.1.0"
-    rcLabel = "RC43"
+    rcLabel = "RC44"
     manifestVersion = $mf.version
     commitShort = $gitShort
     commitFull = $gitFull

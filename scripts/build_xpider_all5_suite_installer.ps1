@@ -35,14 +35,34 @@ if (-not (Test-Path -LiteralPath $SourceStateDir)) { throw "SOURCE_STATE_DIR_NOT
 if (-not $NodeExePath) { $NodeExePath = (Get-Command node).Source }
 if (-not (Test-Path -LiteralPath $NodeExePath)) { throw "NODE_EXE_NOT_FOUND: $NodeExePath" }
 
+function Compare-DottedVersion([string]$a, [string]$b) {
+  $pa = ($a.Trim() -split '\.') | ForEach-Object { [int]($_ -replace '[^0-9]', '') }
+  $pb = ($b.Trim() -split '\.') | ForEach-Object { [int]($_ -replace '[^0-9]', '') }
+  $len = [Math]::Max($pa.Count, $pb.Count)
+  for ($i = 0; $i -lt $len; $i++) {
+    $va = if ($i -lt $pa.Count) { $pa[$i] } else { 0 }
+    $vb = if ($i -lt $pb.Count) { $pb[$i] } else { 0 }
+    if ($va -gt $vb) { return 1 }
+    if ($va -lt $vb) { return -1 }
+  }
+  return 0
+}
+
 foreach ($pair in @(
-  @{ Name = "GMaps"; Path = $GMapsExtDir },
-  @{ Name = "BingMaps"; Path = $BingMapsExtDir },
-  @{ Name = "Crawler"; Path = $CrawlerExtDir },
-  @{ Name = "BizFinder"; Path = $BizFinderExtDir }
+  @{ Name = "GMaps";     Path = $GMapsExtDir;     MinVer = "1.1.74" },
+  @{ Name = "BingMaps";  Path = $BingMapsExtDir;  MinVer = "1.2.5.1" },
+  @{ Name = "Crawler";   Path = $CrawlerExtDir;   MinVer = "1.2.68" },
+  @{ Name = "BizFinder"; Path = $BizFinderExtDir; MinVer = "3.3.0" }
 )) {
-  if (-not (Test-Path -LiteralPath (Join-Path $pair.Path "manifest.json"))) {
+  $mfFile = Join-Path $pair.Path "manifest.json"
+  if (-not (Test-Path -LiteralPath $mfFile)) {
     throw "SIBLING_MANIFEST_NOT_FOUND ($($pair.Name)): $($pair.Path)"
+  }
+  $rawMf = [System.IO.File]::ReadAllText($mfFile, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
+  $mfObj = $rawMf | ConvertFrom-Json
+  $curVer = [string]$mfObj.version
+  if ((Compare-DottedVersion $curVer $pair.MinVer) -lt 0) {
+    throw "SIBLING_VERSION_TOO_OLD ($($pair.Name)): found v$curVer at '$($pair.Path)', minimum required v$($pair.MinVer)"
   }
 }
 
@@ -91,7 +111,7 @@ try {
   $buildMetaJson = @{
     app = "XPIDER AutoForm Sender Pro"
     packageVersion = "7.1.0"
-    rcLabel = "RC43"
+    rcLabel = "RC44"
     manifestVersion = [string]$extManifestObj.version
     commitShort = $gitShort
     commitFull = $gitFull
@@ -122,7 +142,7 @@ try {
   )
   foreach ($s in $siblings) {
     $dstExt = Join-Path $suiteRoot $s.Folder
-    & $nodeExe $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc43" --rc-label "RC43" --commit-short $gitShort
+    & $nodeExe $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc44" --rc-label "RC44" --commit-short $gitShort --enforce-min-version
     if ($LASTEXITCODE -ne 0) { throw "PATCH_SIBLING_FAILED role=$($s.Role) exit=$LASTEXITCODE" }
   }
 
@@ -161,7 +181,7 @@ try {
   $prov = @{
     app = "XPIDER All-5 Hybrid Proxy Suite Installer"
     packageVersion = "7.1.0-all5"
-    rcLabel = "RC43"
+    rcLabel = "RC44"
     commitFull = $gitFull
     commitShort = $gitShort
     bundledNodeVersion = $nodeVer

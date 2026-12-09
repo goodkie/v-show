@@ -2,7 +2,7 @@
 globalThis.XPIDER_BUILD_META = Object.freeze({
   "app": "XPIDER AutoForm Sender Pro",
   "packageVersion": "7.1.0",
-  "rcLabel": "RC43",
+  "rcLabel": "RC44",
   "manifestVersion": "7.0.0",
   "commitShort": "",
   "commitFull": "",

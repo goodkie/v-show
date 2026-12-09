@@ -27,6 +27,28 @@ const SIBLING_SHORT_NAMES = Object.freeze({
   bizfinder: 'BizFinder'
 });
 
+// [RC44] Minimum verified sibling versions enforced during All-5 suite builds so frozen
+// older baselines (e.g. BingMaps v1.2.1 instead of v1.2.5.1) can NEVER be packaged again.
+const MIN_SIBLING_VERSIONS = Object.freeze({
+  gmaps: '1.1.74',
+  bingmaps: '1.2.5.1',
+  crawler: '1.2.68',
+  bizfinder: '3.3.0'
+});
+
+function compareDottedVersion(a, b) {
+  const pa = String(a || '').trim().split('.').map(x => parseInt(x, 10) || 0);
+  const pb = String(b || '').trim().split('.').map(x => parseInt(x, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
 // Deterministic RSA-2048 SPKI public key (NOT a secret) pinning BizFinder Pro to bmblbofjlnicclobmkneinmlndfomcph
 const BIZFINDER_PINNED_PUBLIC_KEY =
   'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoP9aHxRDvJbshPKpELzbfSQT+8S49uKwIOvS/8bkpNE6aS9opYbjra/aLFA7Do1pYfcK0n+Tg67WBFHKrmzqcqNLD1bNeXy1OIxNTZrwH8mPChk/8l4JSO5kSGXh1FggZuc94uChur5+5NpY+ul2HJm54DVXzCFhxdq0391fv/qLmJKbj3mnuxJ/a5EigjKUd5NKOaw4Tfzk9rnvZT+IGaUjTFBwDQ4yMDRD+6Rcga0z2dYQFNh4N3kfHvK4ltu4d/J7NH5StDpcQIaZu6TKNbGP9Dh4UIH9zeuAWi3PCOucW5S5RkIeWpNec3iPknBlWnsV87SEPCHFsC1s5PG+9QIDAQAB';
@@ -61,11 +83,12 @@ function patchStagedSiblingExtension({
   targetExtDir,
   bridgeSourcePath = path.join(__dirname, 'xpider-coop-proxy-bridge.js'),
   versionBarSourcePath = path.join(__dirname, 'xpider-suite-version-bar.js'),
-  suiteVersion = 'v7.1.0-rc43',
-  rcLabel = 'RC43',
+  suiteVersion = 'v7.1.0-rc44',
+  rcLabel = 'RC44',
   commitShort = '',
   builtAtUtc = new Date().toISOString(),
-  suiteIconsRoot = path.join(__dirname, 'suite-icons')
+  suiteIconsRoot = path.join(__dirname, 'suite-icons'),
+  enforceMinVersion = false
 }) {
   if (!role || !SUITE_IDS[role] || role === 'autoform') {
     throw new Error(`INVALID_SIBLING_ROLE: ${role}`);
@@ -94,6 +117,13 @@ function patchStagedSiblingExtension({
   let manifestRaw = fs.readFileSync(manifestPath, 'utf8');
   if (manifestRaw.charCodeAt(0) === 0xFEFF) manifestRaw = manifestRaw.slice(1);
   const manifest = JSON.parse(manifestRaw);
+  if (enforceMinVersion && MIN_SIBLING_VERSIONS[role]) {
+    const minVer = MIN_SIBLING_VERSIONS[role];
+    const curVer = String(manifest.version || '0.0.0');
+    if (compareDottedVersion(curVer, minVer) < 0) {
+      throw new Error(`SIBLING_VERSION_TOO_OLD (${role}): found v${curVer}, minimum required v${minVer}`);
+    }
+  }
   const expectedId = SUITE_IDS[role];
 
   if (role === 'bizfinder' && !manifest.key) {
@@ -209,8 +239,8 @@ function patchStagedSiblingExtension({
     appShortName: SIBLING_SHORT_NAMES[role] || role,
     appName: String(manifest.name || ''),
     appVersion: String(manifest.version || ''),
-    suiteVersion: String(suiteVersion || 'v7.1.0-rc43'),
-    rcLabel: String(rcLabel || 'RC43'),
+    suiteVersion: String(suiteVersion || 'v7.1.0-rc44'),
+    rcLabel: String(rcLabel || 'RC44'),
     commitShort: String(commitShort || '').trim().toLowerCase(),
     builtAtUtc: String(builtAtUtc || new Date().toISOString()),
     masterExtensionId: SUITE_IDS.autoform,
@@ -278,9 +308,10 @@ if (require.main === module) {
   const role = getArg('--role');
   const src = getArg('--source');
   const dst = getArg('--target');
-  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc43';
-  const rcLabel = getArg('--rc-label') || 'RC43';
+  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc44';
+  const rcLabel = getArg('--rc-label') || 'RC44';
   const commitShort = getArg('--commit-short') || '';
+  const enforceMinVersion = args.includes('--enforce-min-version');
   try {
     const res = patchStagedSiblingExtension({
       role,
@@ -288,7 +319,8 @@ if (require.main === module) {
       targetExtDir: dst,
       suiteVersion,
       rcLabel,
-      commitShort
+      commitShort,
+      enforceMinVersion
     });
     console.log(`SIBLING_PATCHED role=${res.role} id=${res.extensionId} ver=${res.version} peers=${res.peerCount} versionBar=${res.versionBarInjected}(${res.versionBarScriptSrc})`);
     process.exit(0);
@@ -301,7 +333,9 @@ if (require.main === module) {
 module.exports = {
   SUITE_IDS,
   ALL_SUITE_ID_LIST,
+  MIN_SIBLING_VERSIONS,
   BIZFINDER_PINNED_PUBLIC_KEY,
+  compareDottedVersion,
   computeExtensionIdFromKey,
   patchStagedSiblingExtension
 };
