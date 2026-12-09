@@ -392,6 +392,12 @@ class EmailProductionPipeline {
     this.suppressedHashesFile = path.join(this.stateDir, '.suppressed_recipient_hashes.json');
     this.queueFile = path.join(this.stateDir, '.email_production_queue.json');
     this.auditFile = path.join(this.stateDir, '.email_production_audit.jsonl');
+    this.checkpointFile = path.join(this.stateDir, '.email_production_run_checkpoint.json');
+    this._queueRunning = false;
+    this._activeBgPromise = null;
+    this._gracefulShutdownRequested = false;
+    this.lastRunResult = null;
+    this.lastAutoResumeStatus = null;
 
     this.consentLedger = new ConsentLedger(this.consentFile, this.hmacSecret);
     this.outbox = new DraftOutbox(this.outboxFile, { consentLedger: this.consentLedger });
@@ -455,6 +461,10 @@ class EmailProductionPipeline {
     }
     try {
       const q = JSON.parse(fs.readFileSync(this.queueFile, 'utf8'));
+      if (!q || typeof q !== 'object') {
+        return { campaignId: 'default', messageKind: 'service', entries: [], stopped: false, startedAt: null, finishedAt: null };
+      }
+      if (!Array.isArray(q.entries)) q.entries = [];
       const auditEvents = this._readAuditEvents();
       let mutated = false;
       for (const e of (q.entries || [])) {
@@ -517,6 +527,197 @@ class EmailProductionPipeline {
   _appendAudit(event) {
     const line = JSON.stringify({ ...event, timestamp: new Date().toISOString() }) + '\n';
     fs.appendFileSync(this.auditFile, line, { mode: 0o600 });
+  }
+
+  _buildSafeCheckpointPayload(opts = {}) {
+    return {
+      mode: String(opts.mode || 'LIVE_PRODUCTION'),
+      senderDisplayName: String(opts.senderDisplayName || ''),
+      senderName: String(opts.senderName || ''),
+      company: String(opts.company || ''),
+      brand: String(opts.brand || ''),
+      replyTo: String(opts.replyTo || ''),
+      subject: String(opts.subject || ''),
+      html: String(opts.html || ''),
+      text: String(opts.text || ''),
+      physicalAddress: String(opts.physicalAddress || ''),
+      baseUrl: String(opts.baseUrl || ''),
+      maxAttempts: Number.isFinite(Number(opts.maxAttempts)) ? Number(opts.maxAttempts) : 2,
+      autoSpamPrevention: Boolean(opts.autoSpamPrevention),
+      autoAlignReplyTo: Boolean(opts.autoAlignReplyTo),
+      ownerApprovedBrand: Boolean(opts.ownerApprovedBrand),
+      authorizedReplyTo: Boolean(opts.authorizedReplyTo),
+      preferLightweightHtml: Boolean(opts.preferLightweightHtml),
+      blockHighRiskSpam: Boolean(opts.blockHighRiskSpam)
+    };
+  }
+
+  _saveRunCheckpoint(opts = {}) {
+    const nowIso = new Date().toISOString();
+    const record = {
+      version: 1,
+      campaignId: String(this.queue?.campaignId || 'default'),
+      startedAt: this.queue?.startedAt || nowIso,
+      savedAt: nowIso,
+      lastHeartbeatAt: nowIso,
+      ownerPid: process.pid,
+      autoResumeEnabled: true,
+      payload: this._buildSafeCheckpointPayload(opts)
+    };
+    const tmp = `${this.checkpointFile}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(record, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, this.checkpointFile);
+    this._lastCheckpointTouchMs = Date.now();
+    return record;
+  }
+
+  _loadRunCheckpoint() {
+    if (!fs.existsSync(this.checkpointFile)) return null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.checkpointFile, 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) return null;
+      if (!parsed.campaignId || !parsed.payload || typeof parsed.payload !== 'object') return null;
+      // Defensive strip in case any legacy/corrupted file carried secret keys
+      delete parsed.payload.apiKey;
+      delete parsed.payload.syncToken;
+      delete parsed.payload.token;
+      delete parsed.payload.syncFetchImpl;
+      return parsed;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  _touchRunCheckpointHeartbeat() {
+    if (!fs.existsSync(this.checkpointFile)) return;
+    const nowMs = Date.now();
+    if (this._lastCheckpointTouchMs && (nowMs - this._lastCheckpointTouchMs) < 10000) return;
+    try {
+      const cp = this._loadRunCheckpoint();
+      if (!cp || cp.campaignId !== this.queue?.campaignId) return;
+      cp.lastHeartbeatAt = new Date(nowMs).toISOString();
+      cp.ownerPid = process.pid;
+      const tmp = `${this.checkpointFile}.${process.pid}.${nowMs}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(cp, null, 2), { mode: 0o600 });
+      fs.renameSync(tmp, this.checkpointFile);
+      this._lastCheckpointTouchMs = nowMs;
+    } catch (_) {}
+  }
+
+  _clearRunCheckpoint() {
+    this._lastCheckpointTouchMs = 0;
+    try {
+      if (fs.existsSync(this.checkpointFile)) fs.unlinkSync(this.checkpointFile);
+    } catch (_) {}
+  }
+
+  getLastActivityTimestampMs() {
+    let maxMs = 0;
+    const tryIso = (iso) => {
+      if (!iso) return;
+      const t = Date.parse(String(iso));
+      if (Number.isFinite(t) && t > maxMs) maxMs = t;
+    };
+    tryIso(this.queue?.startedAt);
+    for (const e of (this.queue?.entries || [])) {
+      if (e && (e.status === 'ACCEPTED' || e.status === 'DELIVERED' || e.status === 'FAILED' || e.status === 'SENDING')) {
+        tryIso(e.updatedAt);
+      }
+    }
+    const cp = this._loadRunCheckpoint();
+    if (cp && cp.campaignId === this.queue?.campaignId) {
+      tryIso(cp.lastHeartbeatAt);
+      tryIso(cp.savedAt);
+    }
+    return maxMs;
+  }
+
+  inspectInterruptedRun({ maxAutoResumeAgeMs = 30 * 60 * 1000 } = {}) {
+    const q = this.queue || { campaignId: 'default', entries: [], stopped: false, startedAt: null, finishedAt: null };
+    const counts = this.summarizeQueue().counts;
+    const remainingPending = Number(counts.PENDING || 0);
+    const inFlightCount = Number(counts.SENDING || 0);
+    const haltedCount = Number(counts.HALTED_RECONCILE_REQUIRED || 0);
+    const acceptedCount = Number(counts.ACCEPTED || 0) + Number(counts.DELIVERED || 0);
+    const cp = this._loadRunCheckpoint();
+    const checkpointMatches = Boolean(cp && cp.campaignId === q.campaignId && cp.payload && cp.payload.subject !== undefined);
+    const lastAliveMs = this.getLastActivityTimestampMs();
+    const checkpointAgeMs = lastAliveMs > 0 ? Math.max(0, Date.now() - lastAliveMs) : null;
+
+    let workerState = 'IDLE';
+    if (this._queueRunning) {
+      workerState = 'SENDING';
+    } else if (q.finishedAt) {
+      workerState = 'FINISHED';
+    } else if (q.stopped) {
+      workerState = 'STOPPED';
+    } else if (q.startedAt && !q.finishedAt && (remainingPending > 0 || haltedCount > 0 || inFlightCount > 0)) {
+      workerState = 'INTERRUPTED';
+    } else if (remainingPending > 0) {
+      workerState = 'READY';
+    }
+
+    const interrupted = workerState === 'INTERRUPTED';
+    let autoResumeEligible = false;
+    let autoResumeSkipReason = null;
+    if (interrupted) {
+      if (!checkpointMatches) {
+        autoResumeSkipReason = 'NO_RESUME_CHECKPOINT';
+      } else if (cp.autoResumeEnabled === false) {
+        autoResumeSkipReason = 'AUTO_RESUME_DISABLED';
+      } else if (haltedCount > 0) {
+        autoResumeSkipReason = 'HALTED_RECONCILE_REQUIRED';
+      } else if (remainingPending <= 0) {
+        autoResumeSkipReason = 'NO_PENDING_RECIPIENTS';
+      } else if (Number.isFinite(maxAutoResumeAgeMs) && checkpointAgeMs !== null && checkpointAgeMs > maxAutoResumeAgeMs) {
+        autoResumeSkipReason = 'CHECKPOINT_TOO_OLD_REQUIRES_MANUAL_RESUME';
+      } else {
+        autoResumeEligible = true;
+      }
+    }
+
+    return {
+      campaignId: q.campaignId || 'default',
+      queueRunning: Boolean(this._queueRunning),
+      workerState,
+      interrupted,
+      interruptedReason: interrupted ? (haltedCount > 0 ? 'HALTED_RECONCILE_REQUIRED' : 'SIDECAR_RESTARTED_OR_WORKER_STOPPED') : null,
+      remainingPending,
+      acceptedCount,
+      haltedCount,
+      resumableFromCheckpoint: Boolean(checkpointMatches && remainingPending > 0 && haltedCount === 0 && !this._queueRunning),
+      autoResumeEligible,
+      autoResumeSkipReason,
+      checkpointCampaignId: checkpointMatches ? cp.campaignId : null,
+      checkpointAgeMs,
+      lastHeartbeatAt: (checkpointMatches && cp.lastHeartbeatAt) ? cp.lastHeartbeatAt : (lastAliveMs > 0 ? new Date(lastAliveMs).toISOString() : null),
+      checkpoint: checkpointMatches ? cp : null,
+      sidecarPid: process.pid,
+      lastAutoResumeStatus: this.lastAutoResumeStatus || null
+    };
+  }
+
+  requestGracefulPauseForShutdown() {
+    if (!this._queueRunning) return false;
+    this._gracefulShutdownRequested = true;
+    return true;
+  }
+
+  async waitForIdle(timeoutMs = 3500) {
+    const p = this._activeBgPromise;
+    if (!p) return true;
+    let timer = null;
+    try {
+      await Promise.race([
+        p.catch(() => {}),
+        new Promise(resolve => {
+          timer = setTimeout(resolve, Math.max(50, Number(timeoutMs) || 3500));
+        })
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    return !this._queueRunning;
   }
 
   getUnsubscribePublicConfig() {
@@ -819,6 +1020,14 @@ class EmailProductionPipeline {
     const rawCampaignId = String(campaignId || 'default').trim();
     const safeCampaignId = /^[A-Za-z0-9._-]{1,64}$/.test(rawCampaignId) ? rawCampaignId : 'default';
     campaignId = safeCampaignId;
+    if (this._queueRunning) {
+      const err = new Error('QUEUE_RUNNING_IMPORT_BLOCKED');
+      err.code = 'QUEUE_RUNNING_IMPORT_BLOCKED';
+      throw err;
+    }
+    if (this.queue && this.queue.campaignId && this.queue.campaignId !== campaignId) {
+      this._clearRunCheckpoint();
+    }
     const normJurisdiction = String(jurisdiction || 'GLOBAL').trim().toUpperCase() || 'GLOBAL';
     const normSource = String(authorizationSource || 'owner_csv_consent_attestation').trim() || 'owner_csv_consent_attestation';
     const isScrapedSource = /(?:^|[-_.])(scraped|collected|purchased|email[-_]?collector|harvested)(?:$|[-_.])/i.test(normSource);
@@ -964,6 +1173,13 @@ class EmailProductionPipeline {
     if (consentDirty) this.consentLedger._save();
     if (batchOutboxItems.length > 0) this.outbox.addBatch(batchOutboxItems);
 
+    const preserveStartedAt = (
+      this.queue &&
+      this.queue.campaignId === campaignId &&
+      this.queue.startedAt &&
+      entries.some(e => e.status === 'ACCEPTED' || e.status === 'DELIVERED')
+    ) ? this.queue.startedAt : null;
+
     this.queue = {
       campaignId,
       messageKind,
@@ -972,7 +1188,7 @@ class EmailProductionPipeline {
       consentAttested: Boolean(consentAttested && basisAuthorized),
       entries,
       stopped: false,
-      startedAt: null,
+      startedAt: preserveStartedAt,
       finishedAt: null
     };
     this._saveQueue();
@@ -1001,8 +1217,9 @@ class EmailProductionPipeline {
   }
 
   summarizeQueue() {
-    const counts = { total: this.queue.entries.length, PENDING: 0, SENDING: 0, ACCEPTED: 0, DELIVERED: 0, DRY_RUN_READY: 0, FAILED: 0, SKIPPED_SUPPRESSED: 0, SKIPPED_NO_CONSENT: 0, HALTED_RECONCILE_REQUIRED: 0, BLOCKED_CONSENT_UNVERIFIED: 0 };
-    for (const e of this.queue.entries) {
+    const entries = Array.isArray(this.queue?.entries) ? this.queue.entries : [];
+    const counts = { total: entries.length, PENDING: 0, SENDING: 0, ACCEPTED: 0, DELIVERED: 0, DRY_RUN_READY: 0, FAILED: 0, SKIPPED_SUPPRESSED: 0, SKIPPED_NO_CONSENT: 0, HALTED_RECONCILE_REQUIRED: 0, BLOCKED_CONSENT_UNVERIFIED: 0 };
+    for (const e of entries) {
       counts[e.status] = (counts[e.status] || 0) + 1;
       if (e.deliveryState === 'DELIVERED') counts.DELIVERED++;
     }
@@ -1116,6 +1333,7 @@ class EmailProductionPipeline {
   stopQueue() {
     this.queue.stopped = true;
     this._saveQueue();
+    this._clearRunCheckpoint();
     this._appendAudit({ type: 'QUEUE_STOPPED', campaignId: this.queue.campaignId });
     return this.summarizeQueue();
   }
@@ -1223,7 +1441,8 @@ class EmailProductionPipeline {
           summary: this.summarizeQueue()
         };
       }
-      const pf = await this.evaluatePreflight({ hasResendKey: Boolean(hasResendKey || apiKey), apiKey, ownerExplicitApproval, publicUnsubscribeHttpsVerified });
+      const pfApiKey = (this.trustedTestMode && typeof syncFetchImpl === 'function') ? null : apiKey;
+      const pf = await this.evaluatePreflight({ hasResendKey: Boolean(hasResendKey || apiKey), apiKey: pfApiKey, ownerExplicitApproval, publicUnsubscribeHttpsVerified });
       if (pf.deliverabilityGate.action === 'BLOCK' || pf.deliverabilityGate.reasons.length > 0) {
         return {
           ok: false,
@@ -1287,6 +1506,7 @@ class EmailProductionPipeline {
       };
     }
     this._queueRunning = true;
+    this._gracefulShutdownRequested = false;
     this.lastRunResult = null;
     let blocked = null;
     try {
@@ -1299,6 +1519,11 @@ class EmailProductionPipeline {
       this._queueRunning = false;
       this.lastRunResult = blocked;
       return blocked;
+    }
+    if (mode === 'LIVE_PRODUCTION' || (this.trustedTestMode && opts.persistCheckpoint === true)) {
+      try {
+        this._saveRunCheckpoint(opts);
+      } catch (_) {}
     }
     const bgPromise = (async () => {
       try {
@@ -1318,6 +1543,8 @@ class EmailProductionPipeline {
         };
       } finally {
         this._queueRunning = false;
+        this._gracefulShutdownRequested = false;
+        this._activeBgPromise = null;
       }
     })();
     this._activeBgPromise = bgPromise;
@@ -1399,7 +1626,7 @@ class EmailProductionPipeline {
 
     let sentInThisRun = 0;
     for (const e of this.queue.entries) {
-      if (this.queue.stopped) break;
+      if (this.queue.stopped || this._gracefulShutdownRequested) break;
       if (
         e.status === 'ACCEPTED' ||
         e.status === 'DELIVERED' ||
@@ -1488,6 +1715,7 @@ class EmailProductionPipeline {
         }
         e.updatedAt = new Date().toISOString();
         this._saveQueue();
+        this._touchRunCheckpointHeartbeat();
       } else if (mode === 'LIVE_PRODUCTION') {
         const resolvedApiKey = String(apiKey || '').trim();
         if (!resolvedApiKey) {
@@ -1513,7 +1741,7 @@ class EmailProductionPipeline {
         let regResp = null;
         let lastSyncErr = null;
         for (let sTry = 0; sTry < 3; sTry++) {
-          if (this.queue.stopped) break;
+          if (this.queue.stopped || this._gracefulShutdownRequested) break;
           lastSyncErr = null;
           try {
             regResp = await doFetch(`${String(baseUrl).replace(/\/+$/, '')}/api/sync/tokens`, {
@@ -1543,7 +1771,7 @@ class EmailProductionPipeline {
           const delayMs = syncBackoffsMs[sTry] || 0;
           if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs));
         }
-        if (this.queue.stopped) {
+        if (this.queue.stopped || this._gracefulShutdownRequested) {
           e.status = 'PENDING';
           e.updatedAt = new Date().toISOString();
           this._saveQueue();
@@ -1558,6 +1786,7 @@ class EmailProductionPipeline {
           this.queue.stopped = true;
           this.queue.stopReason = 'UNSUBSCRIBE_TOKEN_SYNC_FAILED';
           this._saveQueue();
+          this._clearRunCheckpoint();
           this._appendAudit({ type: 'SEND_ABORTED_PRE_PROVIDER', idempotencyKey: e.idempotencyKey, error: errStr });
           return {
             ok: false,
@@ -1657,16 +1886,33 @@ class EmailProductionPipeline {
         }
         e.updatedAt = new Date().toISOString();
         this._saveQueue();
-        if (typeof syncFetchImpl !== 'function' && !this.queue.stopped) {
+        this._touchRunCheckpointHeartbeat();
+        if (typeof syncFetchImpl !== 'function' && !this.queue.stopped && !this._gracefulShutdownRequested) {
           await new Promise(r => setTimeout(r, 550));
         }
       }
     }
 
     const rem = this.queue.entries.filter(e => e.status === 'PENDING' || e.status === 'SENDING');
+    if (this._gracefulShutdownRequested && !this.queue.stopped && rem.length > 0) {
+      this._touchRunCheckpointHeartbeat();
+      this._appendAudit({ type: 'QUEUE_PAUSED_GRACEFUL_SHUTDOWN', mode, sentInThisRun, remaining: rem.length });
+      return {
+        ok: true,
+        status: 'INTERRUPTED',
+        mode,
+        stopReason: 'GRACEFUL_SHUTDOWN_CHECKPOINTED',
+        sentInThisRun,
+        timestamp: new Date().toISOString(),
+        summary: this.summarizeQueue()
+      };
+    }
     if (!this.queue.stopped && rem.length === 0) {
       this.queue.finishedAt = new Date().toISOString();
       this._saveQueue();
+      this._clearRunCheckpoint();
+    } else if (this.queue.stopped) {
+      this._clearRunCheckpoint();
     }
     this._appendAudit({ type: 'QUEUE_RUN_COMPLETED', mode, sentInThisRun, stopped: this.queue.stopped, stopReason: this.queue.stopReason || null });
     if (this.queue.stopped && this.queue.stopReason === 'PROVIDER_DAILY_QUOTA_EXCEEDED') {

@@ -2245,6 +2245,8 @@ class GmailCampaignRunner {
     }
     const p = this.runGmailQueue(opts).catch(err => {
       this.lastRunResult = { ok: false, status: 'PAUSED', reason: err?.code || err?.message || 'GMAIL_BG_EXCEPTION', summary: this.summarizeQueue(), dashboard: this.getTrueDashboard() };
+    }).finally(() => {
+      if (this._activeBgPromise === p) this._activeBgPromise = null;
     });
     this._activeBgPromise = p;
     return {

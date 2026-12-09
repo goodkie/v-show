@@ -57,7 +57,8 @@ class EmailTestSidecar {
       const forbiddenKeys = [
         'apiKeyOverride', 'transportImpl', 'token', 'stateDir', 'tokenFile', 'pidFile', 'ledgerFile', 'localKeyFile', 'fsImpl',
         'gmailFetchImpl', 'gmailSyncFetchImpl', 'gmailCryptoBox', 'gmailNowFn', 'gmailDnsResolver',
-        'updaterFetchImpl', 'updaterSpawnImpl'
+        'updaterFetchImpl', 'updaterSpawnImpl',
+        'disableAutoResumeOnStart', 'autoResumeDelayMs', 'autoResumeMaxAgeMs', 'autoResumeSyncFetchImpl'
       ];
       for (const k of forbiddenKeys) {
         if (options[k] !== undefined && options[k] !== null) {
@@ -138,7 +139,177 @@ class EmailTestSidecar {
     });
     this.diagLogs = [];
     this._diagSeq = 0;
+    this._autoResumeTimer = null;
+    this.autoResumeMaxAgeMs = (this.trustedTestMode && Number.isFinite(Number(options.autoResumeMaxAgeMs)))
+      ? Number(options.autoResumeMaxAgeMs)
+      : (30 * 60 * 1000);
+    this.disableAutoResumeOnStart = Boolean(this.trustedTestMode && options.disableAutoResumeOnStart === true);
     this._recordDiag('INFO', 'SIDECAR', 'SIDECAR_INIT', { port: this.port, buildId: SIDECAR_BUILD_ID, pid: process.pid });
+  }
+
+  _sanitizeRuntimeInspection(insp) {
+    if (!insp) return null;
+    return {
+      campaignId: insp.campaignId,
+      queueRunning: Boolean(insp.queueRunning),
+      workerState: insp.workerState,
+      interrupted: Boolean(insp.interrupted),
+      interruptedReason: insp.interruptedReason || null,
+      remainingPending: Number(insp.remainingPending || 0),
+      acceptedCount: Number(insp.acceptedCount || 0),
+      haltedCount: Number(insp.haltedCount || 0),
+      resumableFromCheckpoint: Boolean(insp.resumableFromCheckpoint),
+      autoResumeEligible: Boolean(insp.autoResumeEligible),
+      autoResumeSkipReason: insp.autoResumeSkipReason || null,
+      checkpointCampaignId: insp.checkpointCampaignId || null,
+      checkpointAgeMs: insp.checkpointAgeMs,
+      lastHeartbeatAt: insp.lastHeartbeatAt || null,
+      sidecarPid: insp.sidecarPid || process.pid,
+      lastAutoResumeStatus: insp.lastAutoResumeStatus || null
+    };
+  }
+
+  _scheduleAutoResumeIfInterrupted() {
+    if (this.disableAutoResumeOnStart) return;
+    const insp = this.pipeline.inspectInterruptedRun({ maxAutoResumeAgeMs: this.autoResumeMaxAgeMs });
+    if (!insp.interrupted) return;
+    if (!insp.autoResumeEligible) {
+      this.pipeline.lastAutoResumeStatus = {
+        checkedAt: new Date().toISOString(),
+        trigger: 'AUTO_RESUME_ON_START',
+        attempted: false,
+        resumed: false,
+        reason: insp.autoResumeSkipReason || 'MANUAL_RESUME_REQUIRED',
+        campaignId: insp.campaignId,
+        remainingPending: insp.remainingPending,
+        checkpointAgeMs: insp.checkpointAgeMs
+      };
+      this._recordDiag('WARN', 'PROD_QUEUE', 'INTERRUPTED_MANUAL_RESUME_REQUIRED', this.pipeline.lastAutoResumeStatus);
+      return;
+    }
+    const delayMs = this.trustedTestMode
+      ? Math.max(10, Number(this._initOptions.autoResumeDelayMs ?? 30))
+      : 1500;
+    this._autoResumeTimer = setTimeout(() => {
+      this._autoResumeTimer = null;
+      this.resumeInterruptedQueue({ trigger: 'AUTO_RESUME_ON_START', maxAgeMs: this.autoResumeMaxAgeMs }).catch(() => {});
+    }, delayMs);
+    if (typeof this._autoResumeTimer.unref === 'function') this._autoResumeTimer.unref();
+  }
+
+  async resumeInterruptedQueue({ trigger = 'MANUAL_RESUME', maxAgeMs = null } = {}) {
+    if (this.pipeline._queueRunning) {
+      return {
+        ok: false,
+        statusCode: 409,
+        status: 'BLOCKED',
+        reason: 'QUEUE_ALREADY_RUNNING',
+        koreanReason: '운영 발송 큐가 이미 실행 중입니다. 실시간 모니터를 확인하세요.',
+        summary: this.pipeline.summarizeQueue()
+      };
+    }
+    const effectiveMaxAge = maxAgeMs !== null ? maxAgeMs : (trigger === 'MANUAL_RESUME' ? Infinity : this.autoResumeMaxAgeMs);
+    const insp = this.pipeline.inspectInterruptedRun({ maxAutoResumeAgeMs: effectiveMaxAge });
+    if (insp.haltedCount > 0) {
+      return {
+        ok: false,
+        statusCode: 409,
+        status: 'BLOCKED',
+        reason: 'HALTED_RECONCILE_REQUIRED',
+        koreanReason: `미확인 중단 건(${insp.haltedCount}건)이 있어 [🔎 Resend 이력 대조]로 정리한 뒤 재개해야 합니다.`,
+        summary: this.pipeline.summarizeQueue()
+      };
+    }
+    if (insp.remainingPending <= 0) {
+      this.pipeline._clearRunCheckpoint();
+      return {
+        ok: true,
+        statusCode: 200,
+        status: 'COMPLETED',
+        reason: 'NO_PENDING_RECIPIENTS',
+        koreanReason: '남은 미발송 대기 수신자가 없습니다.',
+        summary: this.pipeline.summarizeQueue()
+      };
+    }
+    if (!insp.checkpoint) {
+      return {
+        ok: false,
+        statusCode: 409,
+        status: 'BLOCKED',
+        reason: 'NO_RESUME_CHECKPOINT',
+        koreanReason: '저장된 자동 재개 체크포인트가 없습니다. Email Studio에서 본문·수신자를 확인한 뒤 [🚀 대량발송 시작]을 클릭하면 기발송 건을 건너뛰고 남은 건만 이어서 발송합니다.',
+        summary: this.pipeline.summarizeQueue()
+      };
+    }
+    if (trigger === 'AUTO_RESUME_ON_START' && !insp.autoResumeEligible) {
+      return {
+        ok: false,
+        statusCode: 409,
+        status: 'BLOCKED',
+        reason: insp.autoResumeSkipReason || 'AUTO_RESUME_NOT_ELIGIBLE',
+        summary: this.pipeline.summarizeQueue()
+      };
+    }
+
+    const cp = insp.checkpoint;
+    const cpPayload = cp.payload || {};
+    const resolvedKey = this.resolveResendApiKey();
+    const hasKey = Boolean(resolvedKey);
+    const unsubCfg = this.pipeline.getUnsubscribePublicConfig();
+    const publicUnsubBase = String(unsubCfg?.publicBaseUrl || '').trim();
+    const isLive = cpPayload.mode === 'LIVE_PRODUCTION';
+    const syncTokenPath = path.join(this.stateDir, '.unsubscribe_sync_token');
+    const syncToken = fs.existsSync(syncTokenPath) ? fs.readFileSync(syncTokenPath, 'utf8').trim() : null;
+    const resolvedBaseUrl = isLive
+      ? (publicUnsubBase || cpPayload.baseUrl || '')
+      : (cpPayload.baseUrl || publicUnsubBase || `http://127.0.0.1:${this.port}`);
+    const publicHttpsVerified = /^https:\/\/(?!127\.0\.0\.1|localhost\b)[a-z0-9.-]+\.[a-z]{2,}/i.test(resolvedBaseUrl);
+
+    const runArgs = {
+      ...cpPayload,
+      baseUrl: resolvedBaseUrl,
+      hasResendKey: hasKey,
+      apiKey: resolvedKey || null,
+      syncToken,
+      ...(this.trustedTestMode && typeof this._initOptions.autoResumeSyncFetchImpl === 'function'
+        ? { syncFetchImpl: this._initOptions.autoResumeSyncFetchImpl }
+        : {}),
+      ...(this.trustedTestMode && cpPayload.mode !== 'LIVE_PRODUCTION' ? { persistCheckpoint: true } : {}),
+      ownerExplicitApproval: true,
+      publicUnsubscribeHttpsVerified: publicHttpsVerified,
+      resumedFromCheckpoint: true
+    };
+    const out = await this.pipeline.startQueueBackground(runArgs);
+    const resumed = Boolean(out && out.ok && out.status === 'STARTED');
+    this.pipeline.lastAutoResumeStatus = {
+      checkedAt: new Date().toISOString(),
+      trigger,
+      attempted: true,
+      resumed,
+      reason: resumed ? null : (out?.reason || out?.stopReason || 'RESUME_BLOCKED'),
+      campaignId: insp.campaignId,
+      remainingPending: insp.remainingPending,
+      previousPid: cp.ownerPid || null,
+      newPid: process.pid
+    };
+    if (resumed) {
+      this.pipeline._appendAudit({
+        type: trigger === 'AUTO_RESUME_ON_START' ? 'QUEUE_AUTO_RESUMED_AFTER_RESTART' : 'QUEUE_RESUMED_FROM_CHECKPOINT',
+        campaignId: insp.campaignId,
+        trigger,
+        remainingPending: insp.remainingPending,
+        previousPid: cp.ownerPid || null,
+        newPid: process.pid
+      });
+      this._recordDiag('INFO', 'PROD_QUEUE', trigger === 'AUTO_RESUME_ON_START' ? 'AUTO_RESUMED_AFTER_RESTART' : 'MANUAL_RESUMED_FROM_CHECKPOINT', this.pipeline.lastAutoResumeStatus);
+    } else {
+      this._recordDiag('WARN', 'PROD_QUEUE', 'RESUME_BLOCKED', this.pipeline.lastAutoResumeStatus);
+    }
+    return {
+      ...out,
+      resumedFromCheckpoint: resumed,
+      trigger
+    };
   }
 
   /**
@@ -157,7 +328,7 @@ class EmailTestSidecar {
         message: '그랜드 리셋을 실행하려면 명시적 확인(confirmGrandReset=true)이 필요합니다.'
       };
     }
-    if (Boolean(this.pipeline && this.pipeline._activeBgPromise) || Boolean(this.gmailRunner && this.gmailRunner._activeBgPromise)) {
+    if (Boolean(this.pipeline && (this.pipeline._queueRunning || this.pipeline._activeBgPromise)) || Boolean(this.gmailRunner && (this.gmailRunner._queueRunning || this.gmailRunner._activeBgPromise))) {
       return {
         ok: false,
         statusCode: 409,
@@ -166,10 +337,16 @@ class EmailTestSidecar {
       };
     }
 
+    if (this._autoResumeTimer) {
+      clearTimeout(this._autoResumeTimer);
+      this._autoResumeTimer = null;
+    }
+
     const historyFiles = [
       '.email_draft_outbox.json',
       '.email_draft_outbox.json.lock',
       '.email_production_queue.json',
+      '.email_production_run_checkpoint.json',
       '.email_production_audit.jsonl',
       '.email_consent_ledger.json',
       '.email_campaign_events.jsonl',
@@ -894,8 +1071,9 @@ class EmailTestSidecar {
             ownerExplicitApproval: true,
             publicUnsubscribeHttpsVerified: publicHttpsVerified
           });
+          const workerRuntime = this._sanitizeRuntimeInspection(this.pipeline.inspectInterruptedRun({ maxAutoResumeAgeMs: this.autoResumeMaxAgeMs }));
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(pf));
+          res.end(JSON.stringify({ ...pf, workerRuntime }));
           return;
         }
 
@@ -989,10 +1167,21 @@ class EmailTestSidecar {
           }
           if (sub === 'progress') {
             const prog = this.analytics.getCampaignProgress(campaignId);
+            const rt = this._sanitizeRuntimeInspection(this.pipeline.inspectInterruptedRun({ maxAutoResumeAgeMs: this.autoResumeMaxAgeMs }));
+            const sameCamp = !campaignId || campaignId === 'default' || campaignId === (rt?.campaignId || 'default');
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({
               ...prog,
               queueRunning: Boolean(this.pipeline._queueRunning),
+              workerState: sameCamp && rt ? rt.workerState : (prog.stopped ? 'STOPPED' : (prog.finishedAt ? 'FINISHED' : ((prog.remainingToSubmit || 0) > 0 ? (prog.startedAt ? 'INTERRUPTED' : 'READY') : 'IDLE'))),
+              interrupted: Boolean(sameCamp && rt ? rt.interrupted : (!this.pipeline._queueRunning && !prog.stopped && !prog.finishedAt && Boolean(prog.startedAt) && (prog.remainingToSubmit || 0) > 0)),
+              interruptedReason: sameCamp && rt ? rt.interruptedReason : null,
+              resumableFromCheckpoint: Boolean(sameCamp && rt && rt.resumableFromCheckpoint),
+              checkpointCampaignId: rt ? rt.checkpointCampaignId : null,
+              checkpointAgeMs: sameCamp && rt ? rt.checkpointAgeMs : null,
+              lastHeartbeatAt: sameCamp && rt ? rt.lastHeartbeatAt : null,
+              sidecarPid: process.pid,
+              lastAutoResumeStatus: this.pipeline.lastAutoResumeStatus || null,
               lastRunResult: this.pipeline.lastRunResult || null
             }));
             return;
@@ -1519,7 +1708,7 @@ class EmailTestSidecar {
           return;
         }
 
-        if ((pathname === '/email/production/import' || pathname === '/email/production/queue/run' || pathname === '/email/production/queue/stop') && req.method === 'POST') {
+        if ((pathname === '/email/production/import' || pathname === '/email/production/queue/run' || pathname === '/email/production/queue/stop' || pathname === '/email/production/queue/resume') && req.method === 'POST') {
           let raw = '';
           let tooLarge = false;
           req.on('data', c => { raw += c; if (raw.length > 10485760) { tooLarge = true; req.destroy(); } });
@@ -1549,6 +1738,12 @@ class EmailTestSidecar {
                 this._recordDiag('INFO', 'PROD_QUEUE', 'QUEUE_STOPPED', { counts: out?.counts || null });
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ ok: true, status: 'STOPPED', summary: out }));
+                return;
+              }
+              if (pathname === '/email/production/queue/resume') {
+                const out = await this.resumeInterruptedQueue({ trigger: 'MANUAL_RESUME' });
+                res.writeHead(out.statusCode || (out.ok ? (out.status === 'STARTED' ? 202 : 200) : 409), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
                 return;
               }
               if (pathname === '/email/production/queue/run') {
@@ -1941,6 +2136,24 @@ class EmailTestSidecar {
             if (tooLarge) return;
             try {
               const payload = raw ? JSON.parse(raw) : {};
+              const resendActive = Boolean(this.pipeline && this.pipeline._queueRunning);
+              const gmailActive = Boolean(this.gmailRunner && this.gmailRunner._queueRunning);
+              if ((resendActive || gmailActive) && payload.forceDuringActiveSend !== true) {
+                const rem = resendActive
+                  ? Number(this.pipeline.summarizeQueue()?.counts?.PENDING || 0)
+                  : Number(this.gmailRunner.summarizeQueue()?.counts?.PENDING || 0);
+                this._recordDiag('WARN', 'APP_UPDATER', 'INSTALL_BLOCKED_ACTIVE_SEND', { resendActive, gmailActive, remainingPending: rem });
+                res.writeHead(409, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({
+                  ok: false,
+                  statusCode: 409,
+                  status: 'BLOCKED',
+                  reason: 'UPDATE_BLOCKED_ACTIVE_EMAIL_SEND',
+                  remainingPending: rem,
+                  message: `현재 이메일 대량 발송이 진행 중입니다 (잔여 ${rem}건). 발송이 완료되거나 [⏹️ 운영 큐 중지] 후 업데이트를 설치하세요.`
+                }));
+                return;
+              }
               const out = await this.appUpdater.downloadAndInstallUpdate({
                 confirmInstall: payload.confirmInstall === true,
                 tagName: typeof payload.tagName === 'string' ? payload.tagName : '',
@@ -2426,12 +2639,21 @@ class EmailTestSidecar {
       this.server.once('error', reject);
       this.server.listen(this.port, this.host, () => {
         this._writePidFile();
+        try { this._scheduleAutoResumeIfInterrupted(); } catch (_) {}
         resolve(this.server);
       });
     });
   }
 
-  stop() {
+  async stop() {
+    if (this._autoResumeTimer) {
+      clearTimeout(this._autoResumeTimer);
+      this._autoResumeTimer = null;
+    }
+    if (this.pipeline && this.pipeline._queueRunning) {
+      this.pipeline.requestGracefulPauseForShutdown();
+      await this.pipeline.waitForIdle(3000);
+    }
     return new Promise(resolve => {
       try { if (this.gmailVault) this.gmailVault.closeAllOAuthServers(); } catch (_) {}
       this._removePidFile();

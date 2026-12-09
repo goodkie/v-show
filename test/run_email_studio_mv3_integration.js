@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..');
 const read = p => fs.readFileSync(path.join(root,p),'utf8');
 const html = read('extension/email-studio/index.html');
@@ -22,4 +23,10 @@ check('marketing unsubscribe and content warnings retained',()=>{assert(js.inclu
 check('no mail provider API or direct sending from UI',()=>assert(!/api\.resend\.com|sendOne\s*\(|fetch\s*\(|XMLHttpRequest/.test(js)));
 check('extension action keeps original side panel',()=>assert.equal(manifest.side_panel.default_path,'popup.html'));
 check('studio CSS exists and is nonempty',()=>assert(css.length>500));
+check('production queue truthful workerState and resume resilience verified',()=>{
+  assert(html.includes('id="btnProdResume"'));
+  assert(js.includes('resolveTruthfulWorkerState'));
+  assert(!js.includes("d.finishedAt ? 'FINISHED' : 'ACTIVE'"));
+  execFileSync(process.execPath, [path.join(__dirname, 'test_email_queue_resilience.js')], { stdio: 'inherit' });
+});
 console.log(checks+'/'+checks+' PASS');

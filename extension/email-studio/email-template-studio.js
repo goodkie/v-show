@@ -1596,7 +1596,7 @@ function callBg(msg, opts = {}) {
         ? 50000
         : (action === 'PREPARE_GMAIL_QUEUE' || action === 'LIST_UPLOADED_EMAIL_IMAGES' || action === 'DELETE_UPLOADED_EMAIL_IMAGE'
           ? 50000
-          : ((action === 'SEND_REAL_TEST_EMAIL' || action === 'RUN_EMAIL_PRODUCTION_QUEUE' || action === 'SEND_GMAIL_SELF_TEST' || action === 'RUN_GMAIL_PRODUCTION_QUEUE')
+          : ((action === 'SEND_REAL_TEST_EMAIL' || action === 'RUN_EMAIL_PRODUCTION_QUEUE' || action === 'RESUME_EMAIL_PRODUCTION_QUEUE' || action === 'SEND_GMAIL_SELF_TEST' || action === 'RUN_GMAIL_PRODUCTION_QUEUE')
             ? 45000
             : ((action === 'VERIFY_RECIPIENT_DOMAINS_DNS' || action === 'START_SECOND_WAVE') ? 30000 : 20000))))));
   const timeoutMs = Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : defaultTimeoutMs;
@@ -1780,10 +1780,10 @@ studioDebugLog('INFO', 'UI', 'STUDIO_BOOT', { hasChromeRuntime: Boolean(typeof c
       elapsedMs: wake?.elapsedMs || wake?.clientElapsedMs || null,
       reason: wake?.reason || wake?.error || null
     });
-    if (wake && wake.ok && wake.autoStarted) {
-      if (typeof checkCompanionStatus === 'function') checkCompanionStatus().catch(() => {});
+    if (wake && wake.ok) {
+      if (wake.autoStarted && typeof checkCompanionStatus === 'function') checkCompanionStatus().catch(() => {});
       if (typeof el === 'function' && el('btnRefreshCampaignProgress')) {
-        try { el('btnRefreshCampaignProgress').click(); } catch (_) {}
+        setTimeout(() => { try { el('btnRefreshCampaignProgress').click(); } catch (_) {} }, wake.autoStarted ? 150 : 600);
       }
     }
   } catch (_) {}
@@ -4436,11 +4436,62 @@ function createBuiltinRecipientManager() {
       renderProdRunOutcome(out, r, counts);
     };
   }
+  if (el('btnProdResume')) {
+    el('btnProdResume').onclick = async () => {
+      const pBox = el('prodPreflightStatus');
+      const prevProg = lastCampaignProgress;
+      const targetCampId = String(prevProg?.campaignId || getProdCampaignId() || 'default').trim();
+      if (targetCampId && el('prodCampaignIdInput') && el('prodCampaignIdInput').value.trim() !== targetCampId) {
+        el('prodCampaignIdInput').value = targetCampId;
+      }
+      if (prevProg && prevProg.resumableFromCheckpoint) {
+        if (pBox) {
+          pBox.className = 'status-box status-loading';
+          pBox.textContent = `⏳ 저장된 체크포인트에서 중단된 발송 재개 중 (캠페인: ${targetCampId}, 남은 대기 ${prevProg.remainingToSubmit || 0}건 · 기발송 자동 건너뜀)...`;
+        }
+        if (!livePollTimer) {
+          livePollTimer = setInterval(refreshCampaignProgress, 3000);
+          if (el('btnToggleLivePoll')) el('btnToggleLivePoll').textContent = '⏸️ 자동 폴링 중지';
+        }
+        const { sidecarPort, sidecarToken } = getSidecarConfig();
+        const r = await callBg({ action: 'RESUME_EMAIL_PRODUCTION_QUEUE', sidecarPort, sidecarToken, payload: {} });
+        const out = r?.data || null;
+        if (r?.ok && out && out.status === 'STARTED') {
+          studioDebugLog('INFO', 'PROD', 'PROD_SEND_RESUMED_CHECKPOINT', { campaignId: targetCampId, remaining: prevProg.remainingToSubmit || 0 });
+          bgQueueTrackingActive = true;
+          if (pBox) {
+            pBox.className = 'status-box status-loading';
+            pBox.textContent = [
+              `🚀 [중단된 발송 이어서 재개됨 — 남은 대기 ${prevProg.remainingToSubmit || 0}건]`,
+              `• 기발송 접수(ACCEPTED) ${prevProg.apiAccepted || 0}건은 멱등성 키로 자동 건너뛰고 남은 미발송 건만 안전 발송합니다.`,
+              `• 아래 실시간 모니터가 자동 갱신되며, 언제든 [⏹️ 운영 큐 중지]로 중단할 수 있습니다.`
+            ].join('\n');
+          }
+          refreshCampaignProgress();
+          return;
+        }
+        if (out && out.reason === 'NO_RESUME_CHECKPOINT' && el('btnProdSend')) {
+          el('btnProdSend').click();
+          return;
+        }
+        if (pBox) {
+          pBox.className = 'status-box status-blocked';
+          pBox.textContent = `🛑 [체크포인트 재개 차단] ${out?.koreanReason || out?.reason || r?.error || 'RESUME_FAILED'}`;
+        }
+        refreshCampaignProgress();
+        return;
+      }
+      if (el('btnProdSend')) {
+        el('btnProdSend').click();
+      }
+    };
+  }
   if (el('btnProdStop')) {
     el('btnProdStop').onclick = async () => {
       const pBox = el('prodPreflightStatus');
       const { sidecarPort, sidecarToken } = getSidecarConfig();
       const r = await callBg({ action: 'STOP_EMAIL_PRODUCTION_QUEUE', sidecarPort, sidecarToken, payload: {} });
+      bgQueueTrackingActive = false;
       if (pBox) {
         pBox.className = r?.ok ? 'status-box status-blocked' : 'status-box status-error';
         pBox.textContent = r?.ok ? '⏹️ 운영 발송 큐가 안전하게 중지되었습니다.' : `❌ 큐 중지 요청 실패: ${r?.error || '-'}`;
@@ -4452,6 +4503,21 @@ function createBuiltinRecipientManager() {
   let livePollTimer = null;
   let lastSyncDisplay = '-';
   let bgQueueTrackingActive = false;
+  let lastCampaignProgress = null;
+  function resolveTruthfulWorkerState(d) {
+    if (!d) return 'IDLE';
+    if (d.queueRunning) return 'SENDING';
+    if (d.workerState && ['SENDING', 'FINISHED', 'STOPPED', 'INTERRUPTED', 'READY', 'IDLE'].includes(String(d.workerState))) {
+      return String(d.workerState);
+    }
+    if (d.finishedAt) return 'FINISHED';
+    if (d.stopped) return 'STOPPED';
+    if (d.startedAt && !d.finishedAt && (Number(d.remainingToSubmit || 0) > 0 || Number(d.inFlight || 0) > 0)) {
+      return 'INTERRUPTED';
+    }
+    if (Number(d.remainingToSubmit || 0) > 0) return 'READY';
+    return 'IDLE';
+  }
   async function refreshCampaignProgress() {
     const sumBox = el('campaignMonitorSummary');
     const syncBadge = el('monitorSyncBadge');
@@ -4464,11 +4530,42 @@ function createBuiltinRecipientManager() {
       return;
     }
     const d = r.data;
+    lastCampaignProgress = d;
+    const workerState = resolveTruthfulWorkerState(d);
+    const remainingCnt = Number(d.remainingToSubmit || 0);
+    const acceptedCnt = Number(d.apiAccepted || 0);
+    const deliveredCnt = Number(d.delivered || 0);
+    const suppressedCnt = Number(d.suppressed || 0);
+    const pBox = el('prodPreflightStatus');
+
+    if (el('btnProdResume')) {
+      const showResume = !d.queueRunning && remainingCnt > 0 && (workerState === 'INTERRUPTED' || (workerState === 'STOPPED' && Boolean(d.startedAt)));
+      el('btnProdResume').style.display = showResume ? '' : 'none';
+      if (showResume) {
+        el('btnProdResume').textContent = `▶️ 중단된 발송 이어서 재개 (잔여 ${remainingCnt}건)`;
+      }
+    }
+
     if (d.queueRunning) {
       bgQueueTrackingActive = true;
+      if (!livePollTimer) {
+        livePollTimer = setInterval(refreshCampaignProgress, 3000);
+        if (el('btnToggleLivePoll')) el('btnToggleLivePoll').textContent = '⏸️ 자동 폴링 중지';
+      }
+      if (pBox) {
+        pBox.className = 'status-box status-loading';
+        const autoResumedLine = (d.lastAutoResumeStatus && d.lastAutoResumeStatus.resumed && d.lastAutoResumeStatus.trigger === 'AUTO_RESUME_ON_START')
+          ? [`• 🔄 Sidecar 재시작 후 자동 이어서 발송 재개됨 (현재 PID ${d.sidecarPid || '-'})`]
+          : [];
+        pBox.textContent = [
+          `🚀 [백그라운드 운영 발송 진행 중 — 남은 대기 ${remainingCnt}건 / API 접수 ${acceptedCnt}건 / 전달 확인 ${deliveredCnt}건]`,
+          ...autoResumedLine,
+          `• Sidecar(PID ${d.sidecarPid || '-'})에서 3회 자동 재시도·멱등성 키·550ms 페이싱으로 안전 발송 중입니다 (브라우저 타임아웃 없음).`,
+          `• 아래 실시간 모니터가 자동 갱신되며, 언제든 [⏹️ 운영 큐 중지]로 중단할 수 있습니다.`
+        ].join('\n');
+      }
     } else if (bgQueueTrackingActive && d.lastRunResult) {
       bgQueueTrackingActive = false;
-      const pBox = el('prodPreflightStatus');
       const out = d.lastRunResult;
       if (pBox) {
         if (out.ok === false || out.status === 'BLOCKED' || (out.status === 'STOPPED' && out.stopReason)) {
@@ -4495,39 +4592,73 @@ function createBuiltinRecipientManager() {
           ].join('\n');
         }
       }
+    } else if (workerState === 'INTERRUPTED') {
+      bgQueueTrackingActive = false;
+      if (pBox) {
+        pBox.className = 'status-box status-blocked';
+        const lastAliveNote = d.lastHeartbeatAt ? ` (마지막 활동: ${String(d.lastHeartbeatAt).replace('T', ' ').slice(0, 19)}Z)` : '';
+        pBox.textContent = [
+          `⚠️ [발송 워커 중단 감지 (INTERRUPTED) — 현재 백그라운드 발송이 실행 중이 아닙니다]`,
+          `• 캠페인 '${d.campaignId}': 기발송 접수(ACCEPTED) ${acceptedCnt}건 / 남은 미발송(PENDING) ${remainingCnt}건 / 제외 ${suppressedCnt}건${lastAliveNote}`,
+          `• 원인: 이전 Sidecar 프로세스가 업데이트·재시작·종료되어 워커가 중단되었습니다 (현재 Sidecar PID: ${d.sidecarPid || '-'}).`,
+          `• 안전한 이어서 발송: 위 [▶️ 중단된 발송 이어서 재개 (잔여 ${remainingCnt}건)] 또는 [🚀 대량발송 시작]을 클릭하면 이미 발송된 ${acceptedCnt}건은 멱등성 키로 자동 건너뛰고 남은 ${remainingCnt}건만 이어서 발송합니다.`
+        ].join('\n');
+      }
+    } else if (bgQueueTrackingActive) {
+      bgQueueTrackingActive = false;
+      if (pBox && workerState === 'FINISHED') {
+        pBox.className = 'status-box status-success';
+        pBox.textContent = `✅ [운영 발송 완료] 캠페인 '${d.campaignId}' — API 접수 ${acceptedCnt}건 / 전달 확인 ${deliveredCnt}건 / 남은 대기 0건`;
+      }
     }
     // Keep top queue badges synchronized with live queue completion state (prevent stale QUEUE READY badge)
     if (el('prodQueueBadge')) {
       if (d.queueRunning) {
-        el('prodQueueBadge').textContent = `🚀 SENDING — 남은 대기 ${d.remainingToSubmit || 0}건 / 접수 ${d.apiAccepted || 0}건`;
-      } else if ((d.remainingToSubmit || 0) === 0 && (d.apiAccepted || 0) > 0) {
-        el('prodQueueBadge').textContent = `✅ COMPLETED — ${d.apiAccepted} SENT (잔여 0건)`;
-      } else if ((d.remainingToSubmit || 0) > 0) {
-        el('prodQueueBadge').textContent = `🟢 QUEUE READY — ${d.remainingToSubmit} VERIFIED OPT-IN`;
+        el('prodQueueBadge').textContent = `🚀 SENDING — 남은 대기 ${remainingCnt}건 / 접수 ${acceptedCnt}건`;
+      } else if (workerState === 'INTERRUPTED') {
+        el('prodQueueBadge').textContent = `⚠️ INTERRUPTED — 잔여 ${remainingCnt}건 (이어서 재개 필요)`;
+      } else if (remainingCnt === 0 && acceptedCnt > 0) {
+        el('prodQueueBadge').textContent = `✅ COMPLETED — ${acceptedCnt} SENT (잔여 0건)`;
+      } else if (remainingCnt > 0) {
+        el('prodQueueBadge').textContent = `🟢 QUEUE READY — ${remainingCnt} VERIFIED OPT-IN`;
       }
     }
-    if (el('headerProdStateBadge') && !d.queueRunning && (d.remainingToSubmit || 0) === 0 && (d.apiAccepted || 0) > 0) {
-      el('headerProdStateBadge').textContent = `✅ 상용발송 완료 · 접수 ${d.apiAccepted}건 / 전달 ${d.delivered || 0}건`;
+    if (el('headerProdStateBadge') && !d.queueRunning && remainingCnt === 0 && acceptedCnt > 0) {
+      el('headerProdStateBadge').textContent = `✅ 상용발송 완료 · 접수 ${acceptedCnt}건 / 전달 ${deliveredCnt}건`;
+    } else if (el('headerProdStateBadge') && workerState === 'INTERRUPTED') {
+      el('headerProdStateBadge').textContent = `⚠️ 발송 중단 감지 · 접수 ${acceptedCnt}건 / 잔여 ${remainingCnt}건 (재개 필요)`;
     }
     lastSyncDisplay = d.lastSyncAt || d.updatedAt || new Date().toISOString();
     if (syncBadge) syncBadge.textContent = `동기화: ${d.syncStatus || 'OK'} (${lastSyncDisplay.slice(11, 19)}Z)`;
     if (el('progAcceptedBar')) el('progAcceptedBar').value = Math.min(100, Math.max(0, Number(d.acceptedPct || 0)));
-    if (el('progAcceptedText')) el('progAcceptedText').textContent = `${d.apiAccepted || 0} / ${d.target || 0} (${d.acceptedPct || 0}%)`;
+    if (el('progAcceptedText')) el('progAcceptedText').textContent = `${acceptedCnt} / ${d.target || 0} (${d.acceptedPct || 0}%)`;
     if (el('progDeliveredBar')) el('progDeliveredBar').value = Math.min(100, Math.max(0, Number(d.deliveredPct || 0)));
-    if (el('progDeliveredText')) el('progDeliveredText').textContent = `${d.delivered || 0} / ${d.target || 0} (${d.deliveredPct || 0}%)`;
+    if (el('progDeliveredText')) el('progDeliveredText').textContent = `${deliveredCnt} / ${d.target || 0} (${d.deliveredPct || 0}%)`;
     if (sumBox) {
       const errKeys = Object.entries(d.errorsSummary || {}).map(([k, v]) => `${k}: ${v}건`).join(', ');
       const supNote = d.providerSuppressed > 0 ? `, Resend차단=${d.providerSuppressed}` : '';
       const globalUnsubNote = (typeof d.remoteUnsubscribedTotal === 'number' && d.remoteUnsubscribedTotal > (d.unsubscribed || 0))
         ? ` / 전체누적 ${d.remoteUnsubscribedTotal}`
         : '';
-      sumBox.className = (d.failed > 0 || d.bounced > 0 || d.complained > 0 || d.unsubscribed > 0) ? 'status-box status-blocked' : 'status-box status-success';
+      const stateLabelMap = {
+        SENDING: `🚀 SENDING (실시간 발송 중 · PID ${d.sidecarPid || '-'})`,
+        FINISHED: '✅ FINISHED (발송 완료)',
+        STOPPED: '⏹️ STOPPED/PAUSED (중지됨)',
+        INTERRUPTED: `⚠️ INTERRUPTED (워커 중단됨 · 미발송 ${remainingCnt}건 — 이어서 재개 필요)`,
+        READY: `🟢 READY (발송 대기 ${remainingCnt}건)`,
+        IDLE: 'IDLE'
+      };
+      const statusLabel = stateLabelMap[workerState] || workerState;
+      sumBox.className = (workerState === 'INTERRUPTED')
+        ? 'status-box status-error'
+        : ((d.failed > 0 || d.bounced > 0 || d.complained > 0 || d.unsubscribed > 0) ? 'status-box status-blocked' : 'status-box status-success');
       sumBox.textContent = [
-        `📌 캠페인: ${d.campaignId} | 배치: ${d.batchId} | 상태: ${d.stopped ? 'STOPPED/PAUSED' : (d.finishedAt ? 'FINISHED' : 'ACTIVE')}`,
-        `• 대상(Target): ${d.target} | 미제출(Remaining): ${d.remainingToSubmit} | 발송중(In-Flight): ${d.inFlight}`,
-        `• API 접수(ACCEPTED): ${d.apiAccepted} | 전달 대기(Pending): ${d.deliveryPending} | 전달 확인(DELIVERED): ${d.delivered}`,
+        `📌 캠페인: ${d.campaignId} | 배치: ${d.batchId} | 상태: ${statusLabel}`,
+        `• 대상(Target): ${d.target} | 미제출(Remaining): ${remainingCnt} | 발송중(In-Flight): ${d.inFlight}`,
+        `• API 접수(ACCEPTED): ${acceptedCnt} | 전달 대기(Pending): ${d.deliveryPending} | 전달 확인(DELIVERED): ${deliveredCnt}`,
         `• 오픈(Unique): ${d.openedUnique} | 클릭(Unique): ${d.clickedUnique} | 반송(Bounce): ${d.bounced} (Hard=${d.bouncedHard}, Soft=${d.bouncedSoft}) | 스팸신고: ${d.complained}`,
-        `• 실패(FAILED): ${d.failed} | 제외/차단: ${d.suppressed} (수신거부 Unsub=${d.unsubscribed}${globalUnsubNote}${supNote})`,
+        `• 실패(FAILED): ${d.failed} | 제외/차단: ${suppressedCnt} (수신거부 Unsub=${d.unsubscribed}${globalUnsubNote}${supNote})`,
+        ...(workerState === 'INTERRUPTED' ? [`• 💡 조치: [▶️ 중단된 발송 이어서 재개] 또는 [🚀 대량발송 시작]을 누르면 기발송 ${acceptedCnt}건은 자동 건너뛰고 남은 ${remainingCnt}건만 이어서 발송합니다.`] : []),
         ...(errKeys ? [`• 실패 사유: ${errKeys}`] : [])
       ].join('\n');
     }

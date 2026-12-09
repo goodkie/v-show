@@ -5148,6 +5148,7 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
         case 'GET_EMAIL_PRODUCTION_PREFLIGHT':
         case 'SYNC_EMAIL_PRODUCTION_RECIPIENTS':
         case 'RUN_EMAIL_PRODUCTION_QUEUE':
+        case 'RESUME_EMAIL_PRODUCTION_QUEUE':
         case 'STOP_EMAIL_PRODUCTION_QUEUE':
         case 'SEND_REAL_TEST_EMAIL':
         case 'GET_REAL_EMAIL_STATUS':
@@ -5236,6 +5237,7 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                         GET_EMAIL_PRODUCTION_PREFLIGHT: '/email/production/preflight',
                         SYNC_EMAIL_PRODUCTION_RECIPIENTS: '/email/production/import',
                         RUN_EMAIL_PRODUCTION_QUEUE: '/email/production/queue/run',
+                        RESUME_EMAIL_PRODUCTION_QUEUE: '/email/production/queue/resume',
                         STOP_EMAIL_PRODUCTION_QUEUE: '/email/production/queue/stop',
                         SEND_REAL_TEST_EMAIL: '/email/production/real-test-send',
                         GET_REAL_EMAIL_STATUS: `/email/production/message-status?id=${encodeURIComponent(String(request.messageId || ''))}`,
@@ -5303,7 +5305,7 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                                 ? 45000
                                 : (request.action === 'PREPARE_GMAIL_QUEUE' || request.action === 'LIST_UPLOADED_EMAIL_IMAGES' || request.action === 'DELETE_UPLOADED_EMAIL_IMAGE'
                                     ? 45000
-                                    : ((request.action === 'SEND_REAL_TEST_EMAIL' || request.action === 'RUN_EMAIL_PRODUCTION_QUEUE' || request.action === 'SEND_GMAIL_SELF_TEST' || request.action === 'RUN_GMAIL_PRODUCTION_QUEUE')
+                                    : ((request.action === 'SEND_REAL_TEST_EMAIL' || request.action === 'RUN_EMAIL_PRODUCTION_QUEUE' || request.action === 'RESUME_EMAIL_PRODUCTION_QUEUE' || request.action === 'SEND_GMAIL_SELF_TEST' || request.action === 'RUN_GMAIL_PRODUCTION_QUEUE')
                                         ? 35000
                                         : ((request.action === 'VERIFY_RECIPIENT_DOMAINS_DNS' || request.action === 'START_SECOND_WAVE' || request.action === 'REQUEST_EMAIL_COPY_SUGGESTION') ? 25000 : 15000))))));
                     const doFetch = async (tok) => {
