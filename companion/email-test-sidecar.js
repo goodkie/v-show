@@ -1330,8 +1330,18 @@ class EmailTestSidecar {
               const unsubCfg = this.pipeline.getUnsubscribePublicConfig();
               const publicUnsubBase = String(unsubCfg?.publicBaseUrl || '').trim();
               if (!/^https:\/\/(?!127\.0\.0\.1|localhost\b)[a-z0-9.-]+\.[a-z]{2,}/i.test(publicUnsubBase)) {
+                this._recordDiag('WARN', 'REAL_TEST', 'BLOCKED_PUBLIC_HTTPS_UNSUBSCRIBE_REQUIRED', {
+                  unsubReason: unsubCfg?.reason || null,
+                  unsubStatus: unsubCfg?.status || null
+                });
                 res.writeHead(409, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: false, status: 'BLOCKED', reason: 'PUBLIC_HTTPS_UNSUBSCRIBE_REQUIRED' }));
+                res.end(JSON.stringify({
+                  ok: false,
+                  status: 'BLOCKED',
+                  reason: 'PUBLIC_HTTPS_UNSUBSCRIBE_REQUIRED',
+                  detail: unsubCfg?.reason || null,
+                  message: unsubCfg?.message || '공개 HTTPS 구독 취소 기본 URL 설정(.unsubscribe_config.json)이 없거나 NTFS ACL 검증에 실패했습니다. Email Studio 좌측 [⚙️ 공개 구독 취소 HTTPS 기본 URL 설정]에서 https://unsubscribe.vivpr.pro 를 다시 저장하거나 RC43 업데이트를 적용하세요.'
+                }));
                 return;
               }
               const syncTokenPath = path.join(this.stateDir, '.unsubscribe_sync_token');

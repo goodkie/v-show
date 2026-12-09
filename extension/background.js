@@ -979,6 +979,101 @@ const configureSidePanel = () => {
           .catch((error) => console.error("[SidePanel Error]", error));
     }
 };
+// [RC43 Single-Flight Native Token Pairing]
+// Deduplicates concurrent GET_SIDECAR_TOKEN requests per port so Studio boot (6-8 simultaneous
+// API calls) spawns at most ONE Native Messaging process instead of a 7x CPU/Defender storm.
+function pairEmailSidecarTokenSingleFlight(port = 18990, options = {}) {
+    const reqPort = Number(port);
+    const ctrlPort = (Number.isInteger(reqPort) && reqPort >= 1024 && reqPort <= 65535 && reqPort !== 18989 && reqPort !== 18988) ? reqPort : 18990;
+    const forceRefresh = Boolean(options && options.forceRefresh);
+    const ensureRunning = options && options.ensureRunning === false ? false : true;
+    const timeoutMs = Number.isFinite(options && options.timeoutMs) ? Number(options.timeoutMs) : 15000;
+
+    if (!forceRefresh && globalThis.__xpiderPairedSidecarToken) {
+        return Promise.resolve({
+            token: globalThis.__xpiderPairedSidecarToken,
+            source: 'memory_cache',
+            pairingError: null,
+            sidecarEnsure: null
+        });
+    }
+    if (typeof chrome === 'undefined' || !chrome.runtime || typeof chrome.runtime.sendNativeMessage !== 'function') {
+        return Promise.resolve({
+            token: null,
+            source: 'none',
+            pairingError: 'NATIVE_MESSAGING_API_UNAVAILABLE',
+            sidecarEnsure: null
+        });
+    }
+    if (!globalThis.__xpiderSidecarTokenPairPromises) {
+        globalThis.__xpiderSidecarTokenPairPromises = new Map();
+    }
+    const existing = globalThis.__xpiderSidecarTokenPairPromises.get(ctrlPort);
+    if (existing) {
+        return existing;
+    }
+
+    const promise = new Promise((resolve) => {
+        let settled = false;
+        const finish = (out) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            globalThis.__xpiderSidecarTokenPairPromises.delete(ctrlPort);
+            resolve(out);
+        };
+        const timer = setTimeout(() => {
+            finish({
+                token: null,
+                source: 'none',
+                pairingError: `NATIVE_HOST_TIMEOUT_${timeoutMs}MS`,
+                sidecarEnsure: null
+            });
+        }, timeoutMs);
+        try {
+            chrome.runtime.sendNativeMessage(
+                'com.xpider.email_sidecar',
+                { action: 'GET_SIDECAR_TOKEN', port: ctrlPort, ensureRunning },
+                (res) => {
+                    if (chrome.runtime && chrome.runtime.lastError) {
+                        return finish({
+                            token: null,
+                            source: 'none',
+                            pairingError: chrome.runtime.lastError.message || 'NATIVE_HOST_ERROR',
+                            sidecarEnsure: null
+                        });
+                    }
+                    if (res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
+                        globalThis.__xpiderPairedSidecarToken = res.token.trim();
+                        return finish({
+                            token: globalThis.__xpiderPairedSidecarToken,
+                            source: 'native_messaging',
+                            pairingError: null,
+                            sidecarEnsure: res.sidecarEnsure || null
+                        });
+                    }
+                    finish({
+                        token: null,
+                        source: 'none',
+                        pairingError: (res && (res.error || res.message)) || 'PAIRING_FAILED',
+                        sidecarEnsure: (res && res.sidecarEnsure) || null
+                    });
+                }
+            );
+        } catch (nmErr) {
+            finish({
+                token: null,
+                source: 'none',
+                pairingError: nmErr?.message || 'NATIVE_HOST_THROW',
+                sidecarEnsure: null
+            });
+        }
+    });
+    globalThis.__xpiderSidecarTokenPairPromises.set(ctrlPort, promise);
+    return promise;
+}
+globalThis.pairEmailSidecarTokenSingleFlight = pairEmailSidecarTokenSingleFlight;
+
 // [Email Sidecar 18990 Auto-Start — Isolated from Privacy Relay 18988/18989]
 // Automatically starts Email Sidecar (18990) when XPIDER starts, popup opens, or Email Studio opens.
 // Deduplicated per port so concurrent requests never spawn duplicate native host processes.
@@ -1015,39 +1110,16 @@ function ensureEmailSidecarStarted(port = 18990, trigger = 'auto') {
             };
             const first = await probeHealth(1500);
             if (first.alive) {
-                return { ok: true, alreadyRunning: true, autoStarted: false, port: ctrlPort, pid: first.json?.pid || null, trigger, elapsedMs: Date.now() - startedAt };
+                // [RC43] Pre-warm the single-flight token cache so Studio's immediate startup calls share 1 native read!
+                if (!globalThis.__xpiderPairedSidecarToken) {
+                    await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh: false, ensureRunning: false }).catch(() => null);
+                }
+                return { ok: true, alreadyRunning: true, autoStarted: false, port: ctrlPort, pid: first.json?.pid || null, tokenPaired: Boolean(globalThis.__xpiderPairedSidecarToken), trigger, elapsedMs: Date.now() - startedAt };
             }
             if (!chrome?.runtime?.sendNativeMessage) {
                 return { ok: false, reason: 'NATIVE_MESSAGING_API_UNAVAILABLE', port: ctrlPort, trigger, elapsedMs: Date.now() - startedAt };
             }
-            const nmRes = await new Promise((resolve) => {
-                let settled = false;
-                const timer = setTimeout(() => {
-                    if (settled) return;
-                    settled = true;
-                    resolve({ ok: false, error: 'NATIVE_HOST_TIMEOUT_10000MS' });
-                }, 10000);
-                try {
-                    chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN', port: ctrlPort, ensureRunning: true }, (res) => {
-                        if (settled) return;
-                        settled = true;
-                        clearTimeout(timer);
-                        if (chrome.runtime.lastError) {
-                            return resolve({ ok: false, error: chrome.runtime.lastError.message || 'NATIVE_HOST_ERROR' });
-                        }
-                        if (res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                            globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                        }
-                        resolve(res || { ok: false, error: 'EMPTY_NATIVE_RESPONSE' });
-                    });
-                } catch (e) {
-                    if (!settled) {
-                        settled = true;
-                        clearTimeout(timer);
-                        resolve({ ok: false, error: e?.message || 'NATIVE_HOST_THROW' });
-                    }
-                }
-            });
+            const nmRes = await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh: true, ensureRunning: true, timeoutMs: 15000 });
             const after = await probeHealth(2000);
             return {
                 ok: Boolean(after.alive),
@@ -1056,8 +1128,9 @@ function ensureEmailSidecarStarted(port = 18990, trigger = 'auto') {
                 launchMode: nmRes?.sidecarEnsure?.launchMode || null,
                 port: ctrlPort,
                 pid: after.json?.pid || nmRes?.sidecarEnsure?.pid || null,
+                tokenPaired: Boolean(globalThis.__xpiderPairedSidecarToken),
                 trigger,
-                ...(after.alive ? {} : { reason: nmRes?.sidecarEnsure?.reason || nmRes?.error || 'SIDECAR_START_FAILED' }),
+                ...(after.alive ? {} : { reason: nmRes?.sidecarEnsure?.reason || nmRes?.pairingError || 'SIDECAR_START_FAILED' }),
                 elapsedMs: Date.now() - startedAt
             };
         } catch (err) {
@@ -4925,22 +4998,9 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     try {
                         healthResp = await fetchHealth();
                     } catch (firstHealthErr) {
-                        // Auto-wake local Sidecar via Native Messaging Host if stopped (ECONNREFUSED)
+                        // Auto-wake local Sidecar via single-flight Native Messaging Host if stopped (ECONNREFUSED)
                         if (ctrlPort !== 18989 && chrome?.runtime?.sendNativeMessage) {
-                            await new Promise((resolve) => {
-                                let settled = false;
-                                const t = setTimeout(() => { if (!settled) { settled = true; resolve(); } }, 8000);
-                                chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN', port: ctrlPort, ensureRunning: true }, (res) => {
-                                    if (!settled) {
-                                        settled = true;
-                                        clearTimeout(t);
-                                        if (!chrome.runtime.lastError && res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                                            globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                                        }
-                                        resolve();
-                                    }
-                                });
-                            });
+                            await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh: true, ensureRunning: true });
                             healthResp = await fetchHealth();
                         } else {
                             throw firstHealthErr;
@@ -5162,48 +5222,10 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     let tokenSource = explicitToken ? 'explicit_input' : 'none';
                     let nativePairingError = null;
                     const pairTok = async (forceRefresh = false) => {
-                        if (!forceRefresh && globalThis.__xpiderPairedSidecarToken) {
-                            tokenSource = 'memory_cache';
-                            return globalThis.__xpiderPairedSidecarToken;
-                        }
-                        if (!chrome?.runtime?.sendNativeMessage) {
-                            nativePairingError = 'NATIVE_MESSAGING_API_UNAVAILABLE';
-                            return null;
-                        }
-                        return await new Promise((resolve) => {
-                            let settled = false;
-                            const timer = setTimeout(() => {
-                                if (settled) return;
-                                settled = true;
-                                nativePairingError = 'NATIVE_HOST_TIMEOUT_8000MS';
-                                resolve(null);
-                            }, 8000);
-                            try {
-                                chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN', port: ctrlPort, ensureRunning: true }, (res) => {
-                                    if (settled) return;
-                                    settled = true;
-                                    clearTimeout(timer);
-                                    if (chrome.runtime.lastError) {
-                                        nativePairingError = chrome.runtime.lastError.message || 'NATIVE_HOST_ERROR';
-                                        return resolve(null);
-                                    }
-                                    if (res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                                        globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                                        tokenSource = 'native_messaging';
-                                        return resolve(globalThis.__xpiderPairedSidecarToken);
-                                    }
-                                    nativePairingError = (res && (res.error || res.message)) || 'PAIRING_FAILED';
-                                    resolve(null);
-                                });
-                            } catch (nmErr) {
-                                if (!settled) {
-                                    settled = true;
-                                    clearTimeout(timer);
-                                    nativePairingError = nmErr?.message || 'NATIVE_HOST_THROW';
-                                    resolve(null);
-                                }
-                            }
-                        });
+                        const r = await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh, ensureRunning: true });
+                        tokenSource = r.source || 'none';
+                        nativePairingError = r.pairingError || null;
+                        return r.token || null;
                     };
                     let token = explicitToken || await pairTok(false);
                     const isPost = request.action === 'SYNC_EMAIL_PRODUCTION_RECIPIENTS' || request.action === 'RUN_EMAIL_PRODUCTION_QUEUE' || request.action === 'STOP_EMAIL_PRODUCTION_QUEUE' || request.action === 'SEND_REAL_TEST_EMAIL' || request.action === 'RECONCILE_CAMPAIGN_RESEND' || request.action === 'PREVIEW_SECOND_WAVE' || request.action === 'START_SECOND_WAVE' || request.action === 'SAVE_GEMINI_COPY_API_KEY' || request.action === 'TEST_GEMINI_COPY_CONNECTION' || request.action === 'REQUEST_EMAIL_COPY_SUGGESTION' || request.action === 'VERIFY_RECIPIENT_DOMAINS_DNS' || request.action === 'SAVE_IMAGE_HOST_CONFIG' || request.action === 'UPLOAD_EMAIL_IMAGE' || request.action === 'DELETE_UPLOADED_EMAIL_IMAGE' || request.action === 'SAVE_UNSUBSCRIBE_CONFIG' || request.action === 'SAVE_GMAIL_OAUTH_CLIENT' || request.action === 'START_GMAIL_OAUTH' || request.action === 'UPDATE_GMAIL_ACCOUNT' || request.action === 'DISCONNECT_GMAIL_ACCOUNT' || request.action === 'SEND_GMAIL_SELF_TEST' || request.action === 'PREPARE_GMAIL_QUEUE' || request.action === 'RUN_GMAIL_PRODUCTION_QUEUE' || request.action === 'STOP_GMAIL_PRODUCTION_QUEUE' || request.action === 'CHECK_GMAIL_HYGIENE' || request.action === 'OPTIMIZE_GMAIL_DELIVERABILITY' || request.action === 'OPTIMIZE_EMAIL_DELIVERABILITY' || request.action === 'SAVE_GMAIL_DOMAIN_CONFIG' || request.action === 'CHECK_GMAIL_DOMAIN_ALIGNMENT' || request.action === 'SAVE_FULL_CAMPAIGN' || request.action === 'DELETE_SAVED_CAMPAIGN' || request.action === 'SAVE_GMAIL_WEB_COMPOSE_ACCOUNT' || request.action === 'DELETE_GMAIL_WEB_COMPOSE_ACCOUNT' || request.action === 'PREPARE_GMAIL_WEB_COMPOSE_QUEUE' || request.action === 'NEXT_GMAIL_WEB_COMPOSE_BATCH' || request.action === 'MARK_GMAIL_WEB_COMPOSE_ITEM' || request.action === 'PAUSE_GMAIL_WEB_COMPOSE_QUEUE' || request.action === 'REMOVE_GMAIL_WEB_COMPOSE_ITEM' || request.action === 'RESET_GMAIL_WEB_COMPOSE_HISTORY' || request.action === 'INSTALL_APP_UPDATE' || request.action === 'GRAND_RESET_EMAIL_STUDIO';
@@ -5418,22 +5440,9 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     try {
                         healthResp = await fetchHealth();
                     } catch (firstHealthErr) {
-                        // Auto-wake local Sidecar via Native Messaging Host if stopped (ECONNREFUSED)
+                        // Auto-wake local Sidecar via single-flight Native Messaging Host if stopped (ECONNREFUSED)
                         if (ctrlPort !== 18989 && chrome?.runtime?.sendNativeMessage) {
-                            await new Promise((resolve) => {
-                                let settled = false;
-                                const t = setTimeout(() => { if (!settled) { settled = true; resolve(); } }, 8000);
-                                chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN', port: ctrlPort, ensureRunning: true }, (res) => {
-                                    if (!settled) {
-                                        settled = true;
-                                        clearTimeout(t);
-                                        if (!chrome.runtime.lastError && res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                                            globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                                        }
-                                        resolve();
-                                    }
-                                });
-                            });
+                            await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh: true, ensureRunning: true });
                             healthResp = await fetchHealth();
                         } else {
                             throw firstHealthErr;
@@ -5473,33 +5482,8 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
 
                     const explicitToken = (typeof request.sidecarToken === 'string' && request.sidecarToken.trim()) ? request.sidecarToken.trim() : null;
                     const pairNativeToken = async (forceRefresh = false) => {
-                        if (!forceRefresh && globalThis.__xpiderPairedSidecarToken) {
-                            return { token: globalThis.__xpiderPairedSidecarToken, source: 'memory_cache', pairingError: null };
-                        }
-                        if (!chrome?.runtime?.sendNativeMessage) {
-                            return { token: null, source: null, pairingError: 'NATIVE_MESSAGING_API_UNAVAILABLE' };
-                        }
-                        return await new Promise((resolve) => {
-                            let settled = false;
-                            const timer = setTimeout(() => {
-                                if (settled) return;
-                                settled = true;
-                                resolve({ token: null, source: null, pairingError: 'NATIVE_HOST_TIMEOUT_5000MS' });
-                            }, 5000);
-                            chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN' }, (res) => {
-                                if (settled) return;
-                                settled = true;
-                                clearTimeout(timer);
-                                if (chrome.runtime.lastError) {
-                                    return resolve({ token: null, source: null, pairingError: chrome.runtime.lastError.message || 'NATIVE_HOST_UNAVAILABLE' });
-                                }
-                                if (res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                                    globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                                    return resolve({ token: globalThis.__xpiderPairedSidecarToken, source: 'native_messaging', pairingError: null });
-                                }
-                                return resolve({ token: null, source: null, pairingError: (res && (res.error || res.message)) || 'PAIRING_FAILED' });
-                            });
-                        });
+                        const r = await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh, ensureRunning: false });
+                        return { token: r.token, source: r.source === 'none' ? null : r.source, pairingError: r.pairingError };
                     };
 
                     let pairingError = null;
@@ -5627,22 +5611,9 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     try {
                         healthResp = await fetchHealth();
                     } catch (firstHealthErr) {
-                        // Auto-wake local Sidecar via Native Messaging Host if stopped (ECONNREFUSED)
+                        // Auto-wake local Sidecar via single-flight Native Messaging Host if stopped (ECONNREFUSED)
                         if (ctrlPort !== 18989 && chrome?.runtime?.sendNativeMessage) {
-                            await new Promise((resolve) => {
-                                let settled = false;
-                                const t = setTimeout(() => { if (!settled) { settled = true; resolve(); } }, 8000);
-                                chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN', port: ctrlPort, ensureRunning: true }, (res) => {
-                                    if (!settled) {
-                                        settled = true;
-                                        clearTimeout(t);
-                                        if (!chrome.runtime.lastError && res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                                            globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                                        }
-                                        resolve();
-                                    }
-                                });
-                            });
+                            await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh: true, ensureRunning: true });
                             healthResp = await fetchHealth();
                         } else {
                             throw firstHealthErr;
@@ -5679,17 +5650,8 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
 
                     const explicitToken = (typeof request.sidecarToken === 'string' && request.sidecarToken.trim()) ? request.sidecarToken.trim() : null;
                     const pairNativeSendToken = async (forceRefresh = false) => {
-                        if (!forceRefresh && globalThis.__xpiderPairedSidecarToken) return globalThis.__xpiderPairedSidecarToken;
-                        if (!chrome?.runtime?.sendNativeMessage) return null;
-                        return await new Promise((resolve) => {
-                            chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN' }, (res) => {
-                                if (!chrome.runtime.lastError && res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                                    globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                                    return resolve(globalThis.__xpiderPairedSidecarToken);
-                                }
-                                resolve(null);
-                            });
-                        });
+                        const r = await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh, ensureRunning: false });
+                        return r.token || null;
                     };
 
                     let token = explicitToken;
@@ -5800,17 +5762,8 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                 try {
                     const explicitToken = (typeof request.sidecarToken === 'string' && request.sidecarToken.trim()) ? request.sidecarToken.trim() : null;
                     const pairNativeLedgerToken = async (forceRefresh = false) => {
-                        if (!forceRefresh && globalThis.__xpiderPairedSidecarToken) return globalThis.__xpiderPairedSidecarToken;
-                        if (!chrome?.runtime?.sendNativeMessage) return null;
-                        return await new Promise((resolve) => {
-                            chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN' }, (res) => {
-                                if (!chrome.runtime.lastError && res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                                    globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                                    return resolve(globalThis.__xpiderPairedSidecarToken);
-                                }
-                                resolve(null);
-                            });
-                        });
+                        const r = await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh, ensureRunning: false });
+                        return r.token || null;
                     };
                     let token = explicitToken || await pairNativeLedgerToken(false);
                     const hc = await fetch(`http://127.0.0.1:${ctrlPort}/health`, { method: 'GET' });
@@ -11811,33 +11764,8 @@ async function callLocalEmailSidecarForUpdater(action, { port = 18990, payload =
         ]);
     }
     const pairTok = async (forceRefresh = false) => {
-        if (!forceRefresh && globalThis.__xpiderPairedSidecarToken) {
-            return globalThis.__xpiderPairedSidecarToken;
-        }
-        if (typeof chrome === 'undefined' || !chrome.runtime || typeof chrome.runtime.sendNativeMessage !== 'function') {
-            return null;
-        }
-        return await new Promise((resolve) => {
-            let settled = false;
-            const timer = setTimeout(() => {
-                if (!settled) { settled = true; resolve(null); }
-            }, 6000);
-            try {
-                chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN', port: ctrlPort, ensureRunning: true }, (res) => {
-                    if (settled) return;
-                    settled = true;
-                    clearTimeout(timer);
-                    if (chrome.runtime && chrome.runtime.lastError) return resolve(null);
-                    if (res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                        globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                        return resolve(globalThis.__xpiderPairedSidecarToken);
-                    }
-                    resolve(null);
-                });
-            } catch (_) {
-                if (!settled) { settled = true; clearTimeout(timer); resolve(null); }
-            }
-        });
+        const r = await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh, ensureRunning: true });
+        return r.token || null;
     };
     let token = await pairTok(false);
     const url = `http://127.0.0.1:${ctrlPort}${spec.path}`;

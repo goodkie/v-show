@@ -1770,7 +1770,7 @@ studioDebugLog('INFO', 'UI', 'STUDIO_BOOT', { hasChromeRuntime: Boolean(typeof c
 (async () => {
   try {
     const { sidecarPort } = getSidecarConfig();
-    const wake = await callBg({ action: 'ENSURE_EMAIL_SIDECAR_RUNNING', sidecarPort, trigger: 'studio_open' }, { timeoutMs: 12000 });
+    const wake = await callBg({ action: 'ENSURE_EMAIL_SIDECAR_RUNNING', sidecarPort, trigger: 'studio_open' }, { timeoutMs: 18000 });
     studioDebugLog(wake && wake.ok ? 'INFO' : 'WARN', 'SIDECAR', 'AUTO_ENSURE_ON_STUDIO_OPEN', {
       ok: Boolean(wake?.ok),
       alreadyRunning: Boolean(wake?.alreadyRunning),
@@ -2409,11 +2409,13 @@ if (el('btnRealTestSend')) {
         const reason = r?.data?.reason || r?.error || 'UNKNOWN';
         const timingTxt = r?.data?.stepTimings ? ` | 단계시간: ${JSON.stringify(r.data.stepTimings)}` : '';
         const detailTxt = r?.data?.detail ? ` (${r.data.detail})` : '';
+        const msgTxt = r?.data?.message ? String(r.data.message) : '';
         const elapsedTxt = r?.clientElapsedMs ? `${r.clientElapsedMs}ms` : '-';
         studioDebugLog('ERROR', 'SEND', 'REAL_TEST_FAILED', {
           httpStatus: r?.httpStatus || null,
           reason,
           detail: r?.data?.detail || null,
+          message: msgTxt || null,
           stepTimings: r?.data?.stepTimings || null,
           timedOut: Boolean(r?.timedOut),
           debugTrace: r?.debugTrace || null
@@ -2422,6 +2424,7 @@ if (el('btnRealTestSend')) {
           box.className = reason === 'HIGH_SPAM_RISK_BLOCKED' ? 'status-box status-blocked' : 'status-box status-error';
           box.textContent = [
             `❌ 실제 테스트 발송 실패 (HTTP ${r?.httpStatus || '-'} · ${elapsedTxt}): ${reason}${detailTxt}`,
+            ...(msgTxt ? [`• 원인: ${msgTxt}`] : []),
             ...(timingTxt ? [`•${timingTxt}`] : []),
             ...(reason === 'HIGH_SPAM_RISK_BLOCKED'
               ? ['• 조치: 좌측 [🛡️ 통합 스팸방지 자동·반자동 적용 & 체크리스트]에서 고위험 원인을 교정한 뒤 다시 발송하세요.']
@@ -6487,7 +6490,7 @@ function createBuiltinRecipientManager() {
     try {
       if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
         const { sidecarPort, sidecarToken } = getSidecarConfig();
-        const r = await callBg({ action: 'LIST_SAVED_CAMPAIGNS', sidecarPort, sidecarToken }, { timeoutMs: 4000 });
+        const r = await callBg({ action: 'LIST_SAVED_CAMPAIGNS', sidecarPort, sidecarToken }, { timeoutMs: 20000 });
         if (r?.ok && Array.isArray(r.data?.campaigns)) {
           const byId = new Map();
           for (const c of r.data.campaigns) if (c && c.id) byId.set(c.id, c);
@@ -6992,7 +6995,7 @@ function createBuiltinRecipientManager() {
   async function refreshGmailWebComposeStatus() {
     try {
       const { sidecarPort, sidecarToken } = getSidecarConfig();
-      const r = await callBg({ action: 'GET_GMAIL_WEB_COMPOSE_STATUS', sidecarPort, sidecarToken }, { timeoutMs: 6000 });
+      const r = await callBg({ action: 'GET_GMAIL_WEB_COMPOSE_STATUS', sidecarPort, sidecarToken }, { timeoutMs: 20000 });
       if (r?.ok && r.data?.ok) renderWebComposeStatus(r.data);
     } catch (_) {}
   }

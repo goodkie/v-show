@@ -309,6 +309,35 @@ namespace XpiderSetup
                         }
                     }
                 }
+                else
+                {
+                    // [RC43] Even on clean Public updates (no bundled seed), tighten/repair any inherited NTFS ACLs
+                    // on existing Sidecar config files left by earlier installers (e.g. .unsubscribe_config.json).
+                    string repairScript = Path.Combine(installDir, "companion", "xpider-personal-migration.js");
+                    if (File.Exists(repairScript) && Directory.Exists(stateDir))
+                    {
+                        try
+                        {
+                            ProcessStartInfo rpsi = new ProcessStartInfo
+                            {
+                                FileName = nodeExe,
+                                Arguments = "\"" + repairScript + "\" --repair-acls --target-state-dir \"" + stateDir + "\"",
+                                UseShellExecute = false,
+                                RedirectStandardOutput = true,
+                                RedirectStandardError = true,
+                                CreateNoWindow = true
+                            };
+                            using (Process rp = Process.Start(rpsi))
+                            {
+                                string rOut = rp.StandardOutput.ReadToEnd();
+                                rp.WaitForExit(20000);
+                                foreach (string line in rOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                                    log("[ACL_REPAIR] " + line);
+                            }
+                        }
+                        catch { }
+                    }
+                }
             }
 
             // Write native host wrappers in stateDir\native_host pointing strictly to install-relative runtime\node.exe

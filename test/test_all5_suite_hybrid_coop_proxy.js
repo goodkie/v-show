@@ -1851,6 +1851,124 @@ async function main() {
     }
   });
 
+  // TEST 23: RC43 Personal Seed NTFS ACL Completeness & Self-Heal, DACL Cache Tamper Invalidation, and Single-Flight Native Pairing
+  await runTest('23. RC43 All portable seed files hardened with NTFS ACLs, existing inherited ACLs self-heal, DACL cache invalidates on tamper, and 7x boot pairing collapses to 1', async () => {
+    const { PORTABLE_TEXT_FILES, SENSITIVE_ACL_FILES, repairSidecarFileAcls, packPersonalSeed, applyPersonalSeed } =
+      require(path.join(ROOT, 'companion', 'xpider-personal-migration.js'));
+    const { verifyWindowsDacl, writeProtectedSecretFile } =
+      require(path.join(ROOT, 'companion', 'email-test-sidecar-set-key.js'));
+    const { EmailProductionPipeline } =
+      require(path.join(ROOT, 'companion', 'email-production-pipeline.js'));
+    const { execFileSync } = require('node:child_process');
+
+    // 1. Every single PORTABLE_TEXT_FILES item MUST be in SENSITIVE_ACL_FILES
+    for (const f of PORTABLE_TEXT_FILES) {
+      assert.strictEqual(SENSITIVE_ACL_FILES.has(f), true, `Missing from SENSITIVE_ACL_FILES: ${f}`);
+    }
+    const setupCs = fs.readFileSync(SETUP_CS_PATH, 'utf8');
+    assert.strictEqual(setupCs.includes('--repair-acls'), true, 'XpiderSetup.cs must run --repair-acls on Public updates too');
+
+    // 2. Real Windows NTFS ACL self-heal & cache tamper invalidation
+    if (process.platform === 'win32' && process.env.USERNAME) {
+      const tmpAcl = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc43_acl_'));
+      const srcDir = path.join(tmpAcl, 'src');
+      const dstDir = path.join(tmpAcl, 'dst');
+      const seedBin = path.join(tmpAcl, 'seed.bin');
+      fs.mkdirSync(srcDir, { recursive: true });
+      fs.mkdirSync(dstDir, { recursive: true });
+      try {
+        const unsubJson = JSON.stringify({ publicBaseUrl: 'https://unsubscribe.vivpr.pro', updatedAt: new Date().toISOString() }, null, 2) + '\n';
+        const savedJson = JSON.stringify({ schemaVersion: 'xpider-full-campaign-store-v1', updatedAt: new Date().toISOString(), campaigns: [] }, null, 2) + '\n';
+        fs.writeFileSync(path.join(srcDir, '.unsubscribe_config.json'), unsubJson, 'utf8');
+        fs.writeFileSync(path.join(srcDir, '.email_saved_campaigns.json'), savedJson, 'utf8');
+
+        // Reproduce exact RC41/RC42 bug on dstDir: pre-existing .unsubscribe_config.json with inherited/broad NTFS ACLs
+        const brokenUnsub = path.join(dstDir, '.unsubscribe_config.json');
+        fs.writeFileSync(brokenUnsub, unsubJson, 'utf8');
+        execFileSync('icacls', [brokenUnsub, '/inheritance:e', '/grant', 'Users:(R)'], { stdio: 'pipe' });
+        const pipePre = new EmailProductionPipeline({ stateDir: dstDir, trustedTestMode: false });
+        const cfgPre = pipePre.getUnsubscribePublicConfig();
+        assert.strictEqual(cfgPre.configured, false, 'Inherited NTFS ACL must fail closed before repair');
+        assert.strictEqual(cfgPre.reason, 'UNSUBSCRIBE_CONFIG_ACL_INVALID');
+
+        // Apply personal seed with overwriteExisting=false: MUST repair broken ACL in place AND write new saved campaigns securely!
+        packPersonalSeed({ sourceStateDir: srcDir, outSeedPath: seedBin });
+        const applied = applyPersonalSeed({
+          seedPath: seedBin,
+          targetStateDir: dstDir,
+          overwriteExisting: false,
+          trustedTestMode: false
+        });
+        assert.strictEqual(applied.applied.includes('.unsubscribe_config.json(acl-repaired)'), true, `Expected acl-repaired, got: ${applied.applied.join(', ')}`);
+        assert.strictEqual(applied.applied.includes('.email_saved_campaigns.json'), true);
+
+        const cfgPost = pipePre.getUnsubscribePublicConfig();
+        assert.strictEqual(cfgPost.configured, true, 'Repaired .unsubscribe_config.json must immediately pass verifyWindowsDacl');
+        assert.strictEqual(cfgPost.publicBaseUrl, 'https://unsubscribe.vivpr.pro');
+        assert.strictEqual(verifyWindowsDacl(path.join(dstDir, '.email_saved_campaigns.json'), process.env.USERNAME), true);
+
+        // Standalone repairSidecarFileAcls (used by Public GitHub updater)
+        const brokenStandalone = path.join(dstDir, '.gmail_domain_config.json');
+        fs.writeFileSync(brokenStandalone, '{"domain":"vivpr.pro"}\n', 'utf8');
+        execFileSync('icacls', [brokenStandalone, '/inheritance:e', '/grant', 'Users:(R)'], { stdio: 'pipe' });
+        const rep = repairSidecarFileAcls({ targetStateDir: dstDir, trustedTestMode: false });
+        assert.strictEqual(rep.ok, true);
+        assert.strictEqual(rep.repaired.includes('.gmail_domain_config.json'), true);
+        assert.strictEqual(verifyWindowsDacl(brokenStandalone, process.env.USERNAME), true);
+
+        // DACL positive cache MUST immediately invalidate if NTFS ACL is tampered with!
+        const tamperFile = path.join(tmpAcl, 'tamper_test.json');
+        writeProtectedSecretFile(tamperFile, '{"ok":true}\n');
+        assert.strictEqual(verifyWindowsDacl(tamperFile, process.env.USERNAME), true);
+        assert.strictEqual(verifyWindowsDacl(tamperFile, process.env.USERNAME), true); // cache hit
+        await new Promise(r => setTimeout(r, 40));
+        execFileSync('icacls', [tamperFile, '/grant', 'Users:(R)'], { stdio: 'pipe' });
+        assert.throws(() => verifyWindowsDacl(tamperFile, process.env.USERNAME), /DACL_VERIFICATION_FAILED/);
+      } finally {
+        fs.rmSync(tmpAcl, { recursive: true, force: true });
+      }
+    }
+
+    // 3. Single-flight Native Messaging pairing: 7 concurrent callers MUST spawn exactly 1 sendNativeMessage!
+    const bgSrc = fs.readFileSync(path.join(ROOT, 'extension', 'background.js'), 'utf8');
+    assert.strictEqual(bgSrc.includes('function pairEmailSidecarTokenSingleFlight'), true);
+    const fnStart = bgSrc.indexOf('function pairEmailSidecarTokenSingleFlight');
+    const fnEnd = bgSrc.indexOf('globalThis.pairEmailSidecarTokenSingleFlight = pairEmailSidecarTokenSingleFlight;');
+    assert.ok(fnStart > 0 && fnEnd > fnStart, 'Unable to isolate pairEmailSidecarTokenSingleFlight');
+    let nativeCalls = 0;
+    const sb = {
+      globalThis: null,
+      Map,
+      Promise,
+      Number,
+      Boolean,
+      setTimeout,
+      clearTimeout,
+      chrome: {
+        runtime: {
+          lastError: null,
+          sendNativeMessage: (host, msg, cb) => {
+            nativeCalls++;
+            setTimeout(() => cb({ ok: true, token: 'rc43_single_flight_paired_token_123456' }), 35);
+          }
+        }
+      }
+    };
+    sb.globalThis = sb;
+    vm.runInNewContext(bgSrc.slice(fnStart, fnEnd + 82), sb, { filename: 'rc43_single_flight.js' });
+    const results7 = await Promise.all(
+      Array.from({ length: 7 }, () => sb.pairEmailSidecarTokenSingleFlight(18990, { forceRefresh: false, ensureRunning: true }))
+    );
+    assert.strictEqual(nativeCalls, 1, `Expected exactly 1 native host spawn for 7 concurrent calls, got ${nativeCalls}`);
+    for (const r of results7) {
+      assert.strictEqual(r.token, 'rc43_single_flight_paired_token_123456');
+    }
+    // 8th call hits memory_cache with 0 additional native calls
+    const r8 = await sb.pairEmailSidecarTokenSingleFlight(18990, { forceRefresh: false });
+    assert.strictEqual(nativeCalls, 1);
+    assert.strictEqual(r8.source, 'memory_cache');
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

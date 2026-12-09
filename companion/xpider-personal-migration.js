@@ -19,7 +19,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const winsec = require('./winsec');
-const { writeProtectedSecretFile } = require('./email-test-sidecar-set-key');
+const { writeProtectedSecretFile, verifyWindowsDacl } = require('./email-test-sidecar-set-key');
 
 const SEED_SCHEMA_VERSION = 'xpider-personal-local-seed-v1';
 
@@ -43,11 +43,47 @@ const SENSITIVE_ACL_FILES = new Set([
   '.resend_webhook_secret',
   '.ai_copy_api_key',
   '.image_host_config.json',
+  '.unsubscribe_config.json',
   '.unsubscribe_sync_token',
   '.email_pipeline_hmac_secret',
+  '.gmail_domain_config.json',
+  '.gmail_domain_caps.json',
+  '.gmail_web_compose_state.json',
+  '.suppressed_recipient_hashes.json',
+  '.email_saved_campaigns.json',
   '.gmail_oauth_client.dpapi.json',
   '.gmail_accounts_vault.dpapi.json'
 ]);
+
+function repairSidecarFileAcls({ targetStateDir, trustedTestMode = false } = {}) {
+  const repaired = [];
+  const verified = [];
+  const failed = [];
+  if (!targetStateDir || !fs.existsSync(targetStateDir)) {
+    return { ok: true, repaired, verified, failed };
+  }
+  if (trustedTestMode || process.platform !== 'win32' || !process.env.USERNAME) {
+    return { ok: true, repaired, verified, failed };
+  }
+  const username = process.env.USERNAME;
+  for (const fname of SENSITIVE_ACL_FILES) {
+    const fp = path.join(targetStateDir, fname);
+    if (!fs.existsSync(fp)) continue;
+    try {
+      verifyWindowsDacl(fp, username);
+      verified.push(fname);
+    } catch (_) {
+      try {
+        const raw = fs.readFileSync(fp, 'utf8');
+        writeProtectedSecretFile(fp, raw);
+        repaired.push(fname);
+      } catch (repairErr) {
+        failed.push({ file: fname, error: repairErr.message });
+      }
+    }
+  }
+  return { ok: failed.length === 0, repaired, verified, failed };
+}
 
 function defaultCryptoBox() {
   return {
@@ -311,7 +347,18 @@ function applyPersonalSeed({
     if (typeof files[fname] !== 'string' || !files[fname]) continue;
     const destPath = path.join(targetStateDir, fname);
     if (!overwriteExisting && fs.existsSync(destPath)) {
-      skippedExisting.push(fname);
+      if (SENSITIVE_ACL_FILES.has(fname) && !trustedTestMode && process.platform === 'win32' && process.env.USERNAME) {
+        try {
+          verifyWindowsDacl(destPath, process.env.USERNAME);
+          skippedExisting.push(fname);
+        } catch (_) {
+          const existingContent = fs.readFileSync(destPath, 'utf8');
+          writeProtectedSecretFile(destPath, existingContent);
+          applied.push(`${fname}(acl-repaired)`);
+        }
+      } else {
+        skippedExisting.push(fname);
+      }
       continue;
     }
     writeFileSafe(destPath, files[fname], SENSITIVE_ACL_FILES.has(fname));
@@ -539,7 +586,15 @@ if (require.main === module) {
       if (res.skippedExisting.length) console.log(`SKIPPED=${res.skippedExisting.join(', ')}`);
       process.exit(0);
     }
-    console.error('USAGE: node xpider-personal-migration.js --pack-seed --source-state-dir <dir> --out <file> | --apply-seed --seed <file> --target-state-dir <dir> [--overwrite] [--delete-after]');
+    if (args.includes('--repair-acls')) {
+      const targetDir = getArg('--target-state-dir') || path.join(process.env.LOCALAPPDATA || '', 'XPIDER', 'Sidecar');
+      const res = repairSidecarFileAcls({ targetStateDir: targetDir });
+      console.log(`SIDECAR_ACLS_CHECKED verified=${res.verified.length} repaired=${res.repaired.length} failed=${res.failed.length}`);
+      if (res.repaired.length) console.log(`REPAIRED=${res.repaired.join(', ')}`);
+      if (res.failed.length) console.log(`FAILED=${res.failed.map(f => `${f.file}:${f.error}`).join('; ')}`);
+      process.exit(res.ok ? 0 : 1);
+    }
+    console.error('USAGE: node xpider-personal-migration.js --pack-seed --source-state-dir <dir> --out <file> | --apply-seed --seed <file> --target-state-dir <dir> [--overwrite] [--delete-after] | --repair-acls --target-state-dir <dir>');
     process.exit(1);
   } catch (err) {
     console.error(`[XPIDER_MIGRATION_ERROR] ${err.message}`);
@@ -550,6 +605,8 @@ if (require.main === module) {
 module.exports = {
   SEED_SCHEMA_VERSION,
   PORTABLE_TEXT_FILES,
+  SENSITIVE_ACL_FILES,
+  repairSidecarFileAcls,
   packPersonalSeed,
   applyPersonalSeed
 };
