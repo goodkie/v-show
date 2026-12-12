@@ -1158,10 +1158,10 @@
                                                 </label>
                                                 <span id="residential-proxy-state-badge" style="font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 3px; background: rgba(148,163,184,0.15); color: #94a3b8;">RESIDENTIAL: CHECKING</span>
                                             </div>
-                                            <!-- [RC47] 1-Click 2nd-Layer Provider Quick Switcher -->
-                                            <div style="display: flex; align-items: center; gap: 4px; margin-top: 5px;">
+                                            <!-- [RC47] 1-Click 2nd-Layer Provider Quick Switcher (Zero Horizontal Overflow on Narrow Side Panel) -->
+                                            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 5px; max-width: 100%; box-sizing: border-box;">
                                                 <span style="font-size: 9px; color: #cbd5e1; font-weight: 700; flex-shrink: 0;">공급자:</span>
-                                                <select id="res-provider-quick-select" style="flex: 1; font-size: 9px; padding: 2px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 3px; cursor: pointer;">
+                                                <select id="res-provider-quick-select" style="flex: 1 1 120px; min-width: 0; max-width: 100%; font-size: 9px; padding: 2px 4px; background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 3px; cursor: pointer; text-overflow: ellipsis;">
                                                     <option value="decodo">Decodo (Smartproxy)</option>
                                                     <option value="starvpn">StarVPN Residential</option>
                                                     <option value="evomi">Evomi Residential</option>
@@ -1182,27 +1182,27 @@
                                             <div id="residential-toggle-feedback" style="display: none; margin-top: 4px; padding: 4px 6px; border-radius: 3px; font-size: 9px; font-family: system-ui, sans-serif; line-height: 1.3;"></div>
                                             <details id="residential-endpoint-config-details" style="margin-top: 5px;">
                                                 <summary style="cursor: pointer; font-size: 8.5px; color: #38bdf8; font-family: system-ui, sans-serif;">🔐 2차 주거용 프록시 공급자(Decodo/StarVPN/Evomi/IPRoyal/Custom) · 프로토콜 · 계정 설정 (DPAPI)</summary>
-                                                <div style="margin-top: 4px; display: grid; grid-template-columns: 1fr 94px; gap: 4px;">
-                                                    <select id="res-cfg-provider" style="font-size: 9px; padding: 3px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;">
+                                                <div style="margin-top: 4px; display: grid; grid-template-columns: minmax(0,1fr) 82px; gap: 4px;">
+                                                    <select id="res-cfg-provider" style="min-width: 0; width: 100%; font-size: 9px; padding: 3px 4px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;">
                                                         <option value="decodo">Decodo (Smartproxy)</option>
                                                         <option value="starvpn">StarVPN Residential</option>
                                                         <option value="evomi">Evomi Residential</option>
                                                         <option value="iproyal">IPRoyal Residential</option>
                                                         <option value="custom">Custom (직접 입력)</option>
                                                     </select>
-                                                    <select id="res-cfg-protocol" style="font-size: 9px; padding: 3px 5px; background: #0f172a; color: #38bdf8; border: 1px solid #334155; border-radius: 3px; font-weight: 700;">
+                                                    <select id="res-cfg-protocol" style="min-width: 0; width: 100%; font-size: 9px; padding: 3px 4px; background: #0f172a; color: #38bdf8; border: 1px solid #334155; border-radius: 3px; font-weight: 700;">
                                                         <option value="HTTP_PROXY">HTTP</option>
                                                         <option value="HTTPS_PROXY">HTTPS</option>
                                                         <option value="SOCKS5_PROXY">SOCKS5</option>
                                                     </select>
                                                 </div>
-                                                <div style="margin-top: 4px; display: grid; grid-template-columns: 1fr 64px; gap: 4px;">
-                                                    <input type="text" id="res-cfg-host" placeholder="us.decodo.com / us.starvpn.com / core-residential.evomi.com" style="font-size: 9px; padding: 3px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;" />
-                                                    <input type="number" id="res-cfg-port" placeholder="10001" style="font-size: 9px; padding: 3px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;" />
+                                                <div style="margin-top: 4px; display: grid; grid-template-columns: minmax(0,1fr) 60px; gap: 4px;">
+                                                    <input type="text" id="res-cfg-host" placeholder="us.starvpn.com / us.decodo.com" style="min-width: 0; width: 100%; box-sizing: border-box; font-size: 9px; padding: 3px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;" />
+                                                    <input type="number" id="res-cfg-port" placeholder="10001" style="min-width: 0; width: 100%; box-sizing: border-box; font-size: 9px; padding: 3px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;" />
                                                 </div>
-                                                <div style="margin-top: 4px; display: grid; grid-template-columns: 1fr 1fr; gap: 4px;">
-                                                    <input type="text" id="res-cfg-username" placeholder="Username (라우터 IP 독립 필수)" autocomplete="off" style="font-size: 9px; padding: 3px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;" />
-                                                    <input type="password" id="res-cfg-password" placeholder="Password (DPAPI 암호화)" autocomplete="off" style="font-size: 9px; padding: 3px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;" />
+                                                <div style="margin-top: 4px; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 4px;">
+                                                    <input type="text" id="res-cfg-username" placeholder="Username (라우터 IP 독립 필수)" autocomplete="off" style="min-width: 0; width: 100%; box-sizing: border-box; font-size: 9px; padding: 3px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;" />
+                                                    <input type="password" id="res-cfg-password" placeholder="Password (DPAPI 암호화)" autocomplete="off" style="min-width: 0; width: 100%; box-sizing: border-box; font-size: 9px; padding: 3px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;" />
                                                 </div>
                                                 <div id="res-cfg-provider-hint" style="margin-top: 3px; font-size: 8.5px; color: #94a3b8; font-family: system-ui, sans-serif; line-height: 1.3;">
                                                     Decodo: us.decodo.com:10001 (HTTP) · StarVPN: 대시보드 제공 호스트/포트 (SOCKS5 또는 HTTP) · Evomi: core-residential.evomi.com:1000 (HTTP/SOCKS5)

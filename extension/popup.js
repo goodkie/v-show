@@ -2721,11 +2721,16 @@ async function hydrateSettings(overrideV2Store = null) {
                     if (!base) continue;
                     const prof = profiles[opt.value];
                     const mark = (prof && prof.configured) ? ` ✅ (${protoShortLabel(prof.type)})` : ' (미설정)';
-                    opt.textContent = `${base.label}${mark}`;
+                    opt.textContent = `${base.shortLabel}${mark}`;
                 }
                 if (document.activeElement !== quickSel) {
                     quickSel.value = activeProvId;
                 }
+            }
+            const cfgDetailsEl = document.getElementById('residential-endpoint-config-details');
+            if (cfgDetailsEl && selected && (!ep || !ep.host) && !cfgDetailsEl.dataset.autoOpenedOnce) {
+                cfgDetailsEl.open = true;
+                cfgDetailsEl.dataset.autoOpenedOnce = '1';
             }
 
             const decodoCardEl = document.getElementById('decodo-usage-card');
@@ -3040,6 +3045,20 @@ async function hydrateSettings(overrideV2Store = null) {
             }
             const quickSwitchBtn = document.getElementById('res-provider-switch-btn');
             const quickProvSelect = document.getElementById('res-provider-quick-select');
+            if (quickProvSelect) {
+                quickProvSelect.onchange = () => {
+                    const targetPid = quickProvSelect.value;
+                    const saved = (window._xpiderResidentialProfiles && window._xpiderResidentialProfiles[targetPid]) || null;
+                    if (!saved || !saved.configured) {
+                        const detailsEl = document.getElementById('residential-endpoint-config-details');
+                        if (detailsEl) detailsEl.open = true;
+                        populateConfigFormForProvider(targetPid);
+                        const stEl = document.getElementById('res-cfg-status');
+                        const label = (PROVIDER_UI_PRESETS[targetPid] && PROVIDER_UI_PRESETS[targetPid].label) || targetPid;
+                        if (stEl) { stEl.style.color = '#fde047'; stEl.textContent = `ℹ️ ${label} 호스트·포트·계정 입력 후 [💾 저장 · 검증]을 누르세요.`; }
+                    }
+                };
+            }
             if (quickSwitchBtn && quickProvSelect) {
                 quickSwitchBtn.onclick = () => {
                     const targetPid = quickProvSelect.value;
