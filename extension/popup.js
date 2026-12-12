@@ -2624,7 +2624,8 @@ async function hydrateSettings(overrideV2Store = null) {
             }
 
             const decStatus = String(decodo.status || '');
-            const is407 = decStatus === 'BLOCKED_HTTP_407' || decStatus === 'AUTH_FAILED' || decStatus.includes('407');
+            const is402 = decStatus === 'BLOCKED_HTTP_402' || decStatus.includes('402') || String(decodo.detail || '').includes('402');
+            const is407 = is402 || decStatus === 'BLOCKED_HTTP_407' || decStatus === 'AUTH_FAILED' || decStatus.includes('407');
             const isResVerified = selected && (decStatus.startsWith('CONNECTED') || decStatus === 'IN_USE');
             const protVerified = Boolean(data.protectedEgressVerified || (data.activeRoute?.status === 'VERIFIED' && data.browserExit?.status === 'BROWSER_VERIFIED'));
             const localReady = Boolean(data.localRelayReady ?? data.relayReady);
@@ -2644,7 +2645,9 @@ async function hydrateSettings(overrideV2Store = null) {
                 label = `RESIDENTIAL: ON · VERIFIED${portSuffix}`;
                 color = '#22c55e';
             } else if (is407) {
-                const cls407 = data.http407Classification === 'TRAFFIC_EXHAUSTED' ? 'TRAFFIC EXHAUSTED' : 'HTTP_407';
+                const cls407 = is402
+                    ? 'TRAFFIC EXHAUSTED · HTTP_402'
+                    : (data.http407Classification === 'TRAFFIC_EXHAUSTED' ? 'TRAFFIC EXHAUSTED' : 'HTTP_407');
                 label = `RESIDENTIAL: ON · BLOCKED (${cls407})`;
                 color = '#ef4444';
             } else {
@@ -2796,8 +2799,8 @@ async function hydrateSettings(overrideV2Store = null) {
                 const upErr = (data.residentialUpstreamError || (decodo && decodo.error) || '').trim();
                 if (upErr) diagTags.push(upErr.slice(0, 80));
                 const diagTxt = diagTags.length > 0 ? ` [${diagTags.join(' · ')}]` : '';
-                const msg407 = data.http407Classification === 'TRAFFIC_EXHAUSTED'
-                    ? `⛔ ${activeProvShort} 인증/한도 차단 (트래픽 소진 확인됨${diagTxt}): 플랜 충전 또는 다른 2차 공급자로 전환하세요.`
+                const msg407 = (is402 || data.http407Classification === 'TRAFFIC_EXHAUSTED')
+                    ? `⛔ ${activeProvShort} 트래픽/체험 용량 소진 확인됨${is402 ? ' (HTTP_402)' : ''}${diagTxt}: 플랜 충전 또는 다른 2차 공급자로 전환하세요.`
                     : `⛔ ${activeProvShort} 인증 실패${diagTxt} (계정·비밀번호·한도 확인 필요): 위 설정에서 자격증명을 다시 저장하세요.`;
                 setResidentialFeedback('error', msg407);
             }
@@ -5378,6 +5381,8 @@ async function hydrateCampaignState() {
                         completedCount: completedCount,
                         remainingCount: remainingTargets,
                         totalTargets: totalTargets,
+                        isNetworkDegraded: Boolean(response.isNetworkDegraded),
+                        networkRecoveryPhase: response.networkRecoveryPhase || null,
                         failureBreakdown: response.failureBreakdown || {}
                     });
                 }
@@ -5755,6 +5760,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 } else if (request.action === 'UPDATE_STATS') {
                     updateRealTimeStatus(request.data);
                 } else if (request.action === 'CAMPAIGN_FINISHED') {
+                    window.isNetworkRecovery = false;
+                    window.networkRecoveryPhase = null;
                     if (request.counters) {
                         updateRealTimeStatus({
                             totalTargets: request.counters.total,
@@ -6194,6 +6201,14 @@ function applyTranslations(lang) {
 function updateRealTimeStatus(data) {
     if (!data) return;
     lastStatsData = data;
+    // [RC48 Fix] Reconcile popup network-recovery HUD flag against authoritative background state
+    // so NETWORK RECOVERY (CHECKPOINTED) can never stay stuck once background has resumed/settled.
+    if (typeof data.isNetworkDegraded === 'boolean') {
+        window.isNetworkRecovery = data.isNetworkDegraded;
+        window.networkRecoveryPhase = data.isNetworkDegraded
+            ? (data.networkRecoveryPhase || window.networkRecoveryPhase || 'CHECKPOINTED')
+            : null;
+    }
     if (data.scope || data.campaignRunId) {
         const _liveScope = data.scope || (data.campaignRunId ? 'currentRun' : 'currentGeneration');
         console.log(`[LEDGER_STATS] scope=${_liveScope}${data.campaignRunId ? ' campaignRunId=' + data.campaignRunId : ''} success=${data.successCount || 0} failed=${data.failedCount || 0} unknown=${data.deliveryUnknownCount || 0}`);

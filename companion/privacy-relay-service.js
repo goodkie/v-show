@@ -2156,9 +2156,10 @@ class PrivacyRelayService {
     const decodoFresh = decodoAgeMs !== null && decodoAgeMs >= 0 && decodoAgeMs <= DECODO_FRESH_MS;
     const decodoVerifiedRaw = Boolean(respState && respState.sendAllowed && respState.status === 'EGRESS_VERIFIED');
     const decodoSendAllowed = decodoVerifiedRaw && decodoFresh;
-    const isDecodoQuota407 = Boolean(respState && (respState.status === 'AUTH_FAILED' || respState.status === 'TRAFFIC_LIMIT_EXHAUSTED') && respState.upstreamError && respState.upstreamError.toLowerCase().includes('traffic limit'));
+    const isQuota402 = Boolean(respState && String(respState.detail || '').includes('402'));
+    const isDecodoQuota407 = Boolean(isQuota402 || (respState && (respState.status === 'AUTH_FAILED' || respState.status === 'TRAFFIC_LIMIT_EXHAUSTED') && respState.upstreamError && respState.upstreamError.toLowerCase().includes('traffic limit')));
     const decodoUsageSnap = this.decodoUsageService ? this.decodoUsageService.getCachedSnapshot() : null;
-    const isDecodo407 = Boolean(respState && (respState.status === 'AUTH_FAILED' || respState.status === 'TRAFFIC_LIMIT_EXHAUSTED' || String(respState.detail || '').includes('407')));
+    const isDecodo407 = Boolean(isQuota402 || (respState && (respState.status === 'AUTH_FAILED' || respState.status === 'TRAFFIC_LIMIT_EXHAUSTED' || String(respState.detail || '').includes('407'))));
     const exhaustedProved = Boolean(isDecodoQuota407 || (decodoUsageSnap && decodoUsageSnap.exhaustedProved === true));
     const http407Classification = isDecodo407
       ? (exhaustedProved ? 'TRAFFIC_EXHAUSTED' : 'UPSTREAM_AUTH_OR_QUOTA_407')
@@ -2167,18 +2168,20 @@ class PrivacyRelayService {
     const decodoInUse = decodoSelected && decodoSendAllowed && lastCampaignConnectMs > 0 && (Date.now() - lastCampaignConnectMs) <= DECODO_IN_USE_WINDOW_MS;
     const decodoStatus = !decodoSelected
       ? (this.residentialDisabledByOwner ? 'OFF_BY_OWNER' : 'NOT_SELECTED')
-      : (isDecodo407 ? 'BLOCKED_HTTP_407'
-        : (decodoVerifiedRaw && !decodoFresh ? 'STALE_REVERIFY_REQUIRED'
-          : (decodoInUse ? 'IN_USE'
-            : (decodoSendAllowed ? 'CONNECTED / EGRESS_VERIFIED'
-              : (respState ? respState.status : 'UNCONFIGURED')))));
+      : (isQuota402 ? 'BLOCKED_HTTP_402'
+        : (isDecodo407 ? 'BLOCKED_HTTP_407'
+          : (decodoVerifiedRaw && !decodoFresh ? 'STALE_REVERIFY_REQUIRED'
+            : (decodoInUse ? 'IN_USE'
+              : (decodoSendAllowed ? 'CONNECTED / EGRESS_VERIFIED'
+                : (respState ? respState.status : 'UNCONFIGURED'))))));
     const localRelayReady = Boolean(!this.isPaused && this.relayReady);
     const protectedEgressVerified = Boolean(ready);
     const residentialStatusLabel = !decodoSelected
       ? (protectedEgressVerified ? 'RESIDENTIAL: OFF · PROTECTED EGRESS VERIFIED' : 'RESIDENTIAL: OFF · PRIVACY BLOCKED')
       : (decodoSendAllowed ? 'RESIDENTIAL: ON · VERIFIED'
-        : (isDecodo407 ? 'RESIDENTIAL: ON · BLOCKED (HTTP_407)'
-          : `RESIDENTIAL: ON · BLOCKED (${decodoStatus})`));
+        : (isQuota402 ? 'RESIDENTIAL: ON · BLOCKED (HTTP_402 · TRAFFIC EXHAUSTED)'
+          : (isDecodo407 ? 'RESIDENTIAL: ON · BLOCKED (HTTP_407)'
+            : `RESIDENTIAL: ON · BLOCKED (${decodoStatus})`)));
 
     const activeProviderId = residentialAdapter.normalizeProviderId(
       (this.residentialProxyConfig && this.residentialProxyConfig.provider) || this.activeResidentialProvider,

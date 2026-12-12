@@ -398,7 +398,73 @@ function httpJson(port, method, urlPath, headers = {}, body = null) {
       assert.ok(bgJs.includes("case 'SWITCH_RESIDENTIAL_PROVIDER'"), 'background.js missing SWITCH_RESIDENTIAL_PROVIDER handler');
     });
 
-    console.log(`ALL ${pass} RC47 MULTIPROVIDER + SOCKS5 TESTS PASSED`);
+    await run('5_RC48_HTTP_402_QUOTA_CLASSIFICATION_AND_NETWORK_RECOVERY_UI_SYNC', async () => {
+      // 5a. Real loopback HTTP proxy returning HTTP 402 Payment Required (e.g., Evomi trial/quota exhaustion)
+      const srv402 = net.createServer((sock) => {
+        sock.once('data', () => {
+          sock.end('HTTP/1.1 402 Payment Required\r\nX-Error-Message: Trial bandwidth exhausted\r\nContent-Length: 0\r\n\r\n');
+        });
+      });
+      await new Promise((r) => srv402.listen(0, '127.0.0.1', r));
+      const port402 = srv402.address().port;
+      try {
+        const res402 = await residentialAdapter.connectViaProxy(
+          { host: '127.0.0.1', port: port402, type: 'HTTP_PROXY', username: 'evomi_user' },
+          'evomi_pass',
+          { host: 'cloudflare.com', port: 443 },
+          5000
+        );
+        assert.equal(res402.status, 'AUTH_FAILED', 'HTTP 402 must map to AUTH_FAILED (not PROXY_UNREACHABLE)');
+        assert.equal(res402.detail, 'HTTP_402');
+        assert.ok(String(res402.upstreamError || '').includes('Trial bandwidth exhausted'));
+
+        // Verify PrivacyRelayService.getStatus() classifies HTTP_402 as TRAFFIC_EXHAUSTED + BLOCKED_HTTP_402
+        const compDir402 = path.join(tmpDir, 'relay_402');
+        fs.mkdirSync(compDir402, { recursive: true });
+        const cfgPath402 = path.join(compDir402, 'egress_pool_config.json');
+        fs.writeFileSync(cfgPath402, JSON.stringify({
+          version: '1.0.3',
+          nodes: [],
+          physicalGate: { enabled: false },
+          residentialProxySelected: true,
+          activeResidentialProvider: 'evomi',
+          residentialProxyConfig: { id: 'residential-provider-evomi', provider: 'evomi', host: '127.0.0.1', port: port402, type: 'HTTP_PROXY', username: 'evomi_user' }
+        }, null, 2));
+        const svc402 = new PrivacyRelayService({
+          controlPort: await getFreePort(),
+          proxyPort: await getFreePort(),
+          configFile: cfgPath402,
+          disableAutoMigration: true,
+          skipStartupResidentialProbe: true,
+          skipWatchdog: true
+        });
+        svc402.residentialProxyState = {
+          status: 'AUTH_FAILED',
+          detail: 'HTTP_402',
+          upstreamError: 'Trial bandwidth exhausted',
+          sendAllowed: false,
+          checkedAt: new Date().toISOString()
+        };
+        const st402 = svc402.getStatus();
+        assert.equal(st402.http407Classification, 'TRAFFIC_EXHAUSTED');
+        assert.equal(st402.egressIpMonitor.decodoResidential.status, 'BLOCKED_HTTP_402');
+        assert.ok(st402.residentialStatusLabel.includes('HTTP_402'));
+      } finally {
+        await new Promise((r) => srv402.close(r));
+      }
+
+      // 5b. Verify RC48 network-recovery HUD sync & single-target tunnel guard in background.js & popup.js
+      const root = path.resolve(__dirname, '..');
+      const bgJs = fs.readFileSync(path.join(root, 'extension', 'background.js'), 'utf8');
+      const popupJs = fs.readFileSync(path.join(root, 'extension', 'popup.js'), 'utf8');
+      assert.ok(bgJs.includes('isNetworkDegraded: Boolean(campaignState.isNetworkDegraded)'), 'background.js must include isNetworkDegraded in UPDATE_STATS/GET_STATE');
+      assert.ok(bgJs.includes('treating as single-target site error (no campaign-wide recovery freeze)'), 'background.js must verify local relay health before freezing on ERR_TUNNEL_CONNECTION_FAILED');
+      assert.ok(bgJs.includes('wasDegradedAtSettlement'), 'background.js settlement cleanup must broadcast NETWORK_RECOVERY_COMPLETED when clearing degraded state');
+      assert.ok(popupJs.includes("typeof data.isNetworkDegraded === 'boolean'"), 'popup.js updateRealTimeStatus must reconcile window.isNetworkRecovery from authoritative background state');
+      assert.ok(popupJs.includes("decStatus === 'BLOCKED_HTTP_402'"), 'popup.js must render HTTP_402 quota exhaustion clearly');
+    });
+
+    console.log(`ALL ${pass} RC47/RC48 MULTIPROVIDER + SOCKS5 + RECOVERY TESTS PASSED`);
   } finally {
     await socks5.close();
     await origin.close();

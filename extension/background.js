@@ -753,6 +753,8 @@ function broadcastCounters() {
             captchaLedger: { ...campaignState.captchaLedger },
             captchaLabMetrics: { ...campaignState.captchaLabMetrics },
             ownerTestSource: campaignState.ownerTestSource || null,
+            isNetworkDegraded: Boolean(campaignState.isNetworkDegraded),
+            networkRecoveryPhase: campaignState.isNetworkDegraded ? (campaignState.networkRecoveryPhase || 'CHECKPOINTED') : null,
             counters: campaignState.counters
         }
     }).catch(() => {});
@@ -2157,6 +2159,10 @@ async function resumeActiveCampaignJobAfterRecovery() {
         campaignState.isNetworkDegraded = false;
         campaignState.networkRecoveryPhase = null;
         campaignState.networkCheckpoint = null;
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+            chrome.storage.local.remove(['xpider_active_network_checkpoint', 'xpider_isNetworkDegraded', 'xpider_networkRecoveryPhase']).catch(() => {});
+        }
+        chrome.runtime.sendMessage({ action: 'NETWORK_RECOVERY_COMPLETED' }).catch(() => {});
         return;
     }
 
@@ -2355,6 +2361,10 @@ function startPrivacyRelayWatchdog() {
                     campaignState.isNetworkDegraded = false;
                     campaignState.networkRecoveryPhase = null;
                     campaignState.networkCheckpoint = null;
+                    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+                        chrome.storage.local.remove(['xpider_active_network_checkpoint', 'xpider_isNetworkDegraded', 'xpider_networkRecoveryPhase']).catch(() => {});
+                    }
+                    chrome.runtime.sendMessage({ action: 'NETWORK_RECOVERY_COMPLETED' }).catch(() => {});
                 }
             } else {
                 if (campaignState.isActive && !campaignState.isPaused && !campaignState.pausedByOperator && !campaignState.isNetworkDegraded && !campaignState.ownerFunctionTestMode) {
@@ -2377,7 +2387,24 @@ if (typeof chrome !== 'undefined' && chrome.webNavigation && chrome.webNavigatio
         if (details.frameId === 0 && campaignState.isActive && details.tabId === campaignState.currentTabId) {
             const errStr = String(details.error || '');
             if (errStr.includes('ERR_PROXY_CONNECTION_FAILED') || errStr.includes('ERR_TUNNEL_CONNECTION_FAILED')) {
-                logBg(details.tabId, `[NAV_PROXY_ERROR] ${errStr}. Triggering network recovery freeze...`, "warning");
+                // [RC48 Fix] Verify local Privacy Relay health before freezing the whole campaign:
+                // a single unreachable/blocked target site via residential proxy often yields ERR_TUNNEL_CONNECTION_FAILED
+                // even while the local Privacy Relay is completely READY.
+                let relayHealthy = false;
+                try {
+                    const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                    if (pg && pg.config && pg.config.enabled && !campaignState.runScopedDirectPrivacy && typeof pg.probeRelayLifecycle === 'function') {
+                        const probeRes = await pg.probeRelayLifecycle(false);
+                        relayHealthy = Boolean(probeRes && probeRes.ok && probeRes.lifecycleState === 'READY');
+                    }
+                } catch (_) {
+                    relayHealthy = false;
+                }
+                if (relayHealthy) {
+                    logBg(details.tabId, `[NAV_PROXY_ERROR] ${errStr} on target tab while Privacy Relay is READY — treating as single-target site error (no campaign-wide recovery freeze).`, "info");
+                    return;
+                }
+                logBg(details.tabId, `[NAV_PROXY_ERROR] ${errStr} (relay degraded/offline). Triggering network recovery freeze...`, "warning");
                 await freezeActiveCampaignJob(`WEBNAV_PROXY_ERROR: ${errStr}`);
             }
         }
@@ -6285,6 +6312,8 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     hasActiveLock: !!(campaignState.currentAttempt && campaignState.currentAttempt.status === 'SUBMIT_PENDING'),
                     currentAttempt: campaignState.currentAttempt,
                     outcomeHistogram: campaignState.outcomeHistogram || {},
+                    isNetworkDegraded: Boolean(campaignState.isNetworkDegraded),
+                    networkRecoveryPhase: campaignState.isNetworkDegraded ? (campaignState.networkRecoveryPhase || 'CHECKPOINTED') : null,
                     includeFormsWithoutMessage: Boolean(campaignState.includeFormsWithoutMessage || (checkpoint && checkpoint.includeFormsWithoutMessage))
                 });
             });
@@ -8146,6 +8175,10 @@ async function startCampaignOrchestrator(queue, template, delayMs, fillDelayMs =
         campaignState.networkRecoveryPhase = null;
         campaignState.networkCheckpoint = null;
         campaignState.networkRecoveryRetryCount = 0;
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+            chrome.storage.local.remove(['xpider_active_network_checkpoint', 'xpider_isNetworkDegraded', 'xpider_networkRecoveryPhase']).catch(() => {});
+        }
+        chrome.runtime.sendMessage({ action: 'NETWORK_RECOVERY_COMPLETED' }).catch(() => {});
         campaignState.sessionId++; 
         campaignState.schedulerGeneration = (campaignState.schedulerGeneration || 0) + 1;
         campaignState.currentTargetAbortController = null;
@@ -8246,6 +8279,7 @@ async function pauseCampaignOrchestrator(saveCheckpoint = true) {
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
         chrome.storage.local.remove(['xpider_active_network_checkpoint', 'xpider_isNetworkDegraded', 'xpider_networkRecoveryPhase']).catch(() => {});
     }
+    chrome.runtime.sendMessage({ action: 'NETWORK_RECOVERY_COMPLETED' }).catch(() => {});
     campaignState.captchaEpoch = (campaignState.captchaEpoch || 0) + 1;
     logBg(null, `[PAUSE] campaignRunId=${campaignState.campaignRunId} remaining=${campaignState.queue ? campaignState.queue.length : 0} inProgress=${campaignState.counters ? campaignState.counters.inProgress : 0}`, "info");
     logBg(null, "⏸️ [Engine] Campaign PAUSED / STOP & SAVE requested.", "info");
@@ -8667,9 +8701,10 @@ async function endCampaignOrchestrator() {
     await closeAllCampaignTabsExcept(null, 'END_CAMPAIGN');
     campaignState.currentTabId = null;
     campaignState.targetTabId = null;
-    await chrome.storage.local.remove(['xpider_paused_checkpoint', 'xpider_currentAttempt', 'xpider_isActive', 'xpider_isPaused', 'xpider_v7_active_hold_state']);
+    await chrome.storage.local.remove(['xpider_paused_checkpoint', 'xpider_currentAttempt', 'xpider_isActive', 'xpider_isPaused', 'xpider_v7_active_hold_state', 'xpider_active_network_checkpoint', 'xpider_isNetworkDegraded', 'xpider_networkRecoveryPhase']);
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
         chrome.runtime.sendMessage({ action: 'MANUAL_HOLD_STATE_UPDATED', holdState: null }).catch(() => {});
+        chrome.runtime.sendMessage({ action: 'NETWORK_RECOVERY_COMPLETED' }).catch(() => {});
     }
     if (campaignState.ownerFunctionTestMode) {
         await removeOwnerTestNetworkGuard();
@@ -10292,7 +10327,9 @@ async function orchestrateSending(urlInput, template, abortSignal = null, execut
             data: {
                 successCount: campaignState.successCount,
                 remainingCount: campaignState.queue.length,
-                totalTargets: campaignState.totalTargets
+                totalTargets: campaignState.totalTargets,
+                isNetworkDegraded: Boolean(campaignState.isNetworkDegraded),
+                networkRecoveryPhase: campaignState.isNetworkDegraded ? (campaignState.networkRecoveryPhase || 'CHECKPOINTED') : null
             }
         }).catch(() => {});
     };
@@ -10560,12 +10597,17 @@ async function orchestrateSending(urlInput, template, abortSignal = null, execut
             logBg(tabId, `⚠️ [F8-HistoryStore] settleCanonicalAttempt failed: ${hsErr.message}`, 'warning');
         }
 
-        // [RC3.19 Resilient Settlement Cleanup] Cleanly remove active checkpoint once target is canonically settled
+        // [RC3.19 / RC48 Resilient Settlement Cleanup] Cleanly remove active checkpoint once target is canonically settled
+        // and notify popup so UI never stays stuck on NETWORK RECOVERY (CHECKPOINTED) after recovery/settlement.
+        const wasDegradedAtSettlement = Boolean(campaignState.isNetworkDegraded);
         campaignState.isNetworkDegraded = false;
         campaignState.networkRecoveryPhase = null;
         campaignState.networkCheckpoint = null;
         if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
             await chrome.storage.local.remove(['xpider_active_network_checkpoint', 'xpider_isNetworkDegraded', 'xpider_networkRecoveryPhase']).catch(() => {});
+        }
+        if (wasDegradedAtSettlement && typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+            chrome.runtime.sendMessage({ action: 'NETWORK_RECOVERY_COMPLETED' }).catch(() => {});
         }
         
         try {

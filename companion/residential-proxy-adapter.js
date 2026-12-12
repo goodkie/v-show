@@ -342,6 +342,7 @@ function connectViaProxy(cfg, password, target, timeoutMs) {
       const errMatch = /^x-error-message:\s*(.+)$/im.exec(headerBlock);
       const upstreamError = errMatch ? errMatch[1].trim() : null;
       if (code === 407 || code === 401) return done({ status: STATUS.AUTH_FAILED, detail: `HTTP_${code}`, upstreamError });
+      if (code === 402) return done({ status: STATUS.AUTH_FAILED, detail: 'HTTP_402', upstreamError: upstreamError || 'Payment Required — proxy traffic/trial quota exhausted (HTTP 402)' });
       if (code !== 200) return done({ status: STATUS.PROXY_UNREACHABLE, detail: `HTTP_${code || 'BAD'}`, upstreamError });
       settled = true;
       sock.removeAllListeners('data');
