@@ -474,7 +474,9 @@ function applyPersonalSeed({
             const needsSync = (
               curRes.host !== seedResCfg.host ||
               Number(curRes.port) !== Number(seedResCfg.port) ||
+              curRes.type !== seedResCfg.type ||
               curRes.username !== seedResCfg.username ||
+              curParsed.activeResidentialProvider !== seedPoolParsed.activeResidentialProvider ||
               Boolean(curParsed.residentialDisabledByOwner) ||
               !curParsed.residentialProxySelected
             );
@@ -483,6 +485,11 @@ function applyPersonalSeed({
                 ...curParsed,
                 residentialProxySelected: Boolean(seedPoolParsed.residentialProxySelected),
                 residentialDisabledByOwner: false,
+                activeResidentialProvider: seedPoolParsed.activeResidentialProvider || curParsed.activeResidentialProvider || 'decodo',
+                residentialProfiles: {
+                  ...(curParsed.residentialProfiles && typeof curParsed.residentialProfiles === 'object' ? curParsed.residentialProfiles : {}),
+                  ...(seedPoolParsed.residentialProfiles && typeof seedPoolParsed.residentialProfiles === 'object' ? seedPoolParsed.residentialProfiles : {})
+                },
                 residentialProxyConfig: { ...seedResCfg },
                 physicalGate: { ...(curParsed.physicalGate || {}), enabled: false }
               };

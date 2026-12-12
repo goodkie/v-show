@@ -2689,12 +2689,100 @@ async function hydrateSettings(overrideV2Store = null) {
                     authModeEl.style.color = '#94a3b8';
                 }
             }
+            const RES_PROVIDER_DEFAULTS = {
+                decodo: { label: 'Decodo (Smartproxy)', shortLabel: 'Decodo', defaultHost: 'us.decodo.com', defaultPort: 10001, defaultType: 'HTTP_PROXY', dashboardUrl: 'https://dashboard.decodo.com/', hint: 'Decodo: us.decodo.com:10001 또는 gate.decodo.com:7000 (HTTP/HTTPS)' },
+                starvpn: { label: 'StarVPN Residential', shortLabel: 'StarVPN', defaultHost: 'us.starvpn.com', defaultPort: 1080, defaultType: 'SOCKS5_PROXY', dashboardUrl: 'https://www.starvpn.com/', hint: 'StarVPN: 대시보드에서 확인한 호스트·포트·계정 입력 (SOCKS5 또는 HTTP 선택 가능)' },
+                evomi: { label: 'Evomi Residential', shortLabel: 'Evomi', defaultHost: 'core-residential.evomi.com', defaultPort: 1000, defaultType: 'HTTP_PROXY', dashboardUrl: 'https://my.evomi.com/', hint: 'Evomi: core-residential.evomi.com:1000 (HTTP/HTTPS) 또는 :1002 (SOCKS5)' },
+                iproyal: { label: 'IPRoyal Residential', shortLabel: 'IPRoyal', defaultHost: 'geo.iproyal.com', defaultPort: 12321, defaultType: 'HTTP_PROXY', dashboardUrl: 'https://dashboard.iproyal.com/', hint: 'IPRoyal: geo.iproyal.com:12321 (HTTP/HTTPS/SOCKS5)' },
+                custom: { label: 'Custom (HTTP/HTTPS/SOCKS5)', shortLabel: 'Custom', defaultHost: '', defaultPort: 8080, defaultType: 'HTTP_PROXY', dashboardUrl: '', hint: '임의의 2차 주거용 프록시 호스트·포트·프로토콜(HTTP/HTTPS/SOCKS5) 및 계정 입력' }
+            };
+            const protoShortLabel = (t) => t === 'SOCKS5_PROXY' ? 'SOCKS5' : (t === 'HTTPS_PROXY' ? 'HTTPS' : 'HTTP');
+            window._xpiderResidentialProfiles = data.residentialProfiles || window._xpiderResidentialProfiles || {};
+            const activeProvId = (data.activeResidentialProvider && RES_PROVIDER_DEFAULTS[data.activeResidentialProvider])
+                ? data.activeResidentialProvider
+                : 'decodo';
+            const activeProvMeta = RES_PROVIDER_DEFAULTS[activeProvId];
+            const activeProvShort = data.activeResidentialProviderShortLabel || activeProvMeta.shortLabel;
             const ep = data.residentialEndpoint;
-            if (ep) {
-                const hEl = document.getElementById('res-cfg-host');
-                const pEl = document.getElementById('res-cfg-port');
+            const activeProtoStr = protoShortLabel(ep && ep.type ? ep.type : activeProvMeta.defaultType);
+
+            const activeProvBadgeEl = document.getElementById('res-active-provider-badge');
+            if (activeProvBadgeEl) activeProvBadgeEl.textContent = `${activeProvShort} · ${activeProtoStr}`;
+            const toggleProvNameEl = document.getElementById('res-toggle-provider-name');
+            if (toggleProvNameEl) toggleProvNameEl.textContent = activeProvShort;
+            const protoPillEl = document.getElementById('res-provider-proto-pill');
+            if (protoPillEl) protoPillEl.textContent = activeProtoStr;
+
+            const quickSel = document.getElementById('res-provider-quick-select');
+            if (quickSel) {
+                const profiles = window._xpiderResidentialProfiles || {};
+                for (const opt of Array.from(quickSel.options)) {
+                    const base = RES_PROVIDER_DEFAULTS[opt.value];
+                    if (!base) continue;
+                    const prof = profiles[opt.value];
+                    const mark = (prof && prof.configured) ? ` ✅ (${protoShortLabel(prof.type)})` : ' (미설정)';
+                    opt.textContent = `${base.label}${mark}`;
+                }
+                if (document.activeElement !== quickSel) {
+                    quickSel.value = activeProvId;
+                }
+            }
+
+            const decodoCardEl = document.getElementById('decodo-usage-card');
+            const nonDecodoCardEl = document.getElementById('non-decodo-provider-card');
+            if (activeProvId === 'decodo') {
+                if (decodoCardEl) decodoCardEl.style.display = '';
+                if (nonDecodoCardEl) nonDecodoCardEl.style.display = 'none';
+            } else {
+                if (decodoCardEl) decodoCardEl.style.display = 'none';
+                if (nonDecodoCardEl) {
+                    nonDecodoCardEl.style.display = '';
+                    const tEl = document.getElementById('non-decodo-card-title');
+                    const lEl = document.getElementById('non-decodo-dashboard-link');
+                    const sEl = document.getElementById('non-decodo-card-summary');
+                    if (tEl) tEl.textContent = `🌐 ${activeProvMeta.label.toUpperCase()} (${activeProtoStr})`;
+                    if (lEl) {
+                        if (activeProvMeta.dashboardUrl) {
+                            lEl.href = activeProvMeta.dashboardUrl;
+                            lEl.style.display = '';
+                        } else {
+                            lEl.style.display = 'none';
+                        }
+                    }
+                    if (sEl) {
+                        const hostDesc = (ep && ep.host) ? `${ep.host}:${ep.activePort || ep.port}` : '호스트 미설정';
+                        sEl.textContent = `엔드포인트: ${hostDesc} | 프로토콜: ${activeProtoStr} | 계정: ${(ep && ep.hasUsername) ? ep.username : '미설정'} (DPAPI 저장)`;
+                    }
+                }
+                const compactPill = document.getElementById('decodo-usage-pill-compact');
+                if (compactPill) {
+                    compactPill.style.color = '#38bdf8';
+                    compactPill.textContent = `${activeProvShort} · ${activeProtoStr}`;
+                }
+            }
+
+            const cfgProvEl = document.getElementById('res-cfg-provider');
+            const cfgProtoEl = document.getElementById('res-cfg-protocol');
+            const hEl = document.getElementById('res-cfg-host');
+            const pEl = document.getElementById('res-cfg-port');
+            const uEl = document.getElementById('res-cfg-username');
+            const passEl = document.getElementById('res-cfg-password');
+            const hintEl = document.getElementById('res-cfg-provider-hint');
+            if (cfgProvEl && !cfgProvEl.dataset.userTouched) {
+                cfgProvEl.value = activeProvId;
+            }
+            const shownProvId = (cfgProvEl && RES_PROVIDER_DEFAULTS[cfgProvEl.value]) ? cfgProvEl.value : activeProvId;
+            const shownProf = (window._xpiderResidentialProfiles && window._xpiderResidentialProfiles[shownProvId]) || null;
+            const shownMeta = RES_PROVIDER_DEFAULTS[shownProvId];
+            if (hintEl && shownMeta) hintEl.textContent = shownMeta.hint;
+            if (ep && shownProvId === activeProvId) {
                 if (hEl && !hEl.value && ep.host) hEl.value = ep.host;
                 if (pEl && !pEl.value && ep.port) pEl.value = String(ep.port);
+                if (uEl && !uEl.value && ep.username) uEl.value = ep.username;
+                if (cfgProtoEl && !cfgProtoEl.dataset.userTouched && ep.type) cfgProtoEl.value = ep.type;
+                if (passEl && ep.hasPassword) passEl.placeholder = '저장된 DPAPI 비번 유지 (변경 시에만 입력)';
+            } else if (shownProf && shownProf.configured) {
+                if (passEl && shownProf.hasPassword) passEl.placeholder = '저장된 DPAPI 비번 유지 (변경 시에만 입력)';
             }
             if (selected && is407) {
                 const diagTags = [];
@@ -2704,8 +2792,8 @@ async function hydrateSettings(overrideV2Store = null) {
                 if (upErr) diagTags.push(upErr.slice(0, 80));
                 const diagTxt = diagTags.length > 0 ? ` [${diagTags.join(' · ')}]` : '';
                 const msg407 = data.http407Classification === 'TRAFFIC_EXHAUSTED'
-                    ? `⛔ Decodo HTTP 407 (트래픽 소진 확인됨${diagTxt}): 플랜 충전 또는 Residential OFF(DigitalOcean 보호 릴레이 전환)가 필요합니다.`
-                    : `⛔ Decodo HTTP 407${diagTxt} (인증 오류 또는 한도 확인 필요): 자격증명·잔여량을 확인하거나 개인 통합 설치기를 다시 실행해 DPAPI를 재봉인하세요.`;
+                    ? `⛔ ${activeProvShort} 인증/한도 차단 (트래픽 소진 확인됨${diagTxt}): 플랜 충전 또는 다른 2차 공급자로 전환하세요.`
+                    : `⛔ ${activeProvShort} 인증 실패${diagTxt} (계정·비밀번호·한도 확인 필요): 위 설정에서 자격증명을 다시 저장하세요.`;
                 setResidentialFeedback('error', msg407);
             }
         };
@@ -2908,29 +2996,120 @@ async function hydrateSettings(overrideV2Store = null) {
                     });
                 };
             }
+            const PROVIDER_UI_PRESETS = {
+                decodo: { label: 'Decodo (Smartproxy)', defaultHost: 'us.decodo.com', defaultPort: 10001, defaultType: 'HTTP_PROXY', hint: 'Decodo: us.decodo.com:10001 또는 gate.decodo.com:7000 (HTTP/HTTPS)' },
+                starvpn: { label: 'StarVPN Residential', defaultHost: 'us.starvpn.com', defaultPort: 1080, defaultType: 'SOCKS5_PROXY', hint: 'StarVPN: 대시보드에서 확인한 호스트·포트·계정 입력 (SOCKS5 또는 HTTP 선택 가능)' },
+                evomi: { label: 'Evomi Residential', defaultHost: 'core-residential.evomi.com', defaultPort: 1000, defaultType: 'HTTP_PROXY', hint: 'Evomi: core-residential.evomi.com:1000 (HTTP/HTTPS) 또는 :1002 (SOCKS5)' },
+                iproyal: { label: 'IPRoyal Residential', defaultHost: 'geo.iproyal.com', defaultPort: 12321, defaultType: 'HTTP_PROXY', hint: 'IPRoyal: geo.iproyal.com:12321 (HTTP/HTTPS/SOCKS5)' },
+                custom: { label: 'Custom (HTTP/HTTPS/SOCKS5)', defaultHost: '', defaultPort: 8080, defaultType: 'HTTP_PROXY', hint: '임의의 2차 주거용 프록시 호스트·포트·프로토콜(HTTP/HTTPS/SOCKS5) 및 계정 입력' }
+            };
+            const populateConfigFormForProvider = (pid) => {
+                const preset = PROVIDER_UI_PRESETS[pid] || PROVIDER_UI_PRESETS.decodo;
+                const saved = (window._xpiderResidentialProfiles && window._xpiderResidentialProfiles[pid]) || null;
+                const cfgProvEl = document.getElementById('res-cfg-provider');
+                const cfgProtoEl = document.getElementById('res-cfg-protocol');
+                const hostEl = document.getElementById('res-cfg-host');
+                const portEl = document.getElementById('res-cfg-port');
+                const userEl = document.getElementById('res-cfg-username');
+                const passEl = document.getElementById('res-cfg-password');
+                const hintEl = document.getElementById('res-cfg-provider-hint');
+                if (cfgProvEl) {
+                    cfgProvEl.value = pid;
+                    cfgProvEl.dataset.userTouched = '1';
+                }
+                if (cfgProtoEl) {
+                    cfgProtoEl.value = (saved && saved.configured && saved.type) ? saved.type : preset.defaultType;
+                    cfgProtoEl.dataset.userTouched = '1';
+                }
+                if (hostEl) hostEl.value = (saved && saved.configured && saved.host) ? saved.host : preset.defaultHost;
+                if (portEl) portEl.value = String((saved && saved.configured && saved.port) ? saved.port : preset.defaultPort);
+                if (userEl) userEl.value = (saved && saved.configured && saved.username) ? saved.username : '';
+                if (passEl) {
+                    passEl.value = '';
+                    passEl.placeholder = (saved && saved.hasPassword) ? '저장된 DPAPI 비번 유지 (변경 시에만 입력)' : 'Password (DPAPI 암호화)';
+                }
+                if (hintEl) hintEl.textContent = preset.hint;
+            };
+            const cfgProvSelect = document.getElementById('res-cfg-provider');
+            if (cfgProvSelect) {
+                cfgProvSelect.onchange = () => populateConfigFormForProvider(cfgProvSelect.value);
+            }
+            const cfgProtoSelect = document.getElementById('res-cfg-protocol');
+            if (cfgProtoSelect) {
+                cfgProtoSelect.onchange = () => { cfgProtoSelect.dataset.userTouched = '1'; };
+            }
+            const quickSwitchBtn = document.getElementById('res-provider-switch-btn');
+            const quickProvSelect = document.getElementById('res-provider-quick-select');
+            if (quickSwitchBtn && quickProvSelect) {
+                quickSwitchBtn.onclick = () => {
+                    const targetPid = quickProvSelect.value;
+                    const saved = (window._xpiderResidentialProfiles && window._xpiderResidentialProfiles[targetPid]) || null;
+                    const stEl = document.getElementById('res-cfg-status');
+                    if (!saved || !saved.configured) {
+                        const detailsEl = document.getElementById('residential-endpoint-config-details');
+                        if (detailsEl) detailsEl.open = true;
+                        populateConfigFormForProvider(targetPid);
+                        const label = (PROVIDER_UI_PRESETS[targetPid] && PROVIDER_UI_PRESETS[targetPid].label) || targetPid;
+                        if (stEl) { stEl.style.color = '#fde047'; stEl.textContent = `ℹ️ ${label} 계정이 아직 없습니다. 호스트·포트·계정 입력 후 [💾 저장 · 검증]을 누르세요.`; }
+                        return;
+                    }
+                    quickSwitchBtn.disabled = true;
+                    quickSwitchBtn.textContent = '전환 중...';
+                    setResidentialFeedback('info', `⏳ ${(PROVIDER_UI_PRESETS[targetPid]?.label || targetPid)} 프로필로 전환 및 출구 IP 검증 중...`);
+                    chrome.runtime.sendMessage({
+                        action: 'SWITCH_RESIDENTIAL_PROVIDER',
+                        provider: targetPid,
+                        selected: true,
+                        runProbe: true
+                    }, (res) => {
+                        quickSwitchBtn.disabled = false;
+                        quickSwitchBtn.textContent = '🔄 전환';
+                        if (res && res.success) {
+                            if (res.residentialProfiles) window._xpiderResidentialProfiles = res.residentialProfiles;
+                            if (cfgProvSelect) delete cfgProvSelect.dataset.userTouched;
+                            if (cfgProtoSelect) delete cfgProtoSelect.dataset.userTouched;
+                            const ok = Boolean(res.residentialProxy && res.residentialProxy.sendAllowed && res.residentialProxy.status === 'EGRESS_VERIFIED');
+                            setResidentialFeedback(
+                                ok ? 'success' : 'error',
+                                ok
+                                    ? `✅ ${PROVIDER_UI_PRESETS[targetPid]?.label || targetPid} 전환 & 출구 IP 검증 완료 (${res.residentialProxy.observedIpMasked || 'VERIFIED'})`
+                                    : `⚠️ 전환됨 — 검증 상태: ${res.residentialProxy?.status || 'UNVERIFIED'} (${res.residentialProxy?.detail || ''})`
+                            );
+                            triggerCheckLiveEgressIp(null, true);
+                        } else {
+                            setResidentialFeedback('error', `❌ 전환 실패: ${res?.message || res?.reason || res?.error || 'SWITCH_FAILED'}`);
+                        }
+                    });
+                };
+            }
             const resCfgSaveBtn = document.getElementById('res-cfg-save-btn');
             if (resCfgSaveBtn) {
                 resCfgSaveBtn.onclick = () => {
+                    const provEl = document.getElementById('res-cfg-provider');
+                    const protoEl = document.getElementById('res-cfg-protocol');
                     const hostEl = document.getElementById('res-cfg-host');
                     const portEl = document.getElementById('res-cfg-port');
                     const userEl = document.getElementById('res-cfg-username');
                     const passEl = document.getElementById('res-cfg-password');
                     const stEl = document.getElementById('res-cfg-status');
+                    const provider = (provEl?.value || 'decodo').trim().toLowerCase();
+                    const type = (protoEl?.value === 'HTTPS_PROXY' || protoEl?.value === 'SOCKS5_PROXY') ? protoEl.value : 'HTTP_PROXY';
                     const host = (hostEl?.value || '').trim();
                     const port = Number(portEl?.value || 0);
                     const username = (userEl?.value || '').trim();
                     const password = (passEl?.value || '').trim();
                     if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
-                        if (stEl) { stEl.style.color = '#fca5a5'; stEl.textContent = '⚠️ 유효한 호스트(예: gate.decodo.com)와 포트를 입력하세요.'; }
+                        if (stEl) { stEl.style.color = '#fca5a5'; stEl.textContent = '⚠️ 유효한 호스트(예: us.starvpn.com / us.decodo.com)와 포트를 입력하세요.'; }
                         return;
                     }
                     resCfgSaveBtn.disabled = true;
-                    if (stEl) { stEl.style.color = '#fde047'; stEl.textContent = '⏳ DPAPI 저장 및 독립 출구 IP 검증 중...'; }
+                    if (stEl) { stEl.style.color = '#fde047'; stEl.textContent = `⏳ ${PROVIDER_UI_PRESETS[provider]?.label || provider} (${type.replace('_PROXY', '')}) DPAPI 저장 및 독립 출구 IP 검증 중...`; }
                     chrome.runtime.sendMessage({
                         action: 'CONFIGURE_RESIDENTIAL_PROXY',
+                        provider,
                         host,
                         port,
-                        type: 'HTTP_PROXY',
+                        type,
                         username,
                         password,
                         selected: true,
@@ -2939,11 +3118,14 @@ async function hydrateSettings(overrideV2Store = null) {
                         resCfgSaveBtn.disabled = false;
                         if (passEl) passEl.value = ''; // Never leave password in DOM input
                         if (res && res.success) {
+                            if (res.residentialProfiles) window._xpiderResidentialProfiles = res.residentialProfiles;
+                            if (provEl) delete provEl.dataset.userTouched;
+                            if (protoEl) delete protoEl.dataset.userTouched;
                             const ok = Boolean(res.residentialProxy && res.residentialProxy.sendAllowed && res.residentialProxy.status === 'EGRESS_VERIFIED');
                             if (stEl) {
                                 stEl.style.color = ok ? '#86efac' : '#fde047';
                                 stEl.textContent = ok
-                                    ? `✅ DPAPI 저장 & 독립 2차 프록시 검증 완료 (${res.residentialProxy.observedIpMasked || 'VERIFIED'})!`
+                                    ? `✅ ${PROVIDER_UI_PRESETS[provider]?.label || provider} DPAPI 저장 & 독립 2차 프록시 검증 완료 (${res.residentialProxy.observedIpMasked || 'VERIFIED'})!`
                                     : `⚠️ 저장 완료 — 검증 상태: ${res.residentialProxy?.status || 'UNVERIFIED'} (${res.residentialProxy?.detail || ''})`;
                             }
                             triggerCheckLiveEgressIp(null, true);

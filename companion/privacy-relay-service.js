@@ -282,7 +282,7 @@ class PrivacyRelayService {
       }
     }
 
-    // [Stream B Two-Layer Residential Upstream] Restore optional residential upstream config & DPAPI credential
+    // [Stream B Two-Layer Residential Upstream + RC47 Multi-Provider Profiles (Decodo/StarVPN/Evomi/IPRoyal/Custom + SOCKS5)]
     this.residentialProxySelected = Boolean(this.pool.residentialProxySelected);
     this.residentialDisabledByOwner = Boolean(this.pool.residentialDisabledByOwner);
     this.decodoUsageService = new DecodoUsageService({
@@ -291,10 +291,44 @@ class PrivacyRelayService {
       cacheTtlMs: options.decodoCacheTtlMs,
       refreshCooldownMs: options.decodoRefreshCooldownMs
     });
-    this.residentialProxyConfig = this.pool.residentialProxyConfig ? winsec.hydrateNode({
+    this.residentialProfiles = {};
+    const rawProfiles = (this.pool.residentialProfiles && typeof this.pool.residentialProfiles === 'object')
+      ? this.pool.residentialProfiles
+      : {};
+    for (const [k, rawP] of Object.entries(rawProfiles)) {
+      if (!rawP || typeof rawP !== 'object' || !rawP.host) continue;
+      const pid = residentialAdapter.normalizeProviderId(rawP.provider || k, rawP.host);
+      const preset = residentialAdapter.getProviderPreset(pid, rawP.host);
+      const hydrated = winsec.hydrateNode({
+        ...rawP,
+        id: rawP.id || preset.credentialId,
+        provider: pid,
+        type: residentialAdapter.normalizeProxyType(rawP) || preset.defaultType
+      }, this.companionDir);
+      this.residentialProfiles[pid] = hydrated;
+    }
+    const legacyHydrated = this.pool.residentialProxyConfig ? winsec.hydrateNode({
       ...this.pool.residentialProxyConfig,
       id: this.pool.residentialProxyConfig.id || 'residential-upstream-primary'
     }, this.companionDir) : null;
+    if (legacyHydrated && legacyHydrated.host) {
+      const legacyPid = residentialAdapter.normalizeProviderId(legacyHydrated.provider || this.pool.activeResidentialProvider, legacyHydrated.host);
+      const legacyPreset = residentialAdapter.getProviderPreset(legacyPid, legacyHydrated.host);
+      legacyHydrated.provider = legacyPid;
+      legacyHydrated.type = residentialAdapter.normalizeProxyType(legacyHydrated) || legacyPreset.defaultType;
+      if (!this.residentialProfiles[legacyPid]) {
+        this.residentialProfiles[legacyPid] = {
+          ...legacyHydrated,
+          id: legacyHydrated.id || legacyPreset.credentialId
+        };
+      }
+    }
+    this.activeResidentialProvider = residentialAdapter.normalizeProviderId(
+      this.pool.activeResidentialProvider || (legacyHydrated && legacyHydrated.provider) || Object.keys(this.residentialProfiles)[0] || 'decodo',
+      legacyHydrated ? legacyHydrated.host : ''
+    );
+    const activeProfile = this.residentialProfiles[this.activeResidentialProvider] || legacyHydrated || null;
+    this.residentialProxyConfig = activeProfile ? { ...activeProfile } : null;
     this.residentialProxyPassword = this.residentialProxyConfig ? (this.residentialProxyConfig.credentialRef || '') : null;
     this.activeResidentialPort = this.residentialProxyConfig && Number(this.residentialProxyConfig.port) > 0
       ? Number(this.residentialProxyConfig.port)
@@ -500,6 +534,15 @@ class PrivacyRelayService {
                   parsed.residentialProxySelected = Boolean(backupParsed.residentialProxySelected);
                   parsed.residentialDisabledByOwner = Boolean(backupParsed.residentialDisabledByOwner);
                   parsed.residentialProxyConfig = { ...bRes };
+                  if (backupParsed.activeResidentialProvider) {
+                    parsed.activeResidentialProvider = backupParsed.activeResidentialProvider;
+                  }
+                  if (backupParsed.residentialProfiles && typeof backupParsed.residentialProfiles === 'object') {
+                    parsed.residentialProfiles = {
+                      ...(parsed.residentialProfiles || {}),
+                      ...backupParsed.residentialProfiles
+                    };
+                  }
                   try {
                     fs.writeFileSync(this.configFile, JSON.stringify(parsed, null, 2), 'utf8');
                   } catch (_) { }
@@ -548,9 +591,15 @@ class PrivacyRelayService {
       const prodActive = productionNodes.find(n => n.id === (active ? active.id : null)) || productionNodes[0] || null;
       let sanitizedResidential = null;
       if (this.residentialProxyConfig && typeof this.residentialProxyConfig === 'object') {
+        const activePid = residentialAdapter.normalizeProviderId(
+          this.residentialProxyConfig.provider || this.activeResidentialProvider,
+          this.residentialProxyConfig.host
+        );
+        const activePreset = residentialAdapter.getProviderPreset(activePid, this.residentialProxyConfig.host);
         const resNode = winsec.sanitizeNodeForSave({
           ...this.residentialProxyConfig,
-          id: this.residentialProxyConfig.id || 'residential-upstream-primary',
+          id: this.residentialProxyConfig.id || activePreset.credentialId,
+          provider: activePid,
           credentialRef: this.residentialProxyPassword || this.residentialProxyConfig.credentialRef || ''
         });
         if (resNode.credentialRef) {
@@ -558,11 +607,43 @@ class PrivacyRelayService {
         }
         sanitizedResidential = {
           id: resNode.id,
+          provider: activePid,
           host: resNode.host,
           port: resNode.port,
           type: resNode.type,
           username: resNode.username || '',
           ca: resNode.ca || null,
+          credentialRef: '',
+          password: ''
+        };
+        this.residentialProfiles[activePid] = {
+          ...resNode,
+          provider: activePid,
+          credentialRef: this.residentialProxyPassword || this.residentialProxyConfig.credentialRef || ''
+        };
+      }
+      const sanitizedProfiles = {};
+      for (const [k, rawP] of Object.entries(this.residentialProfiles || {})) {
+        if (!rawP || typeof rawP !== 'object' || !rawP.host) continue;
+        const pid = residentialAdapter.normalizeProviderId(rawP.provider || k, rawP.host);
+        const preset = residentialAdapter.getProviderPreset(pid, rawP.host);
+        const pNode = winsec.sanitizeNodeForSave({
+          ...rawP,
+          id: rawP.id || preset.credentialId,
+          provider: pid,
+          credentialRef: rawP.credentialRef || ''
+        });
+        if (pNode.credentialRef) {
+          winsec.saveLocalNodeCredential(pNode.id, pNode.credentialRef, compDir);
+        }
+        sanitizedProfiles[pid] = {
+          id: pNode.id,
+          provider: pid,
+          host: pNode.host,
+          port: Number(pNode.port),
+          type: residentialAdapter.normalizeProxyType(pNode) || preset.defaultType,
+          username: pNode.username || '',
+          ca: pNode.ca || null,
           credentialRef: '',
           password: ''
         };
@@ -577,6 +658,8 @@ class PrivacyRelayService {
         nodes: configNodes,
         residentialProxySelected: Boolean(this.residentialProxySelected),
         residentialDisabledByOwner: Boolean(this.residentialDisabledByOwner),
+        activeResidentialProvider: this.activeResidentialProvider || 'decodo',
+        residentialProfiles: sanitizedProfiles,
         residentialProxyConfig: sanitizedResidential,
         physicalGate: {
           enabled: Boolean(this.physicalGate && this.physicalGate.enabled),
@@ -744,7 +827,119 @@ class PrivacyRelayService {
       : Number(this.residentialProxyConfig.port);
     return {
       ...this.residentialProxyConfig,
+      provider: residentialAdapter.normalizeProviderId(this.residentialProxyConfig.provider || this.activeResidentialProvider, this.residentialProxyConfig.host),
       port: effPort
+    };
+  }
+
+  getResidentialProvidersList() {
+    return Object.values(residentialAdapter.PROVIDER_PRESETS).map((preset) => {
+      const saved = this.residentialProfiles && this.residentialProfiles[preset.id];
+      return {
+        id: preset.id,
+        label: preset.label,
+        shortLabel: preset.shortLabel,
+        defaultHost: preset.defaultHost,
+        defaultPort: preset.defaultPort,
+        defaultType: preset.defaultType,
+        dashboardUrl: preset.dashboardUrl,
+        note: preset.note,
+        configured: Boolean(saved && saved.host),
+        active: this.activeResidentialProvider === preset.id
+      };
+    });
+  }
+
+  getRedactedResidentialProfiles() {
+    const out = {};
+    for (const preset of Object.values(residentialAdapter.PROVIDER_PRESETS)) {
+      const saved = this.residentialProfiles && this.residentialProfiles[preset.id];
+      out[preset.id] = {
+        id: (saved && saved.id) || preset.credentialId,
+        provider: preset.id,
+        label: preset.label,
+        shortLabel: preset.shortLabel,
+        dashboardUrl: preset.dashboardUrl,
+        defaultHost: preset.defaultHost,
+        defaultPort: preset.defaultPort,
+        defaultType: preset.defaultType,
+        configured: Boolean(saved && saved.host),
+        active: this.activeResidentialProvider === preset.id,
+        host: (saved && saved.host) || '',
+        port: (saved && Number(saved.port)) || preset.defaultPort,
+        type: (saved && residentialAdapter.normalizeProxyType(saved)) || preset.defaultType,
+        username: (saved && saved.username) || '',
+        hasPassword: Boolean(saved && saved.credentialRef)
+      };
+    }
+    return out;
+  }
+
+  async switchResidentialProvider(providerId, opts = {}) {
+    const pid = residentialAdapter.normalizeProviderId(providerId);
+    const saved = this.residentialProfiles && this.residentialProfiles[pid];
+    if (!saved || !saved.host) {
+      return {
+        success: false,
+        reason: 'PROVIDER_NOT_CONFIGURED',
+        provider: pid,
+        message: `${residentialAdapter.getProviderPreset(pid).label} 프로필이 아직 설정되지 않았습니다. 호스트·포트·계정 정보를 먼저 저장하세요.`
+      };
+    }
+    const hydrated = winsec.hydrateNode({ ...saved }, this.companionDir);
+    this.activeResidentialProvider = pid;
+    this.residentialProxyConfig = { ...hydrated, provider: pid };
+    this.residentialProxyPassword = hydrated.credentialRef || saved.credentialRef || '';
+    this.activeResidentialPort = Number(hydrated.port);
+    this.residentialConsecutiveFailures = 0;
+    this._resDecryptCache = null;
+    if (opts.selected !== undefined) {
+      this.residentialProxySelected = Boolean(opts.selected);
+      if (this.residentialProxySelected) this.residentialDisabledByOwner = false;
+    } else {
+      this.residentialProxySelected = true;
+      this.residentialDisabledByOwner = false;
+    }
+    this.residentialProxyState = {
+      status: 'PROXY_READY',
+      detail: 'VERIFICATION_REQUIRED',
+      observedIpMasked: null,
+      residentialVerified: false,
+      sendAllowed: false,
+      dnsProtection: 'UNKNOWN',
+      ipv6Protection: 'UNKNOWN',
+      checkedAt: new Date().toISOString()
+    };
+    this.saveConfig();
+    if (opts.runProbe !== false) {
+      await this.probeResidentialUpstream({
+        timeoutMs: opts.timeoutMs || 10000,
+        target: opts.target,
+        targetCa: opts.targetCa,
+        verifyProtectionAndProvenance: opts.verifyProtectionAndProvenance !== false
+      });
+    }
+    if (!this.residentialProxyState || !this.residentialProxyState.sendAllowed || this.residentialProxyState.status !== 'EGRESS_VERIFIED') {
+      this.destroyActiveTunnels(`RESIDENTIAL_SWITCH_${pid.toUpperCase()}_${this.residentialProxyState ? this.residentialProxyState.status : 'UNVERIFIED'}`);
+    } else if (this.residentialProxySelected) {
+      if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+      const isPhysReady = !this.physicalGate.enabled || Boolean(this.physicalGate.state && this.physicalGate.state.ready && this.physicalGate.isFresh());
+      this.relayReady = Boolean(isPhysReady);
+      this.lifecycleState = this.relayReady ? 'READY' : 'DEGRADED';
+      this.reconnectAttempt = 0;
+      if (this.relayReady) {
+        this.lastDisconnectReason = null;
+        this.startContinuousHealthMonitor();
+      }
+    }
+    return {
+      success: true,
+      activeResidentialProvider: this.activeResidentialProvider,
+      residentialProxySelected: Boolean(this.residentialProxySelected),
+      residentialAuthMode: this.getResidentialAuthMode(),
+      independentResidentialMode: Boolean(this.residentialProxySelected && this.isResidentialReadyNow()),
+      residentialProxy: this.residentialProxyState,
+      residentialProfiles: this.getRedactedResidentialProfiles()
     };
   }
 
@@ -1985,12 +2180,20 @@ class PrivacyRelayService {
         : (isDecodo407 ? 'RESIDENTIAL: ON · BLOCKED (HTTP_407)'
           : `RESIDENTIAL: ON · BLOCKED (${decodoStatus})`));
 
+    const activeProviderId = residentialAdapter.normalizeProviderId(
+      (this.residentialProxyConfig && this.residentialProxyConfig.provider) || this.activeResidentialProvider,
+      this.residentialProxyConfig ? this.residentialProxyConfig.host : ''
+    );
+    const activeProviderPreset = residentialAdapter.getProviderPreset(activeProviderId, this.residentialProxyConfig ? this.residentialProxyConfig.host : '');
+    const providerRouteTag = activeProviderId === 'decodo' ? 'DECODO' : activeProviderId.toUpperCase();
     const opalVpnActive = Boolean(this.physicalGate && this.physicalGate.state && this.physicalGate.state.tunnelPass);
     let routeClassification = 'UNKNOWN/PARTIALLY VERIFIED';
     let routeEgressIp = activeIp;
     let routeEgressIpMasked = maskedActiveIp;
     if (decodoSelected && decodoSendAllowed) {
-      routeClassification = opalVpnActive ? 'ROUTER_VPN -> DECODO' : ((active && isHealthValid) ? 'DO_NODE -> DECODO' : 'DECODO_INDEPENDENT');
+      routeClassification = opalVpnActive
+        ? `ROUTER_VPN -> ${providerRouteTag}`
+        : ((active && isHealthValid) ? `DO_NODE -> ${providerRouteTag}` : `${providerRouteTag}_INDEPENDENT`);
       routeEgressIp = decodoIp || activeIp;
       routeEgressIpMasked = decodoMasked || maskedActiveIp;
     } else if (active && ready) {
@@ -2098,14 +2301,24 @@ class PrivacyRelayService {
       residentialProxySelected: Boolean(this.residentialProxySelected),
       residentialDisabledByOwner: Boolean(this.residentialDisabledByOwner),
       independentResidentialMode,
+      activeResidentialProvider: activeProviderId,
+      activeResidentialProviderLabel: activeProviderPreset.label,
+      activeResidentialProviderShortLabel: activeProviderPreset.shortLabel,
+      residentialProviders: this.getResidentialProvidersList(),
+      residentialProfiles: this.getRedactedResidentialProfiles(),
       residentialAuthMode,
       residentialCredentialDecryptable: this.isResidentialCredentialDecryptable(),
       residentialEndpoint: this.residentialProxyConfig ? {
-        id: this.residentialProxyConfig.id || 'residential-upstream-primary',
+        id: this.residentialProxyConfig.id || activeProviderPreset.credentialId,
+        provider: activeProviderId,
+        providerLabel: activeProviderPreset.label,
+        providerShortLabel: activeProviderPreset.shortLabel,
+        dashboardUrl: activeProviderPreset.dashboardUrl,
         host: this.residentialProxyConfig.host,
         port: Number(this.residentialProxyConfig.port),
         activePort: Number(this.activeResidentialPort || this.residentialProxyConfig.port),
         type: this.residentialProxyConfig.type || 'HTTP_PROXY',
+        username: this.residentialProxyConfig.username || '',
         hasUsername: Boolean(this.residentialProxyConfig.username),
         hasPassword: Boolean(this.residentialProxyPassword || this.residentialProxyConfig.credentialRef)
       } : null,
@@ -2596,8 +2809,15 @@ class PrivacyRelayService {
           ipv6Protection: 'UNKNOWN',
           checkedAt: null
         };
+        const activePid = residentialAdapter.normalizeProviderId(
+          (this.residentialProxyConfig && this.residentialProxyConfig.provider) || this.activeResidentialProvider,
+          this.residentialProxyConfig ? this.residentialProxyConfig.host : ''
+        );
+        const activePreset = residentialAdapter.getProviderPreset(activePid, this.residentialProxyConfig ? this.residentialProxyConfig.host : '');
         const redactedConfig = this.residentialProxyConfig ? {
-          id: this.residentialProxyConfig.id || 'residential-upstream-primary',
+          id: this.residentialProxyConfig.id || activePreset.credentialId,
+          provider: activePid,
+          providerLabel: activePreset.label,
           host: this.residentialProxyConfig.host,
           port: this.residentialProxyConfig.port,
           type: this.residentialProxyConfig.type,
@@ -2609,10 +2829,42 @@ class PrivacyRelayService {
           success: true,
           residentialProxySelected: Boolean(this.residentialProxySelected),
           residentialDisabledByOwner: Boolean(this.residentialDisabledByOwner),
+          activeResidentialProvider: activePid,
+          activeResidentialProviderLabel: activePreset.label,
+          residentialProviders: this.getResidentialProvidersList(),
+          residentialProfiles: this.getRedactedResidentialProfiles(),
           residentialProxyConfig: redactedConfig,
           residentialProxy: current,
           decodoUsage: this.decodoUsageService ? this.decodoUsageService.getCachedSnapshot() : null
         }));
+        return;
+      }
+
+      // [RC47] POST /residential-proxy/switch-provider (Authenticated — 1-click multi-provider switch)
+      if (pathname === '/residential-proxy/switch-provider' && req.method === 'POST') {
+        let body = '';
+        req.on('data', c => { body += c; if (body.length > 16384) req.destroy(); });
+        req.on('end', async () => {
+          try {
+            const data = JSON.parse(body || '{}');
+            const out = await this.switchResidentialProvider(data.provider || data.providerId || '', {
+              selected: data.selected,
+              runProbe: data.runProbe !== false,
+              timeoutMs: data.timeoutMs || 10000,
+              target: data.target,
+              targetCa: data.targetCa,
+              verifyProtectionAndProvenance: data.verifyProtectionAndProvenance !== false
+            });
+            res.writeHead(out.success ? 200 : 400);
+            res.end(JSON.stringify({
+              ...out,
+              status: this.getStatus()
+            }));
+          } catch (e) {
+            res.writeHead(500);
+            res.end(JSON.stringify({ success: false, error: e.message }));
+          }
+        });
         return;
       }
 
@@ -2763,17 +3015,27 @@ class PrivacyRelayService {
                 return;
               }
               const rawPass = data.password || rawCfg.password || '';
-              let encryptedRef = this.residentialProxyPassword || '';
+              const targetProvider = residentialAdapter.normalizeProviderId(
+                data.provider || rawCfg.provider || this.activeResidentialProvider,
+                rawCfg.host
+              );
+              const preset = residentialAdapter.getProviderPreset(targetProvider, rawCfg.host);
+              const existingProfile = this.residentialProfiles && this.residentialProfiles[targetProvider];
+              const existingSameProviderRef = existingProfile
+                ? (existingProfile.credentialRef || '')
+                : ((this.activeResidentialProvider === targetProvider) ? (this.residentialProxyPassword || '') : '');
+              let encryptedRef = existingSameProviderRef;
               if (rawPass && typeof rawPass === 'string' && rawPass.trim().length > 0) {
                 encryptedRef = rawPass.startsWith('dpapi:') || rawPass.startsWith('ENV:')
                   ? rawPass.trim()
                   : winsec.encrypt(rawPass.trim());
               }
-              this.residentialProxyPassword = encryptedRef;
-              this.activeResidentialPort = Number(rawCfg.port);
-              this.residentialConsecutiveFailures = 0;
-              this.residentialProxyConfig = {
-                id: rawCfg.id || 'residential-upstream-primary',
+              const profileId = (rawCfg.id && rawCfg.id !== 'residential-upstream-primary')
+                ? rawCfg.id
+                : preset.credentialId;
+              const nextProfile = {
+                id: profileId,
+                provider: targetProvider,
                 host: rawCfg.host,
                 port: Number(rawCfg.port),
                 type: v.normalizedType || rawCfg.type,
@@ -2781,6 +3043,13 @@ class PrivacyRelayService {
                 ca: rawCfg.ca || null,
                 credentialRef: encryptedRef
               };
+              this.residentialProfiles[targetProvider] = { ...nextProfile };
+              this.activeResidentialProvider = targetProvider;
+              this.residentialProxyPassword = encryptedRef;
+              this.activeResidentialPort = Number(rawCfg.port);
+              this.residentialConsecutiveFailures = 0;
+              this._resDecryptCache = null;
+              this.residentialProxyConfig = { ...nextProfile };
               this.residentialProxyState = {
                 status: 'PROXY_READY',
                 detail: 'VERIFICATION_REQUIRED',
@@ -2819,10 +3088,12 @@ class PrivacyRelayService {
             res.writeHead(200);
             res.end(JSON.stringify({
               success: true,
+              activeResidentialProvider: this.activeResidentialProvider,
               residentialProxySelected: Boolean(this.residentialProxySelected),
               residentialAuthMode: this.getResidentialAuthMode(),
               independentResidentialMode: Boolean(this.residentialProxySelected && this.isResidentialReadyNow()),
               residentialProxy: this.residentialProxyState,
+              residentialProfiles: this.getRedactedResidentialProfiles(),
               status: this.getStatus()
             }));
           } catch (e) {
@@ -4112,6 +4383,78 @@ class PrivacyRelayService {
         const forwardResidentialHttp = () => {
           const resCfg = this.getEffectiveResidentialConfig();
           const resPass = this.residentialProxyPassword ? winsec.decrypt(this.residentialProxyPassword) : '';
+          if (resCfg.type === 'SOCKS5_PROXY') {
+            let parsedUrl;
+            try {
+              parsedUrl = new URL(req.url.startsWith('http') ? req.url : `http://${req.headers.host || ''}${req.url}`);
+            } catch (_) {
+              res.writeHead(400, { 'Content-Type': 'text/plain' });
+              res.end('RESIDENTIAL_UPSTREAM_FAIL_CLOSED: INVALID_HTTP_URL');
+              return;
+            }
+            const targetHost = parsedUrl.hostname;
+            const targetPort = Number(parsedUrl.port || 80);
+            const targetPath = `${parsedUrl.pathname || '/'}${parsedUrl.search || ''}`;
+            const fwdHeaders = { ...req.headers };
+            delete fwdHeaders['proxy-connection'];
+            delete fwdHeaders['proxy-authorization'];
+            let httpClientAborted = false;
+            req.on('error', () => { httpClientAborted = true; });
+            res.on('error', () => { httpClientAborted = true; });
+            residentialAdapter.connectViaProxy(resCfg, resPass, { host: targetHost, port: targetPort }, 15000).then((connRes) => {
+              if (httpClientAborted) {
+                if (connRes && connRes.socket) { try { connRes.socket.destroy(); } catch (_) { } }
+                return;
+              }
+              if (!connRes || connRes.status !== residentialAdapter.STATUS.PROXY_READY || !connRes.socket) {
+                const st = (connRes && connRes.status) || 'PROXY_UNREACHABLE';
+                const det = (connRes && connRes.detail) || 'SOCKS5_CONNECT_FAILED';
+                this.residentialProxyState = residentialAdapter.status(st, det, null, connRes?.upstreamError ? { upstreamError: connRes.upstreamError } : {});
+                this.trafficStats.failClosedDrops++;
+                if (st === 'PROXY_UNREACHABLE') this.triggerFastResidentialRecovery(`HTTP_SOCKS5_${det}`);
+                try {
+                  if (!res.headersSent) {
+                    res.writeHead(502, { 'Content-Type': 'text/plain' });
+                    res.end(`RESIDENTIAL_UPSTREAM_FAIL_CLOSED: ${st}_${det}`);
+                  }
+                } catch (_) { }
+                return;
+              }
+              const s5Sock = connRes.socket;
+              const s5Req = http.request({
+                hostname: targetHost,
+                port: targetPort,
+                path: targetPath,
+                method: req.method,
+                headers: fwdHeaders,
+                createConnection: () => s5Sock
+              }, (proxyRes) => {
+                try {
+                  res.writeHead(proxyRes.statusCode, proxyRes.headers);
+                  proxyRes.pipe(res);
+                } catch (_) { }
+                proxyRes.on('error', () => { try { res.destroy(); } catch (_) { } });
+              });
+              req.on('error', () => { try { s5Req.destroy(); } catch (_) { } });
+              res.on('error', () => { try { s5Req.destroy(); } catch (_) { } });
+              s5Req.on('error', (err) => {
+                if (httpClientAborted) return;
+                this.residentialProxyState = residentialAdapter.status('PROXY_UNREACHABLE', err.code || err.message);
+                this.trafficStats.failClosedDrops++;
+                this.triggerFastResidentialRecovery(`HTTP_SOCKS5_REQ_${err.code || 'ERR'}`);
+                try {
+                  if (!res.headersSent) {
+                    res.writeHead(502, { 'Content-Type': 'text/plain' });
+                    res.end(`RESIDENTIAL_UPSTREAM_FAIL_CLOSED: ${err.message}`);
+                  } else {
+                    res.destroy();
+                  }
+                } catch (_) { }
+              });
+              req.pipe(s5Req);
+            });
+            return;
+          }
           const isResTls = resCfg.type === 'HTTPS_PROXY';
           const resOptions = {
             hostname: resCfg.host,
@@ -4357,6 +4700,58 @@ class PrivacyRelayService {
         const forwardResidentialConnect = () => {
           const resCfg = this.getEffectiveResidentialConfig();
           const resPass = this.residentialProxyPassword ? winsec.decrypt(this.residentialProxyPassword) : '';
+          if (resCfg.type === 'SOCKS5_PROXY') {
+            const rawTarget = String(req.url || '').trim();
+            const lastColon = rawTarget.lastIndexOf(':');
+            const targetHost = lastColon > 0 ? rawTarget.slice(0, lastColon) : rawTarget;
+            const targetPort = lastColon > 0 ? Number(rawTarget.slice(lastColon + 1)) : 443;
+            let clientClosed = false;
+            clientSocket.once('close', () => { clientClosed = true; });
+            residentialAdapter.connectViaProxy(resCfg, resPass, { host: targetHost, port: targetPort }, 15000).then((connRes) => {
+              if (clientClosed || clientSocket.destroyed) {
+                if (connRes && connRes.socket) { try { connRes.socket.destroy(); } catch (_) { } }
+                return;
+              }
+              if (!connRes || connRes.status !== residentialAdapter.STATUS.PROXY_READY || !connRes.socket) {
+                const st = (connRes && connRes.status) || 'PROXY_UNREACHABLE';
+                const det = (connRes && connRes.detail) || 'SOCKS5_CONNECT_FAILED';
+                this.residentialProxyState = residentialAdapter.status(st, det, null, connRes?.upstreamError ? { upstreamError: connRes.upstreamError } : {});
+                this.trafficStats.failClosedDrops++;
+                if (st === 'PROXY_UNREACHABLE') this.triggerFastResidentialRecovery(`CONNECT_SOCKS5_${det}`);
+                this.log(`[RESIDENTIAL_SOCKS5_CONNECT_FAILED] status=${st} detail=${det}`);
+                try {
+                  clientSocket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+                  clientSocket.destroy();
+                } catch (_) { }
+                return;
+              }
+              const upstreamSocket = connRes.socket;
+              try { upstreamSocket.setKeepAlive(true, 10000); } catch (_) { }
+              if (isCampaignTarget) {
+                this.lastCampaignConnectAt = Date.now();
+                this.campaignConnectTunnels = (this.campaignConnectTunnels || 0) + 1;
+              }
+              if (this.activeTunnelSockets) {
+                this.activeTunnelSockets.add(clientSocket);
+                this.activeTunnelSockets.add(upstreamSocket);
+                clientSocket.once('close', () => { try { this.activeTunnelSockets.delete(clientSocket); } catch (_) { } });
+                upstreamSocket.once('close', () => { try { this.activeTunnelSockets.delete(upstreamSocket); } catch (_) { } });
+              }
+              upstreamSocket.on('error', () => { try { clientSocket.destroy(); } catch (_) { } });
+              upstreamSocket.on('close', () => { try { clientSocket.end(); } catch (_) { } });
+              clientSocket.on('close', () => { try { upstreamSocket.destroy(); } catch (_) { } });
+              try {
+                clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+                if (head && head.length > 0) upstreamSocket.write(head);
+                upstreamSocket.pipe(clientSocket);
+                clientSocket.pipe(upstreamSocket);
+              } catch (_) {
+                try { clientSocket.destroy(); } catch (__) { }
+                try { upstreamSocket.destroy(); } catch (__) { }
+              }
+            });
+            return;
+          }
           const isResTls = resCfg.type === 'HTTPS_PROXY';
           let resConnectReq = `CONNECT ${req.url} HTTP/1.1\r\nHost: ${req.url}\r\n`;
           if (resCfg.username) {

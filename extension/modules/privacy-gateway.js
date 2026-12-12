@@ -765,6 +765,11 @@
                             ? companionStatusRaw.residentialCredentialDecryptable
                             : null,
                         residentialUpstreamError: (decodo && decodo.error) || (companionStatusRaw && companionStatusRaw.residentialProxy && companionStatusRaw.residentialProxy.upstreamError) || null,
+                        activeResidentialProvider: (companionStatusRaw && companionStatusRaw.activeResidentialProvider) || 'decodo',
+                        activeResidentialProviderLabel: (companionStatusRaw && companionStatusRaw.activeResidentialProviderLabel) || 'Decodo (Smartproxy)',
+                        activeResidentialProviderShortLabel: (companionStatusRaw && companionStatusRaw.activeResidentialProviderShortLabel) || 'Decodo',
+                        residentialProviders: (companionStatusRaw && Array.isArray(companionStatusRaw.residentialProviders)) ? companionStatusRaw.residentialProviders : null,
+                        residentialProfiles: (companionStatusRaw && companionStatusRaw.residentialProfiles) || null,
                         residentialEndpoint: (companionStatusRaw && companionStatusRaw.residentialEndpoint) || null,
                         residentialStatusLabel: (companionStatusRaw && companionStatusRaw.residentialStatusLabel) || null,
                         http407Classification: (companionStatusRaw && companionStatusRaw.http407Classification) || null,
@@ -1687,14 +1692,19 @@
          * Passwords are NEVER stored in chrome.storage.
          */
         async configureResidentialProxy(cfg = {}) {
+            const normType = (cfg.type === 'HTTPS_PROXY' || cfg.type === 'SOCKS5_PROXY')
+                ? cfg.type
+                : 'HTTP_PROXY';
             const payload = {
                 selected: cfg.selected !== undefined ? Boolean(cfg.selected) : true,
                 runProbe: cfg.runProbe !== false,
+                provider: cfg.provider ? String(cfg.provider).trim().toLowerCase() : undefined,
                 config: {
-                    id: cfg.id || 'residential-upstream-primary',
+                    id: cfg.id || undefined,
+                    provider: cfg.provider ? String(cfg.provider).trim().toLowerCase() : undefined,
                     host: String(cfg.host || '').trim(),
                     port: Number(cfg.port),
-                    type: cfg.type === 'HTTPS_PROXY' ? 'HTTPS_PROXY' : 'HTTP_PROXY',
+                    type: normType,
                     username: String(cfg.username || '').trim()
                 }
             };
@@ -1704,6 +1714,26 @@
             const res = await this._relayControlFetch('/residential-proxy/configure', {
                 method: 'POST',
                 body: payload
+            });
+            if (res && res.success) {
+                this.lastEgressMonitor = null;
+                this._lastEgressCheckTime = 0;
+                if (this.config) {
+                    this.config.residentialProxyEnabled = Boolean(res.residentialProxySelected);
+                }
+            }
+            return res;
+        }
+
+        async switchResidentialProvider(provider, opts = {}) {
+            const res = await this._relayControlFetch('/residential-proxy/switch-provider', {
+                method: 'POST',
+                body: {
+                    provider: String(provider || '').trim().toLowerCase(),
+                    selected: opts.selected !== undefined ? Boolean(opts.selected) : true,
+                    runProbe: opts.runProbe !== false,
+                    timeoutMs: opts.timeoutMs || 10000
+                }
             });
             if (res && res.success) {
                 this.lastEgressMonitor = null;

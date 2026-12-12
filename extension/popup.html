@@ -25,7 +25,7 @@
         <!-- [RC37/RC45] Always-Visible Top Version Pill & Safe GitHub Updater Bar (Above Header, Zero Clipping) -->
         <div id="sidepanel-version-update-bar" class="sidepanel-version-update-bar" aria-label="XPIDER 버전 및 업데이트">
             <div class="sidepanel-version-info">
-                <span id="sidepanel-version-pill" class="sidepanel-version-pill" title="현재 설치된 XPIDER 패키지 버전">📦 v7.1.0 · RC46</span>
+                <span id="sidepanel-version-pill" class="sidepanel-version-pill" title="현재 설치된 XPIDER 패키지 버전">📦 v7.1.0 · RC47</span>
             </div>
             <div class="sidepanel-version-actions">
                 <button type="button" id="btn-sidepanel-check-update" class="sidepanel-update-btn" title="GitHub 공식 릴리스(goodkie/v-show)에서 XPIDER 최신 버전 확인 및 안전 업데이트">🔄 업데이트 확인</button>
@@ -1139,27 +1139,40 @@
                                             <span id="row-browser-source" style="color: #64748b; font-size: 9px;">source: NONE</span>
                                         </div>
                                     </div>
-                                    <!-- Row 2: DECODO RESIDENTIAL EXIT IP + Independent ON/OFF Switch & Real Usage Balance -->
+                                    <!-- Row 2: 2ND-LAYER RESIDENTIAL EXIT IP + Multi-Provider Selector (Decodo / StarVPN / Evomi / IPRoyal / Custom + HTTP/HTTPS/SOCKS5) -->
                                     <div style="padding: 6px; background: rgba(30, 41, 59, 0.55); border-radius: 4px; border: 1px solid rgba(167,139,250,0.25);">
                                         <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
-                                            <span style="font-weight: 700; color: #e2e8f0;">2. DECODO RESIDENTIAL EXIT IP:</span>
+                                            <span id="row-res-provider-title" style="font-weight: 700; color: #e2e8f0;">2. RESIDENTIAL EXIT IP (<span id="res-active-provider-badge" style="color:#c4b5fd;">Decodo</span>):</span>
                                             <span id="row-decodo-status" style="font-weight: 700; color: #94a3b8;">NOT_CONFIGURED</span>
                                         </div>
                                         <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 2px;">
                                             <span id="row-decodo-ip" style="color: #a78bfa; font-weight: 600;">...</span>
                                             <span id="row-decodo-source" style="color: #64748b; font-size: 9px;">source: UPSTREAM_PROBE</span>
                                         </div>
-                                        <!-- [Directive #7001053230 Feature A] Independent Residential Proxies ON/OFF Control -->
+                                        <!-- [Directive #7001053230 Feature A + RC47 Multi-Provider Selector] Independent Residential Proxies ON/OFF & Provider Switch -->
                                         <div id="residential-proxy-control-box" style="margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(148,163,184,0.25);">
                                             <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
-                                                <label style="display: flex; align-items: center; gap: 5px; cursor: pointer; font-weight: 700; color: #f8fafc; font-size: 10px;" title="Decodo 주거용 프록시만 독립적으로 켜거나 끕니다. 꺼도 전역 Privacy Gateway와 보호 릴레이(DigitalOcean)는 유지되며 직접 연결로 우회하지 않습니다.">
+                                                <label style="display: flex; align-items: center; gap: 5px; cursor: pointer; font-weight: 700; color: #f8fafc; font-size: 10px;" title="2차 주거용 프록시(Decodo/StarVPN/Evomi/IPRoyal/Custom)만 독립적으로 켜거나 끕니다. 꺼도 전역 Privacy Gateway는 유지되며 직접 연결로 우회하지 않습니다.">
                                                     <input type="checkbox" id="residential-proxy-toggle" style="cursor: pointer;" />
-                                                    <span>Residential Proxies (Decodo): <span id="residential-toggle-onoff-text">OFF</span></span>
+                                                    <span>Residential Proxies (<span id="res-toggle-provider-name">Decodo</span>): <span id="residential-toggle-onoff-text">OFF</span></span>
                                                 </label>
                                                 <span id="residential-proxy-state-badge" style="font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 3px; background: rgba(148,163,184,0.15); color: #94a3b8;">RESIDENTIAL: CHECKING</span>
                                             </div>
+                                            <!-- [RC47] 1-Click 2nd-Layer Provider Quick Switcher -->
+                                            <div style="display: flex; align-items: center; gap: 4px; margin-top: 5px;">
+                                                <span style="font-size: 9px; color: #cbd5e1; font-weight: 700; flex-shrink: 0;">공급자:</span>
+                                                <select id="res-provider-quick-select" style="flex: 1; font-size: 9px; padding: 2px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 3px; cursor: pointer;">
+                                                    <option value="decodo">Decodo (Smartproxy)</option>
+                                                    <option value="starvpn">StarVPN Residential</option>
+                                                    <option value="evomi">Evomi Residential</option>
+                                                    <option value="iproyal">IPRoyal Residential</option>
+                                                    <option value="custom">Custom (HTTP/HTTPS/SOCKS5)</option>
+                                                </select>
+                                                <span id="res-provider-proto-pill" style="font-size: 8.5px; font-weight: 700; padding: 2px 5px; border-radius: 3px; background: rgba(56,189,248,0.16); color: #38bdf8; flex-shrink: 0;">HTTP</span>
+                                                <button id="res-provider-switch-btn" type="button" style="flex-shrink: 0; padding: 2px 7px; font-size: 8.5px; font-weight: 700; background: #4f46e5; color: #fff; border: none; border-radius: 3px; cursor: pointer;" title="저장된 공급자 프로필로 즉시 전환 및 검증">🔄 전환</button>
+                                            </div>
                                             <div id="residential-toggle-explain" style="margin-top: 3px; font-size: 9px; color: #94a3b8; line-height: 1.3; font-family: system-ui, sans-serif;">
-                                                ON: 2차 주거용 프록시(Decodo/Evomi/IPRoyal 등)를 1차 라우터·DO 서버와 무관하게 독립 작동(계정/비번 인증 시 라우터 IP 회전·교체에도 유지) · OFF: 1차 보호 릴레이만 사용.
+                                                ON: 2차 주거용 프록시(Decodo · StarVPN · Evomi · IPRoyal · Custom · HTTP/HTTPS/SOCKS5)를 1차 라우터·DO 서버와 무관하게 독립 작동 · 각 공급자 계정은 DPAPI로 따로 보관되어 1클릭 전환 가능.
                                             </div>
                                             <div style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; font-size: 8.5px;">
                                                 <span id="res-status-local-relay" style="padding: 1px 4px; border-radius: 3px; background: rgba(15,23,42,0.7); color: #94a3b8;">LOCAL RELAY: CHECKING</span>
@@ -1168,20 +1181,45 @@
                                             </div>
                                             <div id="residential-toggle-feedback" style="display: none; margin-top: 4px; padding: 4px 6px; border-radius: 3px; font-size: 9px; font-family: system-ui, sans-serif; line-height: 1.3;"></div>
                                             <details id="residential-endpoint-config-details" style="margin-top: 5px;">
-                                                <summary style="cursor: pointer; font-size: 8.5px; color: #38bdf8; font-family: system-ui, sans-serif;">🔐 2차 주거용 프록시(Decodo/대체) 호스트 · 계정/비번 설정 (라우터 IP 독립용 · DPAPI)</summary>
+                                                <summary style="cursor: pointer; font-size: 8.5px; color: #38bdf8; font-family: system-ui, sans-serif;">🔐 2차 주거용 프록시 공급자(Decodo/StarVPN/Evomi/IPRoyal/Custom) · 프로토콜 · 계정 설정 (DPAPI)</summary>
+                                                <div style="margin-top: 4px; display: grid; grid-template-columns: 1fr 94px; gap: 4px;">
+                                                    <select id="res-cfg-provider" style="font-size: 9px; padding: 3px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;">
+                                                        <option value="decodo">Decodo (Smartproxy)</option>
+                                                        <option value="starvpn">StarVPN Residential</option>
+                                                        <option value="evomi">Evomi Residential</option>
+                                                        <option value="iproyal">IPRoyal Residential</option>
+                                                        <option value="custom">Custom (직접 입력)</option>
+                                                    </select>
+                                                    <select id="res-cfg-protocol" style="font-size: 9px; padding: 3px 5px; background: #0f172a; color: #38bdf8; border: 1px solid #334155; border-radius: 3px; font-weight: 700;">
+                                                        <option value="HTTP_PROXY">HTTP</option>
+                                                        <option value="HTTPS_PROXY">HTTPS</option>
+                                                        <option value="SOCKS5_PROXY">SOCKS5</option>
+                                                    </select>
+                                                </div>
                                                 <div style="margin-top: 4px; display: grid; grid-template-columns: 1fr 64px; gap: 4px;">
-                                                    <input type="text" id="res-cfg-host" placeholder="gate.decodo.com 또는 us.decodo.com" style="font-size: 9px; padding: 3px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;" />
+                                                    <input type="text" id="res-cfg-host" placeholder="us.decodo.com / us.starvpn.com / core-residential.evomi.com" style="font-size: 9px; padding: 3px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;" />
                                                     <input type="number" id="res-cfg-port" placeholder="10001" style="font-size: 9px; padding: 3px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;" />
                                                 </div>
                                                 <div style="margin-top: 4px; display: grid; grid-template-columns: 1fr 1fr; gap: 4px;">
                                                     <input type="text" id="res-cfg-username" placeholder="Username (라우터 IP 독립 필수)" autocomplete="off" style="font-size: 9px; padding: 3px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;" />
                                                     <input type="password" id="res-cfg-password" placeholder="Password (DPAPI 암호화)" autocomplete="off" style="font-size: 9px; padding: 3px 5px; background: #0f172a; color: #f8fafc; border: 1px solid #334155; border-radius: 3px;" />
                                                 </div>
+                                                <div id="res-cfg-provider-hint" style="margin-top: 3px; font-size: 8.5px; color: #94a3b8; font-family: system-ui, sans-serif; line-height: 1.3;">
+                                                    Decodo: us.decodo.com:10001 (HTTP) · StarVPN: 대시보드 제공 호스트/포트 (SOCKS5 또는 HTTP) · Evomi: core-residential.evomi.com:1000 (HTTP/SOCKS5)
+                                                </div>
                                                 <div style="margin-top: 4px; display: flex; justify-content: space-between; align-items: center; gap: 4px;">
-                                                    <span id="res-cfg-status" style="font-size: 8.5px; color: #94a3b8; font-family: system-ui, sans-serif;">계정/비번 입력 시 라우터 VPN IP가 바뀌어도 407 없이 작동합니다.</span>
+                                                    <span id="res-cfg-status" style="font-size: 8.5px; color: #94a3b8; font-family: system-ui, sans-serif;">각 공급자별 비밀번호는 DPAPI로 독립 보관됩니다.</span>
                                                     <button id="res-cfg-save-btn" type="button" style="flex-shrink: 0; padding: 2px 7px; font-size: 8.5px; background: #059669; color: #fff; border: none; border-radius: 3px; cursor: pointer;">💾 저장 · 검증</button>
                                                 </div>
                                             </details>
+                                        </div>
+                                        <!-- [RC47] Active Non-Decodo Provider Info Card (StarVPN / Evomi / IPRoyal / Custom) -->
+                                        <div id="non-decodo-provider-card" style="display: none; margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(148,163,184,0.25);">
+                                            <div style="display: flex; justify-content: space-between; align-items: center; gap: 4px;">
+                                                <span id="non-decodo-card-title" style="font-weight: 700; color: #cbd5e1; font-size: 9.5px;">🌐 ACTIVE 2ND-LAYER PROVIDER</span>
+                                                <a id="non-decodo-dashboard-link" href="https://www.starvpn.com/" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; font-size: 8.5px; text-decoration: underline;">대시보드 열기</a>
+                                            </div>
+                                            <div id="non-decodo-card-summary" style="margin-top: 3px; font-size: 9px; color: #cbd5e1; line-height: 1.35;"></div>
                                         </div>
                                         <!-- [Directive #7001053230 Feature B] Real Decodo Remaining Traffic (Read-Only Official API) -->
                                         <div id="decodo-usage-card" style="margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(148,163,184,0.25);">

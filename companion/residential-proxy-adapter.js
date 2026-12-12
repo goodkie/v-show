@@ -41,13 +41,100 @@ const STATUS = Object.freeze({
   LEAK_TEST_FAILED: 'LEAK_TEST_FAILED'
 });
 
+const PROVIDER_PRESETS = Object.freeze({
+  decodo: Object.freeze({
+    id: 'decodo',
+    label: 'Decodo (Smartproxy)',
+    shortLabel: 'Decodo',
+    defaultHost: 'us.decodo.com',
+    defaultPort: 10001,
+    defaultType: 'HTTP_PROXY',
+    dashboardUrl: 'https://dashboard.decodo.com/',
+    credentialId: 'residential-upstream-primary',
+    note: '기존 Decodo/Smartproxy 주거용 (HTTP/HTTPS · us.decodo.com:10001 또는 gate.decodo.com:7000)'
+  }),
+  starvpn: Object.freeze({
+    id: 'starvpn',
+    label: 'StarVPN Residential',
+    shortLabel: 'StarVPN',
+    defaultHost: 'us.starvpn.com',
+    defaultPort: 1080,
+    defaultType: 'SOCKS5_PROXY',
+    dashboardUrl: 'https://www.starvpn.com/',
+    credentialId: 'residential-provider-starvpn',
+    note: 'StarVPN 주거용 프록시 (SOCKS5/HTTP · 월정액 Business $20 / Premium $45 / Enterprise $1/GB)'
+  }),
+  evomi: Object.freeze({
+    id: 'evomi',
+    label: 'Evomi Residential',
+    shortLabel: 'Evomi',
+    defaultHost: 'core-residential.evomi.com',
+    defaultPort: 1000,
+    defaultType: 'HTTP_PROXY',
+    dashboardUrl: 'https://my.evomi.com/',
+    credentialId: 'residential-provider-evomi',
+    note: 'Evomi 초저가 주거용 (HTTP/HTTPS/SOCKS5 · PAYG $0.99/GB 무기한 이월 · Core $0.49/GB)'
+  }),
+  iproyal: Object.freeze({
+    id: 'iproyal',
+    label: 'IPRoyal Residential',
+    shortLabel: 'IPRoyal',
+    defaultHost: 'geo.iproyal.com',
+    defaultPort: 12321,
+    defaultType: 'HTTP_PROXY',
+    dashboardUrl: 'https://dashboard.iproyal.com/',
+    credentialId: 'residential-provider-iproyal',
+    note: 'IPRoyal 주거용 (HTTP/HTTPS/SOCKS5 · geo.iproyal.com:12321 · 트래픽 무기한 이월)'
+  }),
+  custom: Object.freeze({
+    id: 'custom',
+    label: 'Custom (HTTP/HTTPS/SOCKS5)',
+    shortLabel: 'Custom',
+    defaultHost: '',
+    defaultPort: 8080,
+    defaultType: 'HTTP_PROXY',
+    dashboardUrl: '',
+    credentialId: 'residential-provider-custom',
+    note: '임의의 HTTP / HTTPS / SOCKS5 주거용 프록시 호스트·포트·계정 직접 입력'
+  })
+});
+
+function inferProviderFromHost(host) {
+  const h = String(host || '').trim().toLowerCase();
+  if (!h) return 'decodo';
+  if (/(^|\.)(decodo|smartproxy)\.com$/.test(h)) return 'decodo';
+  if (/(^|\.)starvpn\./.test(h)) return 'starvpn';
+  if (/(^|\.)evomi\./.test(h)) return 'evomi';
+  if (/(^|\.)iproyal\./.test(h)) return 'iproyal';
+  return 'custom';
+}
+
+function normalizeProviderId(raw, host = '') {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s && Object.prototype.hasOwnProperty.call(PROVIDER_PRESETS, s)) return s;
+  if (host) return inferProviderFromHost(host);
+  return 'decodo';
+}
+
+function getProviderPreset(providerId, host = '') {
+  const id = normalizeProviderId(providerId, host);
+  return PROVIDER_PRESETS[id] || PROVIDER_PRESETS.decodo;
+}
+
 function normalizeProxyType(cfg) {
   if (!cfg || typeof cfg !== 'object') return null;
-  if (cfg.type === 'HTTP_PROXY' || cfg.type === 'HTTPS_PROXY') return cfg.type;
+  if (cfg.type === 'HTTP_PROXY' || cfg.type === 'HTTPS_PROXY' || cfg.type === 'SOCKS5_PROXY') return cfg.type;
+  if (typeof cfg.type === 'string') {
+    const t = cfg.type.trim().toLowerCase().replace(/:$/, '');
+    if (t === 'http' || t === 'http_proxy') return 'HTTP_PROXY';
+    if (t === 'https' || t === 'https_proxy') return 'HTTPS_PROXY';
+    if (t === 'socks5' || t === 'socks5h' || t === 'socks5_proxy') return 'SOCKS5_PROXY';
+  }
   if (typeof cfg.protocol === 'string') {
     const proto = cfg.protocol.trim().toLowerCase().replace(/:$/, '');
     if (proto === 'http') return 'HTTP_PROXY';
     if (proto === 'https') return 'HTTPS_PROXY';
+    if (proto === 'socks5' || proto === 'socks5h') return 'SOCKS5_PROXY';
   }
   return cfg.type || null;
 }
@@ -59,11 +146,168 @@ function validateConfig(cfg) {
   if (typeof host !== 'string' || !/^[a-zA-Z0-9.-]{1,253}$/.test(host)) return { ok: false, reason: 'INVALID_HOST' };
   const p = Number(port);
   if (!Number.isInteger(p) || p < 1 || p > 65535) return { ok: false, reason: 'INVALID_PORT' };
-  if (type !== 'HTTP_PROXY' && type !== 'HTTPS_PROXY') return { ok: false, reason: 'UNSUPPORTED_TYPE' };
+  if (type !== 'HTTP_PROXY' && type !== 'HTTPS_PROXY' && type !== 'SOCKS5_PROXY') return { ok: false, reason: 'UNSUPPORTED_TYPE' };
   return { ok: true, normalizedType: type };
 }
 
+/**
+ * RFC 1928 SOCKS5 + RFC 1929 Username/Password authenticated CONNECT tunnel.
+ * Uses ATYP=0x03 (DOMAINNAME) for hostnames so DNS is resolved remotely at the SOCKS5 proxy (zero local DNS leak).
+ * Strictly fail-closed on authentication or relay failures.
+ */
+function connectViaSocks5(cfg, password, target, timeoutMs) {
+  return new Promise((resolve) => {
+    const targetHost = String(target && target.host ? target.host : '').trim();
+    const targetPort = Number(target && target.port ? target.port : 443);
+    if (!targetHost || !Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) {
+      return resolve({ status: STATUS.PROXY_UNREACHABLE, detail: 'INVALID_TARGET' });
+    }
+    if (net.isIPv6(targetHost)) {
+      return resolve({ status: STATUS.PROXY_UNREACHABLE, detail: 'IPV6_LITERAL_BLOCKED' });
+    }
+
+    const userStr = cfg.username ? String(cfg.username) : '';
+    const passStr = password ? String(password) : '';
+    const hasAuth = userStr.length > 0;
+    const userBuf = Buffer.from(userStr, 'utf8');
+    const passBuf = Buffer.from(passStr, 'utf8');
+    if (hasAuth && (userBuf.length > 255 || passBuf.length > 255)) {
+      return resolve({ status: STATUS.AUTH_FAILED, detail: 'SOCKS5_CREDENTIAL_TOO_LONG' });
+    }
+
+    let settled = false;
+    const sock = net.connect({ host: cfg.host, port: Number(cfg.port) });
+    let onData = null;
+    const done = (r) => {
+      if (settled) return;
+      settled = true;
+      if (onData) sock.removeListener('data', onData);
+      try { sock.destroy(); } catch (_) { }
+      resolve(r);
+    };
+    const succeed = (extraBytes) => {
+      if (settled) return;
+      settled = true;
+      if (onData) sock.removeListener('data', onData);
+      sock.removeAllListeners('close');
+      sock.removeAllListeners('end');
+      sock.removeAllListeners('error');
+      sock.setTimeout(0);
+      if (extraBytes && extraBytes.length > 0) {
+        sock.unshift(extraBytes);
+      }
+      resolve({ status: STATUS.PROXY_READY, socket: sock });
+    };
+
+    const sendConnectRequest = () => {
+      const portBuf = Buffer.alloc(2);
+      portBuf.writeUInt16BE(targetPort, 0);
+      let addrPart;
+      if (net.isIPv4(targetHost)) {
+        const octets = targetHost.split('.').map(n => Number(n));
+        addrPart = Buffer.from([0x01, octets[0], octets[1], octets[2], octets[3]]);
+      } else {
+        const hostBuf = Buffer.from(targetHost, 'utf8');
+        if (hostBuf.length === 0 || hostBuf.length > 255) {
+          return done({ status: STATUS.PROXY_UNREACHABLE, detail: 'INVALID_TARGET_HOST' });
+        }
+        addrPart = Buffer.concat([Buffer.from([0x03, hostBuf.length]), hostBuf]);
+      }
+      const req = Buffer.concat([Buffer.from([0x05, 0x01, 0x00]), addrPart, portBuf]);
+      sock.write(req);
+    };
+
+    let stage = 'GREETING'; // 'GREETING' | 'AUTH' | 'CONNECT'
+    let buf = Buffer.alloc(0);
+
+    onData = (chunk) => {
+      if (settled) return;
+      buf = Buffer.concat([buf, chunk]);
+      while (!settled) {
+        if (stage === 'GREETING') {
+          if (buf.length < 2) return;
+          const ver = buf[0];
+          const method = buf[1];
+          buf = buf.subarray(2);
+          if (ver !== 0x05) return done({ status: STATUS.PROXY_UNREACHABLE, detail: 'SOCKS5_BAD_VERSION' });
+          if (method === 0xFF) return done({ status: STATUS.AUTH_FAILED, detail: 'SOCKS5_NO_ACCEPTABLE_AUTH' });
+          if (method === 0x02) {
+            if (!hasAuth) return done({ status: STATUS.AUTH_FAILED, detail: 'SOCKS5_AUTH_REQUIRED' });
+            stage = 'AUTH';
+            const authPacket = Buffer.concat([
+              Buffer.from([0x01, userBuf.length]),
+              userBuf,
+              Buffer.from([passBuf.length]),
+              passBuf
+            ]);
+            sock.write(authPacket);
+            continue;
+          }
+          if (method === 0x00) {
+            stage = 'CONNECT';
+            sendConnectRequest();
+            continue;
+          }
+          return done({ status: STATUS.AUTH_FAILED, detail: `SOCKS5_UNSUPPORTED_METHOD_${method}` });
+        }
+
+        if (stage === 'AUTH') {
+          if (buf.length < 2) return;
+          const authVer = buf[0];
+          const authStatus = buf[1];
+          buf = buf.subarray(2);
+          if (authVer !== 0x01 || authStatus !== 0x00) {
+            return done({ status: STATUS.AUTH_FAILED, detail: 'SOCKS5_AUTH_FAILED', upstreamError: `SOCKS5 authentication rejected (status=${authStatus})` });
+          }
+          stage = 'CONNECT';
+          sendConnectRequest();
+          continue;
+        }
+
+        if (stage === 'CONNECT') {
+          if (buf.length < 4) return;
+          const ver = buf[0];
+          const rep = buf[1];
+          const atyp = buf[3];
+          if (ver !== 0x05) return done({ status: STATUS.PROXY_UNREACHABLE, detail: 'SOCKS5_BAD_REPLY_VERSION' });
+          let needed = 0;
+          if (atyp === 0x01) needed = 4 + 4 + 2;
+          else if (atyp === 0x04) needed = 4 + 16 + 2;
+          else if (atyp === 0x03) {
+            if (buf.length < 5) return;
+            needed = 4 + 1 + buf[4] + 2;
+          } else {
+            return done({ status: STATUS.PROXY_UNREACHABLE, detail: `SOCKS5_BAD_ATYP_${atyp}` });
+          }
+          if (buf.length < needed) return;
+          const extra = buf.subarray(needed);
+          if (rep !== 0x00) {
+            const repDetail = rep === 0x02 ? 'SOCKS5_RULESET_DENIED' : `SOCKS5_REP_${rep}`;
+            return done({ status: STATUS.PROXY_UNREACHABLE, detail: repDetail, upstreamError: `SOCKS5 CONNECT failed (REP=0x${rep.toString(16).padStart(2, '0')})` });
+          }
+          return succeed(extra);
+        }
+      }
+    };
+
+    sock.setTimeout(timeoutMs, () => done({ status: STATUS.PROXY_UNREACHABLE, detail: 'TIMEOUT' }));
+    sock.on('error', (e) => done({ status: STATUS.PROXY_UNREACHABLE, detail: e.code || 'ERROR' }));
+    sock.on('close', () => done({ status: STATUS.PROXY_UNREACHABLE, detail: 'CONNECTION_CLOSED' }));
+    sock.on('end', () => done({ status: STATUS.PROXY_UNREACHABLE, detail: 'CONNECTION_CLOSED' }));
+    sock.on('data', onData);
+    sock.once('connect', () => {
+      // Offer username/password (0x02) + no-auth (0x00) when username configured, or no-auth only when unauthenticated
+      const greeting = hasAuth ? Buffer.from([0x05, 0x02, 0x02, 0x00]) : Buffer.from([0x05, 0x01, 0x00]);
+      sock.write(greeting);
+    });
+  });
+}
+
 function connectViaProxy(cfg, password, target, timeoutMs) {
+  const proxyType = normalizeProxyType(cfg);
+  if (proxyType === 'SOCKS5_PROXY') {
+    return connectViaSocks5(cfg, password, target, timeoutMs);
+  }
   return new Promise((resolve) => {
     let settled = false;
     const done = (r) => {
@@ -72,7 +316,6 @@ function connectViaProxy(cfg, password, target, timeoutMs) {
       try { sock.destroy(); } catch (_) { }
       resolve(r);
     };
-    const proxyType = normalizeProxyType(cfg);
     const opts = { host: cfg.host, port: Number(cfg.port) };
     if (!net.isIP(cfg.host)) opts.servername = cfg.host;
     if (cfg.ca) opts.ca = cfg.ca;
@@ -367,4 +610,22 @@ function maskIp(ip) {
   return `${p[0]}.${p[1]}.*.*`;
 }
 
-module.exports = { STATUS, validateConfig, connectViaProxy, observeIp, verifyAsnProvenance, verifyDnsAndIpv6Protection, isDecodoGatewayHost, buildDecodoFallbackPorts, probe, maskIp, status };
+module.exports = {
+  STATUS,
+  PROVIDER_PRESETS,
+  inferProviderFromHost,
+  normalizeProviderId,
+  getProviderPreset,
+  normalizeProxyType,
+  validateConfig,
+  connectViaSocks5,
+  connectViaProxy,
+  observeIp,
+  verifyAsnProvenance,
+  verifyDnsAndIpv6Protection,
+  isDecodoGatewayHost,
+  buildDecodoFallbackPorts,
+  probe,
+  maskIp,
+  status
+};

@@ -3757,6 +3757,7 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     await pg.init();
                     // Never write residential password to chrome.storage; forward strictly to loopback Companion DPAPI store
                     const res = await pg.configureResidentialProxy({
+                        provider: request.provider || undefined,
                         host: request.host,
                         port: request.port,
                         type: request.type || 'HTTP_PROXY',
@@ -3766,6 +3767,26 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                         runProbe: request.runProbe !== false
                     });
                     sendResponse(res || { success: false, error: 'CONFIGURE_FAILED' });
+                } catch (e) {
+                    sendResponse({ success: false, error: e.message });
+                }
+            })();
+            return true;
+        }
+
+        case 'SWITCH_RESIDENTIAL_PROVIDER': {
+            (async () => {
+                try {
+                    const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                    if (!pg || typeof pg.switchResidentialProvider !== 'function') {
+                        return sendResponse({ success: false, error: 'PrivacyGateway unavailable' });
+                    }
+                    await pg.init();
+                    const res = await pg.switchResidentialProvider(request.provider, {
+                        selected: request.selected !== false,
+                        runProbe: request.runProbe !== false
+                    });
+                    sendResponse(res || { success: false, error: 'SWITCH_FAILED' });
                 } catch (e) {
                     sendResponse({ success: false, error: e.message });
                 }
