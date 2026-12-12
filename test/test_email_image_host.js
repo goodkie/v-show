@@ -225,6 +225,145 @@ function makePng(width, height) {
       assert.equal(ssrf2.reason, 'SSRF_PRIVATE_IP_BLOCKED');
     });
 
+    await run('BACKGROUND_MESSAGE_ROUTER_DISPATCHES_IMAGE_AND_SIDECAR_ACTIONS', async () => {
+      const vm = require('node:vm');
+      const bgPath = path.join(__dirname, '..', 'extension', 'background.js');
+      const bgSrc = fs.readFileSync(bgPath, 'utf8');
+      const listeners = [];
+      const fetchedUrls = [];
+      const noop = () => {};
+      const storageStub = {
+        get: (_k, cb) => { if (cb) cb({}); return Promise.resolve({}); },
+        set: (_v, cb) => { if (cb) cb(); return Promise.resolve(); },
+        remove: (_k, cb) => { if (cb) cb(); return Promise.resolve(); }
+      };
+      const ctx = {
+        console: { log: noop, info: noop, debug: noop, warn: noop, error: noop },
+        setTimeout, clearTimeout, setInterval: () => 1, clearInterval: noop,
+        URL, URLSearchParams, Date, Math, JSON, Object, Array, Set, Map, RegExp, Error, Number, String, Boolean,
+        AbortController, Buffer, Promise,
+        navigator: { userAgent: 'node-test' },
+        self: {},
+        importScripts: noop,
+        fetch: async (url, init = {}) => {
+          fetchedUrls.push({ url: String(url), method: String(init.method || 'GET') });
+          if (String(url).includes('/email/images/host/status')) {
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: () => 'application/json' },
+              text: async () => JSON.stringify({ ok: true, configured: true, destinationLabel: 'GitHub Public (test/repo)' })
+            };
+          }
+          if (String(url).includes('/email/images/upload')) {
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: () => 'application/json' },
+              text: async () => JSON.stringify({ ok: true, status: 'REMOTE_READY', publicUrl: 'https://raw.githubusercontent.com/t/r/main/a.png', mimeType: 'image/png', width: 1, height: 1 })
+            };
+          }
+          if (String(url).includes('/email/unsubscribe/status')) {
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: () => 'application/json' },
+              text: async () => JSON.stringify({ ok: true, configured: false })
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            text: async () => JSON.stringify({ ok: true })
+          };
+        },
+        chrome: {
+          runtime: {
+            id: 'ldlijlaccfeelfdhgnjbibniocefckjj',
+            lastError: null,
+            getManifest: () => ({ version: '7.0.0' }),
+            onMessage: { addListener: (fn) => listeners.push(fn) },
+            onMessageExternal: { addListener: noop },
+            onInstalled: { addListener: noop },
+            onStartup: { addListener: noop },
+            getURL: (p) => `chrome-extension://ldlijlaccfeelfdhgnjbibniocefckjj/${p}`,
+            sendMessage: (_id, _msg, cb) => { if (typeof cb === 'function') cb({}); },
+            sendNativeMessage: (_host, _msg, cb) => cb && cb({ ok: true, token: 'test_sidecar_token_1234567890' })
+          },
+          storage: { local: storageStub, session: storageStub },
+          tabs: { onUpdated: { addListener: noop }, onRemoved: { addListener: noop }, query: (_q, cb) => cb && cb([]) },
+          windows: { onRemoved: { addListener: noop } },
+          alarms: { onAlarm: { addListener: noop }, create: noop, clear: noop },
+          webRequest: { onAuthRequired: { addListener: noop } },
+          action: { onClicked: { addListener: noop } },
+          sidePanel: { setPanelBehavior: () => Promise.resolve() },
+          declarativeNetRequest: { updateDynamicRules: () => Promise.resolve(), getDynamicRules: () => Promise.resolve([]) },
+          proxy: { settings: { get: (_opts, cb) => cb && cb({ levelOfControl: 'controllable_by_this_extension', value: { mode: 'system' } }), clear: (_opts, cb) => cb && cb() } },
+          privacy: {
+            network: {
+              webRTCIPHandlingPolicy: { set: (_o, cb) => cb && cb(), clear: (_o, cb) => cb && cb() },
+              networkPredictionEnabled: { set: (_o, cb) => cb && cb(), clear: (_o, cb) => cb && cb() }
+            }
+          }
+        }
+      };
+      ctx.globalThis = ctx;
+      vm.runInNewContext(bgSrc, ctx, { filename: 'background.js' });
+      assert.ok(listeners.length >= 1, 'Expected onMessage listener in background.js');
+      const onMsg = listeners[0];
+      const invokeMsg = (msg) => new Promise((resolve) => {
+        onMsg(msg, { id: 'ldlijlaccfeelfdhgnjbibniocefckjj' }, (resp) => resolve(resp));
+      });
+
+      const hostRes = await invokeMsg({ action: 'GET_IMAGE_HOST_STATUS', sidecarPort: 18990 });
+      assert.equal(hostRes.ok, true, 'GET_IMAGE_HOST_STATUS must route to Sidecar, not GET_CHROME_PROXY_STATUS');
+      assert.equal(hostRes.data && hostRes.data.configured, true);
+      assert.ok(fetchedUrls.some(u => u.method === 'GET' && u.url.endsWith('/email/images/host/status')));
+
+      const upRes = await invokeMsg({
+        action: 'UPLOAD_EMAIL_IMAGE',
+        sidecarPort: 18990,
+        payload: { filename: 'test.png', mimeType: 'image/png', base64Data: pngB64, publicUploadConsentConfirmed: true }
+      });
+      assert.equal(upRes.ok, true);
+      assert.equal(upRes.data && upRes.data.status, 'REMOTE_READY');
+      assert.ok(fetchedUrls.some(u => u.method === 'POST' && u.url.endsWith('/email/images/upload')));
+
+      const unsubRes = await invokeMsg({ action: 'GET_UNSUBSCRIBE_STATUS', sidecarPort: 18990 });
+      assert.equal(unsubRes.ok, true);
+      assert.ok(fetchedUrls.some(u => u.method === 'GET' && u.url.endsWith('/email/unsubscribe/status')));
+
+      const proxyRes = await invokeMsg({ action: 'GET_CHROME_PROXY_STATUS' });
+      assert.equal(proxyRes.ok, true);
+      assert.equal('controlledByExtension' in proxyRes, true);
+    });
+
+    await run('UPLOAD_TIMEOUT_BUDGET_AND_504_MAPPING', async () => {
+      const seenTimeouts = {};
+      const mgr = new EmailImageHostManager({
+        stateDir: path.join(tmpDir, 's7'),
+        trustedTestMode: true,
+        httpRequest: async ({ url, method, timeoutMs }) => {
+          seenTimeouts[`${method}:${url.includes('/contents/') ? 'PUT_CONTENTS' : (url.includes('/repos/') ? 'GET_REPO' : 'GET_RAW')}`] = timeoutMs;
+          if (method === 'GET' && url.includes('/repos/')) {
+            return { statusCode: 200, headers: {}, bodyBuffer: Buffer.alloc(0), json: { private: false, default_branch: 'main', size: 10 }, error: null };
+          }
+          if (method === 'PUT' && url.includes('/contents/')) {
+            return { statusCode: 0, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: 'TIMEOUT' };
+          }
+          return { statusCode: 200, headers: {}, bodyBuffer: pngBuf, json: null, error: null };
+        }
+      });
+      mgr.saveConfig({ provider: 'GITHUB_PUBLIC_REPO', owner: 'goodkie', repo: 'xpider-email-images', branch: 'main', token: 'mock_test_token_12345', userConsentConfirmed: true });
+      const res = await mgr.uploadAndVerify({ base64Data: pngB64, publicUploadConsentConfirmed: true });
+      assert.equal(res.ok, false);
+      assert.equal(res.statusCode, 504);
+      assert.equal(res.reason, 'UPLOAD_TIMEOUT');
+      assert.ok(seenTimeouts['GET:GET_REPO'] >= 15000, `Expected GET_REPO timeout >= 15000, got ${seenTimeouts['GET:GET_REPO']}`);
+      assert.ok(seenTimeouts['PUT:PUT_CONTENTS'] >= 45000, `Expected PUT_CONTENTS timeout >= 45000, got ${seenTimeouts['PUT:PUT_CONTENTS']}`);
+    });
+
     console.log(`\nALL IMAGE HOST TESTS PASSED (${pass}/${pass})`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

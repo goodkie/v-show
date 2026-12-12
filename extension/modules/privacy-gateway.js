@@ -95,14 +95,19 @@
                 try {
                     chrome.proxy.settings.onChange.addListener((details) => {
                         if (this.config && this.config.enabled && this.config.transportMode === PRIVACY_MODES.PRIVACY_RELAY) {
-                            const val = details && details.value;
-                            const mode = val && val.mode;
-                            const sp = val && val.rules && val.rules.singleProxy;
-                            const expHost = this.config.relayHost || '127.0.0.1';
-                            const expPort = Number(this.config.relayProxyPort || 18988);
-                            if (mode !== 'fixed_servers' || !sp || sp.host !== expHost || Number(sp.port) !== expPort) {
-                                console.warn('[PRIVACY_GATE] chrome.proxy.settings.onChange detected invalid/tampered settings:', details);
-                                this.invalidateGateReadiness('PROXY_SETTINGS_TAMPERED_ONCHANGE');
+                            const cls = PrivacyGatewayEngine.classifyBrowserProxyDetails(details, {
+                                relayHost: this.config.relayHost || '127.0.0.1',
+                                relayProxyPort: Number(this.config.relayProxyPort || 18988),
+                                relayControlPort: Number(this.config.relayControlPort || 18989)
+                            });
+                            // [RC28 Multi-Extension Coexistence] Accept BOTH OWNED_RELAY and SHARED_XPIDER_RELAY (sibling pointing to exact 127.0.0.1:18988 with safe control bypass)
+                            if (cls.ownershipStatus !== 'OWNED_RELAY' && cls.ownershipStatus !== 'SHARED_XPIDER_RELAY') {
+                                console.warn('[PRIVACY_GATE] chrome.proxy.settings.onChange detected invalid/tampered settings:', details, cls.ownershipStatus);
+                                this.invalidateGateReadiness(
+                                    cls.ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK'
+                                        ? 'PROXY_OWNED_BY_OTHER_EXTENSION_DIRECT_LOCK'
+                                        : (cls.ownershipStatus === 'CONFLICT_FOREIGN_PROXY' ? 'PROXY_OWNED_BY_OTHER_EXTENSION_FOREIGN' : 'PROXY_SETTINGS_TAMPERED_ONCHANGE')
+                                );
                             }
                         }
                     });
@@ -487,6 +492,38 @@
          * [RC3.60 .88 Directive #6497395270] Check Connection & Live Egress IP across all 5 routes
          * Throttled (~20-30s) unless force=true; race-safe async de-duplication.
          */
+        async triggerRelayLiveProbe(timeoutMs = 12000) {
+            try {
+                const ctrlPort = Number(this.config.relayControlPort || 18989);
+                if (!this.ephemeralRelayToken) {
+                    await this.fetchRelayControlToken().catch(() => {});
+                }
+                const token = this.ephemeralRelayToken || (this.config && this.config.relayControlToken) || '';
+                if (!token) return { success: false, reason: 'NO_CONTROL_TOKEN' };
+                const fetchFn = this._mockFetch || (typeof fetch === 'function' ? fetch : null);
+                if (!fetchFn) return { success: false, reason: 'FETCH_UNAVAILABLE' };
+                const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+                try {
+                    const resp = await fetchFn(`http://127.0.0.1:${ctrlPort}/probe`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': `Bearer ${token}`
+                        },
+                        body: JSON.stringify({}),
+                        ...(ctrl ? { signal: ctrl.signal } : {})
+                    });
+                    const data = await resp.json().catch(() => ({}));
+                    return { success: Boolean(resp && resp.ok && data && data.verified), httpStatus: resp ? resp.status : 0, data };
+                } finally {
+                    if (timer) clearTimeout(timer);
+                }
+            } catch (err) {
+                return { success: false, reason: (err && err.message) || 'PROBE_ERROR' };
+            }
+        }
+
         async checkLiveEgressIp(force = false) {
             const now = Date.now();
             if (!force && this.lastEgressMonitor && this._lastEgressCheckTime && (now - this._lastEgressCheckTime < 20000)) {
@@ -507,17 +544,37 @@
                         if (!this.ephemeralRelayToken) {
                             await this.fetchRelayControlToken();
                         }
-                        const relayStatusRes = await this.queryRelayStatus();
+                        let relayStatusRes = await this.queryRelayStatus();
                         if (relayStatusRes && relayStatusRes.success && relayStatusRes.status) {
                             companionStatusRaw = relayStatusRes.status;
                             companionMonitor = relayStatusRes.status.egressIpMonitor || null;
                             relayReady = Boolean(relayStatusRes.status.relayReady);
                             residentialSelected = Boolean(relayStatusRes.status.residentialProxySelected);
+
+                            // [RC38] When user explicitly clicks "Check IP" (force=true) and Decodo is
+                            // PROXY_UNREACHABLE / STALE / PROXY_READY (never on 407 AUTH_FAILED), trigger live POST /probe
+                            // so dead-sticky-port failover immediately recovers & re-verifies before running browser canary!
+                            const rawDecStatus = String((companionMonitor && companionMonitor.decodoResidential && companionMonitor.decodoResidential.status) || '');
+                            const isAuth407 = rawDecStatus === 'BLOCKED_HTTP_407' || rawDecStatus === 'AUTH_FAILED' || rawDecStatus.includes('407');
+                            if (force && residentialSelected && !relayReady && !isAuth407) {
+                                const liveProbe = await this.triggerRelayLiveProbe(12000);
+                                if (liveProbe) {
+                                    relayStatusRes = await this.queryRelayStatus();
+                                    if (relayStatusRes && relayStatusRes.success && relayStatusRes.status) {
+                                        companionStatusRaw = relayStatusRes.status;
+                                        companionMonitor = relayStatusRes.status.egressIpMonitor || null;
+                                        relayReady = Boolean(relayStatusRes.status.relayReady);
+                                        residentialSelected = Boolean(relayStatusRes.status.residentialProxySelected);
+                                    }
+                                }
+                            }
                         }
                     } catch (_) { }
 
-                    // 2. Verify whether Chrome proxy settings are contemporaneously enforced before running browser canary
+                    // 2. Verify whether Chrome proxy settings are contemporaneously enforced (owned OR shared XPIDER sibling relay) before running browser canary
                     let proxyEnforced = true;
+                    let proxyOwnershipStatus = null;
+                    let sharedRelayBySibling = false;
                     const isManagedTransport = (
                         this.config.transportMode === PRIVACY_MODES.PRIVACY_RELAY ||
                         this.config.transportMode === PRIVACY_MODES.SOCKS5 ||
@@ -530,28 +587,45 @@
                         const expectedPort = Number(this.config.transportMode === PRIVACY_MODES.PRIVACY_RELAY
                             ? (this.config.relayProxyPort || 18988)
                             : this.config.proxyPort);
+                        const expectedCtrlPort = Number(this.config.relayControlPort || 18989);
 
                         const checkProxyReadback = async () => {
                             return new Promise((resGet) => {
                                 try {
                                     chrome.proxy.settings.get({ incognito: false }, (details) => {
-                                        if (chrome.runtime && chrome.runtime.lastError) return resGet(false);
-                                        const val = details && details.value;
-                                        const sp = val && val.rules && val.rules.singleProxy;
-                                        const match = Boolean(val && val.mode === 'fixed_servers' && sp && sp.host === expectedHost && Number(sp.port) === expectedPort);
-                                        resGet(match);
+                                        if (chrome.runtime && chrome.runtime.lastError) {
+                                            return resGet({ enforced: false, ownershipStatus: 'UNKNOWN', sharedRelayBySibling: false, blockingConflict: false });
+                                        }
+                                        const cls = PrivacyGatewayEngine.classifyBrowserProxyDetails(details, {
+                                            relayHost: expectedHost,
+                                            relayProxyPort: expectedPort,
+                                            relayControlPort: expectedCtrlPort
+                                        });
+                                        const isRelayActive = (cls.ownershipStatus === 'OWNED_RELAY' || cls.ownershipStatus === 'SHARED_XPIDER_RELAY');
+                                        resGet({
+                                            enforced: isRelayActive,
+                                            ownershipStatus: cls.ownershipStatus,
+                                            sharedRelayBySibling: cls.sharedRelayBySibling,
+                                            blockingConflict: Boolean(cls.blockingConflict)
+                                        });
                                     });
                                 } catch (_) {
-                                    resGet(false);
+                                    resGet({ enforced: false, ownershipStatus: 'UNKNOWN', sharedRelayBySibling: false, blockingConflict: false });
                                 }
                             });
                         };
 
-                        proxyEnforced = await checkProxyReadback();
-                        if (!proxyEnforced && this.config.enabled !== false && this.config.transportMode === PRIVACY_MODES.PRIVACY_RELAY && relayReady) {
+                        let rb = await checkProxyReadback();
+                        proxyEnforced = rb.enforced;
+                        proxyOwnershipStatus = rb.ownershipStatus;
+                        sharedRelayBySibling = rb.sharedRelayBySibling;
+                        if (!proxyEnforced && !rb.blockingConflict && this.config.enabled !== false && this.config.transportMode === PRIVACY_MODES.PRIVACY_RELAY && relayReady) {
                             try {
                                 await this.applyManagedProxy(PRIVACY_MODES.HTTPS_PROXY, expectedHost, expectedPort, ['<-loopback>']);
-                                proxyEnforced = await checkProxyReadback();
+                                rb = await checkProxyReadback();
+                                proxyEnforced = rb.enforced;
+                                proxyOwnershipStatus = rb.ownershipStatus;
+                                sharedRelayBySibling = rb.sharedRelayBySibling;
                             } catch (_) {
                                 proxyEnforced = false;
                             }
@@ -564,7 +638,7 @@
                     let browserCanaryRes = null;
                     if (isManagedTransport && proxyEnforced) {
                         try {
-                            browserCanaryRes = await this.probeProxyCanary(this.config.canaryUrl || null, 5000);
+                            browserCanaryRes = await this.probeProxyCanary(this.config.canaryUrl || null, 7500);
                         } catch (err) {
                             browserCanaryRes = { success: false, reason: err.message };
                         }
@@ -685,6 +759,18 @@
                         protectedEgressVerified: companionStatusRaw ? Boolean(companionStatusRaw.protectedEgressVerified ?? (relayReady && bStatus === 'BROWSER_VERIFIED')) : false,
                         residentialProxySelected: residentialSelected,
                         residentialDisabledByOwner: Boolean(companionStatusRaw && companionStatusRaw.residentialDisabledByOwner),
+                        independentResidentialMode: Boolean(companionStatusRaw && companionStatusRaw.independentResidentialMode),
+                        residentialAuthMode: (companionStatusRaw && companionStatusRaw.residentialAuthMode) || null,
+                        residentialCredentialDecryptable: (companionStatusRaw && typeof companionStatusRaw.residentialCredentialDecryptable === 'boolean')
+                            ? companionStatusRaw.residentialCredentialDecryptable
+                            : null,
+                        residentialUpstreamError: (decodo && decodo.error) || (companionStatusRaw && companionStatusRaw.residentialProxy && companionStatusRaw.residentialProxy.upstreamError) || null,
+                        activeResidentialProvider: (companionStatusRaw && companionStatusRaw.activeResidentialProvider) || 'decodo',
+                        activeResidentialProviderLabel: (companionStatusRaw && companionStatusRaw.activeResidentialProviderLabel) || 'Decodo (Smartproxy)',
+                        activeResidentialProviderShortLabel: (companionStatusRaw && companionStatusRaw.activeResidentialProviderShortLabel) || 'Decodo',
+                        residentialProviders: (companionStatusRaw && Array.isArray(companionStatusRaw.residentialProviders)) ? companionStatusRaw.residentialProviders : null,
+                        residentialProfiles: (companionStatusRaw && companionStatusRaw.residentialProfiles) || null,
+                        residentialEndpoint: (companionStatusRaw && companionStatusRaw.residentialEndpoint) || null,
                         residentialStatusLabel: (companionStatusRaw && companionStatusRaw.residentialStatusLabel) || null,
                         http407Classification: (companionStatusRaw && companionStatusRaw.http407Classification) || null,
                         decodoUsage: (companionStatusRaw && companionStatusRaw.decodoUsage) || null,
@@ -1599,6 +1685,66 @@
             return await this._relayControlFetch(`/decodo/usage${qs}`, { method: 'GET' });
         }
 
+        /**
+         * [RC29 Independent Layer-2 Residential Config (DPAPI encrypted in Companion)]
+         * Configures Decodo (or any HTTP/HTTPS rotating residential proxy) with username+password so it works
+         * 100% independently even when the hardware router rotates or changes its Layer-1 VPN IP.
+         * Passwords are NEVER stored in chrome.storage.
+         */
+        async configureResidentialProxy(cfg = {}) {
+            const normType = (cfg.type === 'HTTPS_PROXY' || cfg.type === 'SOCKS5_PROXY')
+                ? cfg.type
+                : 'HTTP_PROXY';
+            const payload = {
+                selected: cfg.selected !== undefined ? Boolean(cfg.selected) : true,
+                runProbe: cfg.runProbe !== false,
+                provider: cfg.provider ? String(cfg.provider).trim().toLowerCase() : undefined,
+                config: {
+                    id: cfg.id || undefined,
+                    provider: cfg.provider ? String(cfg.provider).trim().toLowerCase() : undefined,
+                    host: String(cfg.host || '').trim(),
+                    port: Number(cfg.port),
+                    type: normType,
+                    username: String(cfg.username || '').trim()
+                }
+            };
+            if (typeof cfg.password === 'string' && cfg.password.trim().length > 0) {
+                payload.password = cfg.password.trim();
+            }
+            const res = await this._relayControlFetch('/residential-proxy/configure', {
+                method: 'POST',
+                body: payload
+            });
+            if (res && res.success) {
+                this.lastEgressMonitor = null;
+                this._lastEgressCheckTime = 0;
+                if (this.config) {
+                    this.config.residentialProxyEnabled = Boolean(res.residentialProxySelected);
+                }
+            }
+            return res;
+        }
+
+        async switchResidentialProvider(provider, opts = {}) {
+            const res = await this._relayControlFetch('/residential-proxy/switch-provider', {
+                method: 'POST',
+                body: {
+                    provider: String(provider || '').trim().toLowerCase(),
+                    selected: opts.selected !== undefined ? Boolean(opts.selected) : true,
+                    runProbe: opts.runProbe !== false,
+                    timeoutMs: opts.timeoutMs || 10000
+                }
+            });
+            if (res && res.success) {
+                this.lastEgressMonitor = null;
+                this._lastEgressCheckTime = 0;
+                if (this.config) {
+                    this.config.residentialProxyEnabled = Boolean(res.residentialProxySelected);
+                }
+            }
+            return res;
+        }
+
         async saveDecodoApiKey(apiKey) {
             return await this._relayControlFetch('/decodo/api-key', {
                 method: 'POST',
@@ -2136,17 +2282,33 @@
                         return reject(chrome.runtime.lastError);
                     }
                     try {
-                        // [R6.9G.10.3.5 Verification] Read back proxy settings to prove actual enforcement
-                        const readback = await new Promise((resGet) => {
+                        // [R6.9G.10.3.5 + RC28 Multi-Extension Verification] Read back full proxy details & classify ownership
+                        const readbackDetails = await new Promise((resGet) => {
                             chrome.proxy.settings.get({ incognito: false }, (details) => {
-                                resGet(details ? details.value : null);
+                                resGet(details || null);
                             });
                         });
+                        const cls = PrivacyGatewayEngine.classifyBrowserProxyDetails(readbackDetails, {
+                            relayHost: host,
+                            relayProxyPort: parsedPort,
+                            relayControlPort: ctrlPort
+                        });
+                        if (cls.ownershipStatus === 'NOT_CONTROLLABLE') {
+                            return reject(new Error('PROXY_SETTINGS_NOT_CONTROLLABLE: browser policy blocks proxy control'));
+                        }
+                        if (cls.ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK') {
+                            return reject(new Error('PROXY_OWNED_BY_OTHER_EXTENSION_DIRECT_LOCK: another extension holds mode=direct lock (should use chrome.proxy.settings.clear)'));
+                        }
+                        if (cls.ownershipStatus === 'CONFLICT_FOREIGN_PROXY') {
+                            return reject(new Error(`PROXY_OWNED_BY_OTHER_EXTENSION_FOREIGN: conflicting proxy (${cls.foreignProxySummary || cls.mode})`));
+                        }
+                        const readback = readbackDetails ? readbackDetails.value : null;
                         if (!readback || readback.mode !== 'fixed_servers' || !readback.rules || !readback.rules.singleProxy) {
                             return reject(new Error('PROXY_SETTINGS_VERIFICATION_FAILED: mode is not fixed_servers'));
                         }
                         const sp = readback.rules.singleProxy;
-                        if (sp.host !== host || Number(sp.port) !== Number(parsedPort)) {
+                        const hostMatches = (sp.host === host) || ((host === '127.0.0.1' || host === 'localhost') && (sp.host === '127.0.0.1' || sp.host === 'localhost'));
+                        if (!hostMatches || Number(sp.port) !== Number(parsedPort)) {
                             return reject(new Error(`PROXY_SETTINGS_VERIFICATION_FAILED: host/port mismatch (expected ${host}:${parsedPort}, got ${sp.host}:${sp.port})`));
                         }
 
@@ -2174,7 +2336,17 @@
                             }
                         }
 
-                        resolve({ success: true, mode, host, port: parsedPort, bypassList: resolvedBypass, verified: true });
+                        resolve({
+                            success: true,
+                            mode,
+                            host,
+                            port: parsedPort,
+                            bypassList: resolvedBypass,
+                            verified: true,
+                            ownershipStatus: cls.ownershipStatus,
+                            sharedRelayBySibling: cls.sharedRelayBySibling,
+                            levelOfControl: cls.levelOfControl
+                        });
                     } catch (vErr) {
                         reject(vErr);
                     }
@@ -2261,7 +2433,7 @@
                 this.ephemeralProxyPassword = null;
             }
 
-            if (!this.hasCapturedOriginals) {
+            if (!this.hasCapturedOriginals && !forceDirect) {
                 this.isGateActive = false;
                 this.isGateReady = false;
                 this.failureReason = 'PRIVACY_GATE_RESTORED_TO_DEFAULT';
@@ -2269,48 +2441,43 @@
                 return;
             }
 
-            // 1. Restore Proxy
+            // [RC28 Zero-Hoard Release Rule]
+            // ALWAYS call chrome.proxy.settings.clear({ scope: 'regular' }) — NEVER call set({ value: { mode: 'direct' } })!
+            // Calling set({ mode: 'direct' }) writes an active preference layer in Chrome and permanently locks out
+            // all lower-precedence extensions with 'controlled_by_other_extensions' even while proxy is OFF.
             if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings) {
                 try {
                     await new Promise((resolve) => {
-                        if (this.originalSettings.proxy) {
-                            chrome.proxy.settings.set({ value: this.originalSettings.proxy, scope: 'regular' }, resolve);
-                        } else {
+                        if (typeof chrome.proxy.settings.clear === 'function') {
                             chrome.proxy.settings.clear({ scope: 'regular' }, resolve);
+                        } else {
+                            resolve();
                         }
                     });
                 } catch (e) {
-                    console.warn('[PRIVACY_GATE] Proxy restore failed:', e);
+                    console.warn('[PRIVACY_GATE] Proxy clear failed:', e);
                 }
             }
 
-            // 2. Restore WebRTC
+            // 2. Release WebRTC override cleanly via clear() (never hoard privacy preference ownership)
             if (typeof chrome !== 'undefined' && chrome.privacy && chrome.privacy.network && chrome.privacy.network.webRTCIPHandlingPolicy) {
                 try {
                     await new Promise((resolve) => {
-                        if (this.originalSettings.webrtc) {
-                            chrome.privacy.network.webRTCIPHandlingPolicy.set({ value: this.originalSettings.webrtc, scope: 'regular' }, resolve);
-                        } else {
-                            chrome.privacy.network.webRTCIPHandlingPolicy.clear({ scope: 'regular' }, resolve);
-                        }
+                        chrome.privacy.network.webRTCIPHandlingPolicy.clear({ scope: 'regular' }, resolve);
                     });
                 } catch (e) {
-                    console.warn('[PRIVACY_GATE] WebRTC restore failed:', e);
+                    console.warn('[PRIVACY_GATE] WebRTC clear failed:', e);
                 }
             }
 
-            // 3. Restore Network Prediction
+            // 3. Release Network Prediction override cleanly via clear()
             if (typeof chrome !== 'undefined' && chrome.privacy && chrome.privacy.network && chrome.privacy.network.networkPredictionEnabled) {
                 try {
                     await new Promise((resolve) => {
-                        if (this.originalSettings.networkPrediction !== null) {
-                            chrome.privacy.network.networkPredictionEnabled.set({ value: this.originalSettings.networkPrediction, scope: 'regular' }, resolve);
-                        } else {
-                            chrome.privacy.network.networkPredictionEnabled.clear({ scope: 'regular' }, resolve);
-                        }
+                        chrome.privacy.network.networkPredictionEnabled.clear({ scope: 'regular' }, resolve);
                     });
                 } catch (e) {
-                    console.warn('[PRIVACY_GATE] Network prediction restore failed:', e);
+                    console.warn('[PRIVACY_GATE] Network prediction clear failed:', e);
                 }
             }
 
@@ -2558,7 +2725,20 @@
                             subgateFailure = 'PHYSICAL_GATE_FAIL_CLOSED';
                         } else if (st.residentialProxySelected && (!st.residentialProxy || !st.residentialProxy.sendAllowed || st.residentialProxy.status !== 'EGRESS_VERIFIED')) {
                             const resDetail = st.residentialProxy ? (st.residentialProxy.detail || st.residentialProxy.status) : 'UNCONFIGURED';
-                            subgateFailure = `RESIDENTIAL_UPSTREAM_BLOCKED (${resDetail})`;
+                            const diagParts = [resDetail];
+                            if (String(resDetail).includes('407') || (st.residentialProxy && st.residentialProxy.status === 'AUTH_FAILED')) {
+                                if (st.residentialAuthMode && st.residentialAuthMode !== 'USERNAME_PASSWORD') {
+                                    diagParts.push(`AUTH=${st.residentialAuthMode}`);
+                                }
+                                if (st.residentialCredentialDecryptable === false) {
+                                    diagParts.push('CRED_UNDECRYPTABLE');
+                                }
+                                const upErr = st.residentialProxy && st.residentialProxy.upstreamError
+                                    ? String(st.residentialProxy.upstreamError).replace(/[\r\n]+/g, ' ').trim().slice(0, 80)
+                                    : '';
+                                if (upErr) diagParts.push(upErr);
+                            }
+                            subgateFailure = `RESIDENTIAL_UPSTREAM_BLOCKED (${diagParts.join(' · ')})`;
                         } else if (st.health === 'NO_NODES' || !st.selectedEgressId) {
                             subgateFailure = 'PRIVACY_RELAY_NO_NODES';
                         } else if (st.health === 'EXPIRED') {
@@ -2582,9 +2762,9 @@
                             // 2. Configure Chrome Proxy to loopback proxy on 18988
                             await this.applyManagedProxy(PRIVACY_MODES.HTTPS_PROXY, relayHost, relayProxyPort, ['<-loopback>']);
 
-                            // 3. Canary probe through Relay Proxy
+                            // 3. Canary probe through Relay Proxy (7500ms accommodates residential exit latency)
                             const canaryUrl = options.canaryUrl || this.config.canaryUrl || null;
-                            const canaryRes = await this.probeProxyCanary(canaryUrl, 3000);
+                            const canaryRes = await this.probeProxyCanary(canaryUrl, 7500);
 
                             if (!canaryRes.success) {
                                 ready = false;
@@ -3021,10 +3201,26 @@
                         return { ready: false, reason: r, details: proxyDetails?.error };
                     }
 
-                    if (proxyDetails.levelOfControl === 'not_controllable') {
+                    const cls = PrivacyGatewayEngine.classifyBrowserProxyDetails(proxyDetails, {
+                        relayHost: expectedHost,
+                        relayProxyPort: expectedPort,
+                        relayControlPort: expectedCtrlPort
+                    });
+
+                    if (cls.ownershipStatus === 'NOT_CONTROLLABLE') {
                         const r = 'PROXY_SETTINGS_NOT_CONTROLLABLE';
                         this.invalidateGateReadiness(r);
-                        return { ready: false, reason: r };
+                        return { ready: false, reason: r, ownershipStatus: cls.ownershipStatus };
+                    }
+                    if (cls.ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK') {
+                        const r = 'PROXY_OWNED_BY_OTHER_EXTENSION_DIRECT_LOCK';
+                        this.invalidateGateReadiness(r);
+                        return { ready: false, reason: r, ownershipStatus: cls.ownershipStatus, mode: cls.mode };
+                    }
+                    if (cls.ownershipStatus === 'CONFLICT_FOREIGN_PROXY') {
+                        const r = 'PROXY_OWNED_BY_OTHER_EXTENSION_FOREIGN';
+                        this.invalidateGateReadiness(r);
+                        return { ready: false, reason: r, ownershipStatus: cls.ownershipStatus, foreignProxySummary: cls.foreignProxySummary };
                     }
 
                     const pVal = proxyDetails.value;
@@ -3032,22 +3228,19 @@
                         const tamperedMode = pVal ? pVal.mode : 'undefined';
                         const r = 'PROXY_SETTINGS_TAMPERED';
                         this.invalidateGateReadiness(r);
-                        return { ready: false, reason: r, mode: tamperedMode };
+                        return { ready: false, reason: r, mode: tamperedMode, ownershipStatus: cls.ownershipStatus };
                     }
 
-                    const sp = pVal.rules && pVal.rules.singleProxy;
-                    if (!sp || sp.host !== expectedHost || Number(sp.port) !== expectedPort) {
+                    if (!cls.pointsToXpiderRelay) {
                         const r = 'PROXY_SETTINGS_MISMATCH';
                         this.invalidateGateReadiness(r);
-                        return { ready: false, reason: r };
+                        return { ready: false, reason: r, ownershipStatus: cls.ownershipStatus };
                     }
 
-                    const bypassList = (pVal.rules && pVal.rules.bypassList) || [];
-                    const hasCtrlBypass = bypassList.some(b => b.includes(`${expectedCtrlPort}`));
-                    if (!hasCtrlBypass && bypassList.length > 0 && !bypassList.includes('<local>')) {
+                    if (!cls.hasSafeControlBypass) {
                         const r = 'PROXY_BYPASS_POLICY_INVALID';
                         this.invalidateGateReadiness(r);
-                        return { ready: false, reason: r };
+                        return { ready: false, reason: r, ownershipStatus: cls.ownershipStatus };
                     }
                 }
 
@@ -3069,11 +3262,20 @@
                         }
                     } catch (_) { }
                 }
-                if (!rStatus.relayReady || rStatus.health === 'EXPIRED' || rStatus.health === 'NO_NODES') {
+                const hasIndependentResidential = Boolean(
+                    rStatus.residentialProxySelected &&
+                    rStatus.relayReady &&
+                    rStatus.residentialProxy &&
+                    rStatus.residentialProxy.sendAllowed &&
+                    rStatus.residentialProxy.status === 'EGRESS_VERIFIED'
+                );
+                const effectiveEgressId = rStatus.selectedEgressId || (hasIndependentResidential ? 'residential-upstream-primary' : null);
+
+                if (!rStatus.relayReady || (!hasIndependentResidential && (rStatus.health === 'EXPIRED' || rStatus.health === 'NO_NODES'))) {
                     let failReason = 'PRIVACY_RELAY_NOT_READY';
-                    if (rStatus.health === 'EXPIRED') {
+                    if (!hasIndependentResidential && rStatus.health === 'EXPIRED') {
                         failReason = 'PRIVACY_RELAY_HEALTH_EXPIRED';
-                    } else if (rStatus.health === 'NO_NODES' || !rStatus.selectedEgressId) {
+                    } else if (!hasIndependentResidential && (rStatus.health === 'NO_NODES' || !effectiveEgressId)) {
                         failReason = 'PRIVACY_RELAY_NO_NODES';
                     } else if (rStatus.residentialProxySelected && (!rStatus.residentialProxy || !rStatus.residentialProxy.sendAllowed || rStatus.residentialProxy.status !== 'EGRESS_VERIFIED')) {
                         let detail = rStatus.residentialProxy ? (rStatus.residentialProxy.detail || rStatus.residentialProxy.status) : 'UNCONFIGURED';
@@ -3092,7 +3294,20 @@
                             }
                         }
                         if (!rStatus.residentialProxy || !rStatus.residentialProxy.sendAllowed || rStatus.residentialProxy.status !== 'EGRESS_VERIFIED') {
-                            failReason = `RESIDENTIAL_UPSTREAM_BLOCKED (${detail})`;
+                            const diagParts = [detail];
+                            if (String(detail).includes('407') || (rStatus.residentialProxy && rStatus.residentialProxy.status === 'AUTH_FAILED')) {
+                                if (rStatus.residentialAuthMode && rStatus.residentialAuthMode !== 'USERNAME_PASSWORD') {
+                                    diagParts.push(`AUTH=${rStatus.residentialAuthMode}`);
+                                }
+                                if (rStatus.residentialCredentialDecryptable === false) {
+                                    diagParts.push('CRED_UNDECRYPTABLE');
+                                }
+                                const upErr = rStatus.residentialProxy && rStatus.residentialProxy.upstreamError
+                                    ? String(rStatus.residentialProxy.upstreamError).replace(/[\r\n]+/g, ' ').trim().slice(0, 80)
+                                    : '';
+                                if (upErr) diagParts.push(upErr);
+                            }
+                            failReason = `RESIDENTIAL_UPSTREAM_BLOCKED (${diagParts.join(' · ')})`;
                         }
                     } else if (this.config.physicalGateEnabled && rStatus.physicalGateEnabled && !rStatus.physicalGateReady) {
                         failReason = 'PHYSICAL_GATE_FAIL_CLOSED';
@@ -3103,7 +3318,7 @@
                     return { ready: false, reason: failReason };
                 }
 
-                if (!rStatus.selectedEgressId) {
+                if (!effectiveEgressId) {
                     const failReason = 'PRIVACY_RELAY_NO_SELECTED_EGRESS';
                     this.invalidateGateReadiness(failReason);
                     return { ready: false, reason: failReason };
@@ -3121,18 +3336,19 @@
                 this.isGateActive = true;
                 this.failureReason = null;
                 this.ephemeralEgressFingerprint = rStatus.egressFingerprint || this.ephemeralEgressFingerprint;
-                this.config.selectedEgressId = rStatus.selectedEgressId;
+                this.config.selectedEgressId = effectiveEgressId;
                 this.lastPreflightResult = {
                     ready: true,
                     provisional: false,
                     mode: PRIVACY_MODES.PRIVACY_RELAY,
                     lastCheck: new Date().toISOString(),
-                    selectedEgressId: rStatus.selectedEgressId,
+                    selectedEgressId: effectiveEgressId,
+                    independentResidentialMode: hasIndependentResidential,
                     egressFingerprint: this.ephemeralEgressFingerprint,
                     failureReason: null
                 };
 
-                return { ready: true, mode: PRIVACY_MODES.PRIVACY_RELAY, egressId: rStatus.selectedEgressId };
+                return { ready: true, mode: PRIVACY_MODES.PRIVACY_RELAY, egressId: effectiveEgressId, independentResidentialMode: hasIndependentResidential };
             }
 
             if (this.config.transportMode === PRIVACY_MODES.SOCKS5 || this.config.transportMode === PRIVACY_MODES.HTTPS_PROXY) {
@@ -3270,6 +3486,115 @@
                 .replace(/proxy\s+user:[^\s@,]+/gi, 'proxy user:[REDACTED_SECRET]');
         }
 
+        /**
+         * [RC28 Multi-Extension Cooperative Proxy Protocol v1]
+         * Authoritatively classifies chrome.proxy.settings.get({ incognito: false }) details so
+         * sibling XPIDER extensions sharing 127.0.0.1:18988 coexist seamlessly while foreign proxies
+         * and legacy direct-mode locks are diagnosed accurately and fail closed when sending.
+         */
+        static classifyBrowserProxyDetails(details, opts = {}) {
+            const relayHost = String(opts.relayHost || '127.0.0.1').toLowerCase();
+            const relayProxyPort = Number(opts.relayProxyPort || 18988);
+            const relayControlPort = Number(opts.relayControlPort || 18989);
+
+            const loc = (details && details.levelOfControl) || 'unknown';
+            const val = (details && details.value) || null;
+            const mode = (val && val.mode) || 'unknown';
+            const rules = (val && val.rules) || null;
+            const singleProxy = (rules && (rules.singleProxy || rules.proxyForHttps || rules.proxyForHttp)) || null;
+            const bypassList = (rules && Array.isArray(rules.bypassList)) ? rules.bypassList : [];
+
+            const spHost = singleProxy && singleProxy.host ? String(singleProxy.host).toLowerCase() : '';
+            const spPort = singleProxy && singleProxy.port !== undefined ? Number(singleProxy.port) : NaN;
+            const expectedIsLoopback = (relayHost === '127.0.0.1' || relayHost === 'localhost' || relayHost === '::1');
+            const spIsLoopback = (spHost === '127.0.0.1' || spHost === 'localhost' || spHost === '::1');
+            const hostMatch = expectedIsLoopback ? spIsLoopback : (spHost === relayHost);
+            const pointsToXpiderRelay = Boolean(mode === 'fixed_servers' && singleProxy && hostMatch && spPort === relayProxyPort);
+
+            // Verify control plane port (18989) is not self-intercepted by <-loopback>
+            let hasSafeControlBypass = true;
+            if (mode === 'fixed_servers') {
+                const loopbackIdx = bypassList.indexOf('<-loopback>');
+                const ctrlMatchIdx = bypassList.findIndex(b => typeof b === 'string' && b.includes(String(relayControlPort)));
+                if (loopbackIdx !== -1) {
+                    hasSafeControlBypass = ctrlMatchIdx !== -1 && ctrlMatchIdx > loopbackIdx;
+                } else if (bypassList.length > 0) {
+                    hasSafeControlBypass = ctrlMatchIdx !== -1 || bypassList.includes('<local>') || bypassList.includes('127.0.0.1') || bypassList.includes('localhost');
+                }
+            }
+
+            const isOtherExt = (loc === 'controlled_by_other_extensions');
+            const isSelf = (loc === 'controlled_by_this_extension');
+            const isNotControllable = (loc === 'not_controllable');
+            const isDirectOrSystem = (mode === 'direct' || mode === 'system');
+
+            let ownershipStatus = 'FREE_DIRECT_OR_SYSTEM';
+            let foreignProxySummary = null;
+            if (isNotControllable) {
+                ownershipStatus = 'NOT_CONTROLLABLE';
+                foreignProxySummary = `policy_locked (${mode})`;
+            } else if (isSelf) {
+                if (pointsToXpiderRelay && hasSafeControlBypass) {
+                    ownershipStatus = 'OWNED_RELAY';
+                } else if (isDirectOrSystem) {
+                    ownershipStatus = 'OWNED_DIRECT_LOCK';
+                } else {
+                    ownershipStatus = 'OWNED_OTHER_PROXY';
+                    foreignProxySummary = singleProxy ? `${mode} ${spHost}:${spPort}` : mode;
+                }
+            } else if (isOtherExt) {
+                if (pointsToXpiderRelay && hasSafeControlBypass) {
+                    ownershipStatus = 'SHARED_XPIDER_RELAY';
+                } else if (isDirectOrSystem) {
+                    ownershipStatus = 'OTHER_EXTENSION_DIRECT_LOCK';
+                } else {
+                    ownershipStatus = 'CONFLICT_FOREIGN_PROXY';
+                    foreignProxySummary = singleProxy ? `${mode} ${spHost}:${spPort}` : mode;
+                }
+            } else {
+                // controllable_by_this_extension or unknown
+                if (pointsToXpiderRelay && hasSafeControlBypass) {
+                    ownershipStatus = 'OWNED_RELAY';
+                } else if (isDirectOrSystem || mode === 'unknown') {
+                    ownershipStatus = 'FREE_DIRECT_OR_SYSTEM';
+                } else {
+                    ownershipStatus = 'SYSTEM_PROXY_CONFIGURED';
+                    foreignProxySummary = singleProxy ? `${mode} ${spHost}:${spPort}` : mode;
+                }
+            }
+
+            const sharedRelayBySibling = (ownershipStatus === 'SHARED_XPIDER_RELAY');
+            const blockingConflict = (
+                ownershipStatus === 'CONFLICT_FOREIGN_PROXY' ||
+                ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK' ||
+                ownershipStatus === 'NOT_CONTROLLABLE'
+            );
+
+            return {
+                levelOfControl: loc,
+                mode,
+                singleProxy,
+                bypassList,
+                pointsToXpiderRelay,
+                hasSafeControlBypass,
+                ownershipStatus,
+                controlledByOtherExtension: isOtherExt,
+                sharedRelayBySibling,
+                blockingConflict,
+                browserIsDirect: isDirectOrSystem,
+                foreignProxySummary
+            };
+        }
+
+        classifyBrowserProxyDetails(details, opts = {}) {
+            return PrivacyGatewayEngine.classifyBrowserProxyDetails(details, {
+                relayHost: (this.config && this.config.relayHost) || '127.0.0.1',
+                relayProxyPort: Number((this.config && this.config.relayProxyPort) || 18988),
+                relayControlPort: Number((this.config && this.config.relayControlPort) || 18989),
+                ...opts
+            });
+        }
+
         static isLoopbackTestUrl(url) {
             if (!url || typeof url !== 'string') return false;
             try {
@@ -3299,6 +3624,7 @@
         invalidateGateReadiness: (reason) => instance.invalidateGateReadiness(reason),
         ensureEnforcedPrivacyForStart: (options) => instance.ensureEnforcedPrivacyForStart(options),
         redactSensitivePrivacyInfo: PrivacyGatewayEngine.redactSensitivePrivacyInfo,
-        isLoopbackTestUrl: PrivacyGatewayEngine.isLoopbackTestUrl
+        isLoopbackTestUrl: PrivacyGatewayEngine.isLoopbackTestUrl,
+        classifyBrowserProxyDetails: PrivacyGatewayEngine.classifyBrowserProxyDetails
     };
 }));

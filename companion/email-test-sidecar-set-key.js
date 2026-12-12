@@ -42,7 +42,9 @@ function readSecretWindowsGui() {
   ].join(' ');
 
   try {
-    const out = execFileSync('powershell', ['-NoProfile', '-STA', '-Command', psScript], {
+    const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+    const psFull = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const out = execFileSync(fs.existsSync(psFull) ? psFull : 'powershell', ['-NoProfile', '-STA', '-Command', psScript], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -116,6 +118,8 @@ function readSecretNoEcho(promptText, inputStream = process.stdin) {
 }
 
 let cachedCurrentUserSid = undefined;
+const verifiedDaclCache = new Map();
+const DACL_CACHE_TTL_MS = 15000;
 function getCurrentUserSid(execSyncFn = execFileSync) {
   if (cachedCurrentUserSid !== undefined) return cachedCurrentUserSid;
   try {
@@ -129,6 +133,23 @@ function getCurrentUserSid(execSyncFn = execFileSync) {
 }
 
 function verifyWindowsDacl(targetPath, username, execSyncFn = execFileSync) {
+  let statSnap = null;
+  const cacheKey = (execSyncFn === execFileSync && targetPath)
+    ? `${path.resolve(String(targetPath)).toLowerCase()}|${String(username || '').trim().toLowerCase()}`
+    : null;
+  if (cacheKey) {
+    try {
+      const st = fs.statSync(targetPath);
+      statSnap = { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs };
+      const hit = verifiedDaclCache.get(cacheKey);
+      if (hit && (Date.now() - hit.verifiedAt) < DACL_CACHE_TTL_MS &&
+          hit.size === statSnap.size && hit.mtimeMs === statSnap.mtimeMs && hit.ctimeMs === statSnap.ctimeMs) {
+        return true;
+      }
+    } catch (_) {
+      verifiedDaclCache.delete(cacheKey);
+    }
+  }
   const out = execSyncFn('icacls', [targetPath], { encoding: 'utf8' });
   const rawLines = out.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const pathLower = String(targetPath || '').toLowerCase();
@@ -186,6 +207,9 @@ function verifyWindowsDacl(targetPath, username, execSyncFn = execFileSync) {
   }
   if (!hasOwnerRw) {
     throw new Error(`DACL_VERIFICATION_FAILED: Current user (${username}) R/W ACE not verified`);
+  }
+  if (cacheKey && statSnap) {
+    verifiedDaclCache.set(cacheKey, { ...statSnap, verifiedAt: Date.now() });
   }
   return true;
 }

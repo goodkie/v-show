@@ -1,0 +1,2207 @@
+#!/usr/bin/env node
+/**
+ * RC30 All-5 XPIDER Suite Hybrid Cooperative Proxy Regression Suite
+ *
+ * Verifies Hybrid Mode A (AutoForm Master-First Delegation) + Mode B (Safe Fallback)
+ * across all 5 XPIDER extensions:
+ *   01 AutoForm Sender Pro       (ldlijlaccfeelfdhgnjbibniocefckjj) [MASTER]
+ *   02 GMaps Business Finder     (cpfhndadffgodcbbckeanecgmcflelji)
+ *   03 Bing Maps Business Finder (pklbchfpmnlhiboaalfccngnlginjcfb)
+ *   04 LocalBusiness Crawler Pro (jaapjbjgkmmghkacgpebbjjhhknopaop)
+ *   05 BizFinder Pro             (bmblbofjlnicclobmkneinmlndfomcph)
+ */
+'use strict';
+
+// Isolate tests from host %LOCALAPPDATA%\XPIDER_Privacy_Relay\.local_credentials.json
+process.env.XPIDER_DISABLE_GLOBAL_CRED_STORE = '1';
+
+const assert = require('assert');
+const fs = require('fs');
+const http = require('http');
+const net = require('net');
+const os = require('os');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.resolve(__dirname, '..');
+const BRIDGE_PATH = path.join(ROOT, 'scripts', 'xpider-coop-proxy-bridge.js');
+const PATCHER_PATH = path.join(ROOT, 'scripts', 'patch_sibling_coop_proxy.js');
+const BACKGROUND_PATH = path.join(ROOT, 'extension', 'background.js');
+const MANIFEST_PATH = path.join(ROOT, 'extension', 'manifest.json');
+const SETUP_CS_PATH = path.join(ROOT, 'installer', 'XpiderSetup.cs');
+const { PrivacyRelayService } = require(path.join(ROOT, 'companion', 'privacy-relay-service.js'));
+const { SUITE_IDS, ALL_SUITE_ID_LIST, computeExtensionIdFromKey, patchStagedSiblingExtension } = require(PATCHER_PATH);
+
+const results = [];
+async function runTest(name, fn) {
+  try {
+    await fn();
+    results.push({ name, pass: true });
+    console.log(`✅ PASS: ${name}`);
+  } catch (err) {
+    results.push({ name, pass: false, error: err && err.message ? err.message : String(err) });
+    console.error(`❌ FAIL: ${name}\n   ${err && err.stack ? err.stack : err}`);
+  }
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
+    s.on('error', reject);
+  });
+}
+
+function httpReq({ port, method = 'GET', path: reqPath = '/', headers = {} }) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname: '127.0.0.1', port, method, path: reqPath, headers }, (res) => {
+      let data = '';
+      res.on('data', c => { data += c; });
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(data); } catch (_) {}
+        resolve({ status: res.statusCode, headers: res.headers, json, raw: data });
+      });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/**
+ * Simulated Chrome Browser Proxy Preference Stack supporting multiple concurrent extensions.
+ * Models Chrome's real per-extension precedence stack (highest-precedence non-cleared layer wins).
+ */
+function createMultiExtensionChromeBus({ relayHealthy = true } = {}) {
+  const precedenceOrder = []; // later-registered extension has higher Chrome precedence
+  const layers = new Map();   // extId -> proxy value object
+  const externalListeners = new Map(); // extId -> fn(req, sender, sendResponse)
+  const rawSetLog = [];
+  const rawClearLog = [];
+  let relayHealthOk = relayHealthy;
+  let policyLock = null;
+
+  function computeEffective(viewerId) {
+    if (policyLock) {
+      return { levelOfControl: 'not_controllable', value: JSON.parse(JSON.stringify(policyLock)) };
+    }
+    let winnerId = null;
+    for (let i = precedenceOrder.length - 1; i >= 0; i--) {
+      const id = precedenceOrder[i];
+      if (layers.has(id)) {
+        winnerId = id;
+        break;
+      }
+    }
+    if (!winnerId) {
+      return { levelOfControl: 'controllable_by_this_extension', value: { mode: 'system' } };
+    }
+    return {
+      levelOfControl: winnerId === viewerId ? 'controlled_by_this_extension' : 'controlled_by_other_extensions',
+      value: JSON.parse(JSON.stringify(layers.get(winnerId)))
+    };
+  }
+
+  function registerExtension(extId, { enabled = true } = {}) {
+    if (!precedenceOrder.includes(extId)) precedenceOrder.push(extId);
+    const extState = { extId, enabled };
+
+    const chromeMock = {
+      runtime: {
+        id: extId,
+        lastError: null,
+        onMessageExternal: {
+          addListener(fn) { externalListeners.set(extId, fn); }
+        },
+        sendMessage(targetId, payload, cb) {
+          const targetListener = externalListeners.get(targetId);
+          if (!targetListener || !extStates.get(targetId)?.enabled) {
+            chromeMock.runtime.lastError = { message: 'Could not establish connection. Receiving end does not exist.' };
+            if (typeof cb === 'function') cb(undefined);
+            chromeMock.runtime.lastError = null;
+            return;
+          }
+          let responded = false;
+          const sendResp = (resp) => {
+            if (responded) return;
+            responded = true;
+            chromeMock.runtime.lastError = null;
+            if (typeof cb === 'function') cb(resp);
+          };
+          try {
+            targetListener(payload, { id: extId }, sendResp);
+          } catch (err) {
+            chromeMock.runtime.lastError = { message: err.message };
+            if (typeof cb === 'function') cb(undefined);
+            chromeMock.runtime.lastError = null;
+          }
+        }
+      },
+      proxy: {
+        settings: {
+          get(_details, cb) {
+            const eff = computeEffective(extId);
+            if (typeof cb === 'function') cb(eff);
+          },
+          set(details, cb) {
+            rawSetLog.push({ extId, value: JSON.parse(JSON.stringify(details.value)) });
+            layers.set(extId, JSON.parse(JSON.stringify(details.value)));
+            if (typeof cb === 'function') cb();
+          },
+          clear(_details, cb) {
+            rawClearLog.push({ extId });
+            layers.delete(extId);
+            if (typeof cb === 'function') cb();
+          }
+        }
+      },
+      privacy: {
+        network: {
+          webRTCIPHandlingPolicy: {
+            set: (_d, cb) => { if (cb) cb(); },
+            clear: (_d, cb) => { if (cb) cb(); }
+          }
+        }
+      }
+    };
+
+    const fetchMock = async (url) => {
+      if (String(url).includes(':18989/health')) {
+        if (!relayHealthOk) throw new Error('ECONNREFUSED');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'OK', relayReady: true, residentialAuthMode: 'USERNAME_PASSWORD' })
+        };
+      }
+      throw new Error('UNEXPECTED_FETCH: ' + url);
+    };
+
+    extStates.set(extId, extState);
+    return { chromeMock, fetchMock, extState };
+  }
+
+  const extStates = new Map();
+
+  function loadBridgeForSibling(extId) {
+    const { chromeMock, fetchMock, extState } = registerExtension(extId);
+    const bridgeCode = fs.readFileSync(BRIDGE_PATH, 'utf8');
+    const sandbox = {
+      chrome: chromeMock,
+      fetch: fetchMock,
+      AbortController,
+      setTimeout,
+      clearTimeout,
+      console,
+      Date,
+      Promise,
+      Object,
+      Array,
+      Number,
+      String,
+      Boolean,
+      Math,
+      Error
+    };
+    sandbox.self = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(bridgeCode, sandbox, { filename: `bridge-${extId}.js` });
+    return { chrome: chromeMock, sandbox, extState };
+  }
+
+  function registerMockMaster({ enabled = true } = {}) {
+    const { chromeMock, extState } = registerExtension(SUITE_IDS.autoform, { enabled });
+    const masterCalls = [];
+    chromeMock.runtime.onMessageExternal.addListener((req, sender, sendResponse) => {
+      masterCalls.push({ action: req.action, senderId: sender.id });
+      if (req.action === 'XPIDER_COOP_PROXY_PING') {
+        sendResponse({ ok: true, isMaster: true, protocol: 'XPIDER_COOP_PROXY_V1', extensionId: SUITE_IDS.autoform });
+        return false;
+      }
+      if (req.action === 'XPIDER_COOP_PROXY_CONNECT') {
+        layers.set(SUITE_IDS.autoform, {
+          mode: 'fixed_servers',
+          rules: {
+            singleProxy: { scheme: 'http', host: '127.0.0.1', port: 18988 },
+            bypassList: ['<-loopback>', '127.0.0.1:18989', 'localhost:18989', '[::1]:18989', '127.0.0.1:18990']
+          }
+        });
+        sendResponse({ ok: true, success: true, connected: true, handledByMaster: true, masterId: SUITE_IDS.autoform });
+        return false;
+      }
+      if (req.action === 'XPIDER_COOP_PROXY_DISCONNECT') {
+        layers.delete(SUITE_IDS.autoform);
+        // Broadcast release to all sibling peers
+        const peers = ALL_SUITE_ID_LIST.filter(id => id !== SUITE_IDS.autoform);
+        Promise.all(peers.map(pid => new Promise((r) => {
+          chromeMock.runtime.sendMessage(pid, { action: 'XPIDER_COOP_PROXY_RELEASE', reason: 'USER_DISCONNECT' }, () => r());
+        }))).then(() => {
+          sendResponse({ ok: true, success: true, disconnected: true, handledByMaster: true, masterId: SUITE_IDS.autoform });
+        });
+        return true;
+      }
+      if (req.action === 'XPIDER_COOP_PROXY_RELEASE') {
+        layers.delete(SUITE_IDS.autoform);
+        sendResponse({ ok: true, released: true });
+        return false;
+      }
+      return false;
+    });
+    return { chrome: chromeMock, extState, masterCalls };
+  }
+
+  return {
+    layers,
+    rawSetLog,
+    rawClearLog,
+    computeEffective,
+    loadBridgeForSibling,
+    registerMockMaster,
+    setRelayHealthy(v) { relayHealthOk = v; },
+    setPolicyLock(v) { policyLock = v; },
+    setForeignLayer(extId, val) {
+      if (!precedenceOrder.includes(extId)) precedenceOrder.push(extId);
+      layers.set(extId, val);
+    },
+    clearForeignLayer(extId) { layers.delete(extId); }
+  };
+}
+
+async function main() {
+  // TEST 1: Hybrid Mode A — Master-First Delegation & Zero Conflict across BizFinder + GMaps
+  await runTest('1. Hybrid Mode A: Sibling Connect delegates to AutoForm Master & readback has ZERO conflict', async () => {
+    const bus = createMultiExtensionChromeBus({ relayHealthy: true });
+    const master = bus.registerMockMaster({ enabled: true });
+    const biz = bus.loadBridgeForSibling(SUITE_IDS.bizfinder);
+    const gmaps = bus.loadBridgeForSibling(SUITE_IDS.gmaps);
+
+    await biz.chrome.proxy.settings.set({
+      value: {
+        mode: 'fixed_servers',
+        rules: { singleProxy: { scheme: 'http', host: '127.0.0.1', port: 18988 }, bypassList: ['<-loopback>'] }
+      },
+      scope: 'regular'
+    });
+
+    assert.strictEqual(master.masterCalls.some(c => c.action === 'XPIDER_COOP_PROXY_CONNECT' && c.senderId === SUITE_IDS.bizfinder), true);
+    assert.strictEqual(bus.layers.has(SUITE_IDS.autoform), true, 'AutoForm Master must hold the single Chrome proxy layer');
+    assert.strictEqual(bus.layers.has(SUITE_IDS.bizfinder), false, 'Sibling must NOT stack redundant proxy layer when Master owns');
+
+    // Both BizFinder and GMaps readback should normalize shared verified 127.0.0.1:18988 seamlessly
+    const bizRead = await biz.chrome.proxy.settings.get({ incognito: false });
+    assert.strictEqual(bizRead.levelOfControl, 'controlled_by_this_extension');
+    assert.strictEqual(bizRead.xpiderSharedRelay, true);
+    assert.strictEqual(bizRead.value.rules.singleProxy.port, 18988);
+
+    const gmapsRead = await gmaps.chrome.proxy.settings.get({ incognito: false });
+    assert.strictEqual(gmapsRead.levelOfControl, 'controlled_by_this_extension');
+    assert.strictEqual(gmapsRead.xpiderSharedRelay, true);
+  });
+
+  // TEST 2: Zero-Hoard Direct Lock Interception (GMaps L1704 & BizFinder L672 neutralized!)
+  await runTest('2. Zero-Hoard Interception: legacy set({ mode: direct }) in GMaps/BizFinder converts to clear() + Master Disconnect', async () => {
+    const bus = createMultiExtensionChromeBus({ relayHealthy: true });
+    const master = bus.registerMockMaster({ enabled: true });
+    const gmaps = bus.loadBridgeForSibling(SUITE_IDS.gmaps);
+    const biz = bus.loadBridgeForSibling(SUITE_IDS.bizfinder);
+
+    await gmaps.chrome.proxy.settings.set({
+      value: { mode: 'fixed_servers', rules: { singleProxy: { scheme: 'http', host: '127.0.0.1', port: 18988 }, bypassList: ['<-loopback>'] } },
+      scope: 'regular'
+    });
+    assert.strictEqual(bus.layers.has(SUITE_IDS.autoform), true);
+
+    // Simulate legacy BizFinder L672 calling mode: 'direct'
+    await biz.chrome.proxy.settings.set({ value: { mode: 'direct' }, scope: 'regular' });
+
+    const rawDirectCalls = bus.rawSetLog.filter(x => x.value && x.value.mode === 'direct');
+    assert.strictEqual(rawDirectCalls.length, 0, 'Bridge must NEVER let mode:direct hit raw Chrome proxy.settings.set');
+    assert.strictEqual(master.masterCalls.some(c => c.action === 'XPIDER_COOP_PROXY_DISCONNECT'), true);
+    assert.strictEqual(bus.layers.size, 0, 'All proxy layers must be cleanly cleared');
+
+    const after = await gmaps.chrome.proxy.settings.get({ incognito: false });
+    assert.strictEqual(after.levelOfControl, 'controllable_by_this_extension');
+    assert.strictEqual(after.value.mode, 'system');
+  });
+
+  // TEST 3: Cross-Extension clear() without infinite recursion
+  await runTest('3. Cross-Extension clear() delegates Disconnect cleanly with ZERO infinite recursion', async () => {
+    const bus = createMultiExtensionChromeBus({ relayHealthy: true });
+    const master = bus.registerMockMaster({ enabled: true });
+    const bing = bus.loadBridgeForSibling(SUITE_IDS.bingmaps);
+    const crawler = bus.loadBridgeForSibling(SUITE_IDS.crawler);
+
+    await bing.chrome.proxy.settings.set({
+      value: { mode: 'fixed_servers', rules: { singleProxy: { scheme: 'http', host: '127.0.0.1', port: 18988 }, bypassList: ['<-loopback>'] } },
+      scope: 'regular'
+    });
+    assert.strictEqual(bus.layers.size, 1);
+
+    await crawler.chrome.proxy.settings.clear({ scope: 'regular' });
+    assert.strictEqual(master.masterCalls.filter(c => c.action === 'XPIDER_COOP_PROXY_DISCONNECT').length, 1, 'Exactly one Master disconnect');
+    assert.strictEqual(bus.layers.size, 0, 'Proxy cleanly released across all extensions');
+  });
+
+  // TEST 4: Hybrid Mode B — Safe Fallback when AutoForm Master is disabled/uninstalled
+  await runTest('4. Hybrid Mode B Fallback: works seamlessly across siblings even when AutoForm Master is OFF', async () => {
+    const bus = createMultiExtensionChromeBus({ relayHealthy: true });
+    bus.registerMockMaster({ enabled: false }); // Master OFF!
+    const gmaps = bus.loadBridgeForSibling(SUITE_IDS.gmaps);
+    const crawler = bus.loadBridgeForSibling(SUITE_IDS.crawler);
+
+    await gmaps.chrome.proxy.settings.set({
+      value: { mode: 'fixed_servers', rules: { singleProxy: { scheme: 'http', host: '127.0.0.1', port: 18988 }, bypassList: ['<-loopback>'] } },
+      scope: 'regular'
+    });
+
+    assert.strictEqual(bus.layers.has(SUITE_IDS.gmaps), true, 'GMaps fallback must hold proxy when Master is OFF');
+    const gLayer = bus.layers.get(SUITE_IDS.gmaps);
+    assert.strictEqual(gLayer.rules.bypassList.includes('127.0.0.1:18989'), true, 'Fallback must inject 18989 control bypass');
+    assert.strictEqual(gLayer.rules.bypassList.indexOf('<-loopback>') < gLayer.rules.bypassList.indexOf('127.0.0.1:18989'), true);
+
+    // Crawler coexists cleanly with GMaps shared relay
+    const crawlerRead = await crawler.chrome.proxy.settings.get({ incognito: false });
+    assert.strictEqual(crawlerRead.levelOfControl, 'controlled_by_this_extension');
+    assert.strictEqual(crawlerRead.xpiderSharedRelay, true);
+
+    // Crawler disconnects -> broadcasts XPIDER_COOP_PROXY_RELEASE -> GMaps releases!
+    await crawler.chrome.proxy.settings.clear({ scope: 'regular' });
+    assert.strictEqual(bus.layers.size, 0, 'Fallback peer release must clear GMaps layer cleanly');
+  });
+
+  // TEST 5: Strict Fail-Closed Security (Foreign proxy, Direct lock, Policy lock, Offline relay, Rogue sender)
+  await runTest('5. Strict Fail-Closed: foreign proxy, direct lock, policy lock, offline relay, and rogue senders stay blocked', async () => {
+    const bus = createMultiExtensionChromeBus({ relayHealthy: true });
+    const bing = bus.loadBridgeForSibling(SUITE_IDS.bingmaps);
+
+    // 5a. Foreign proxy (NOT 127.0.0.1:18988)
+    bus.setForeignLayer('zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz', {
+      mode: 'fixed_servers',
+      rules: { singleProxy: { scheme: 'http', host: '10.9.8.7', port: 3128 }, bypassList: [] }
+    });
+    const rForeign = await bing.chrome.proxy.settings.get({ incognito: false });
+    assert.strictEqual(rForeign.levelOfControl, 'controlled_by_other_extensions', 'Foreign proxy MUST fail closed');
+    assert.strictEqual(Boolean(rForeign.xpiderSharedRelay), false);
+
+    // 5b. Unpatched foreign extension holding mode: 'direct' lock
+    bus.setForeignLayer('zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz', { mode: 'direct' });
+    const rDirectLock = await bing.chrome.proxy.settings.get({ incognito: false });
+    assert.strictEqual(rDirectLock.levelOfControl, 'controlled_by_other_extensions', 'Direct lock MUST fail closed');
+
+    // 5c. Shared 127.0.0.1:18988 BUT Relay is OFFLINE
+    bus.setRelayHealthy(false);
+    bus.setForeignLayer('zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz', {
+      mode: 'fixed_servers',
+      rules: { singleProxy: { scheme: 'http', host: '127.0.0.1', port: 18988 }, bypassList: ['<-loopback>', '127.0.0.1:18989'] }
+    });
+    const rOffline = await bing.chrome.proxy.settings.get({ incognito: false });
+    assert.strictEqual(rOffline.levelOfControl, 'controlled_by_other_extensions', 'Offline relay MUST fail closed');
+
+    // 5d. Enterprise policy lock
+    bus.clearForeignLayer('zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz');
+    bus.setPolicyLock({ mode: 'pac_script' });
+    const rPolicy = await bing.chrome.proxy.settings.get({ incognito: false });
+    assert.strictEqual(rPolicy.levelOfControl, 'not_controllable');
+    bus.setPolicyLock(null);
+
+    // 5e. Rogue sender attempting XPIDER_COOP_PROXY_RELEASE rejected
+    let rogueResp = null;
+    bing.sandbox.__XPIDER_COOP_PROXY_BRIDGE__.handleIncomingExternal(
+      { action: 'XPIDER_COOP_PROXY_RELEASE' },
+      { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+      (r) => { rogueResp = r; }
+    );
+    assert.strictEqual(rogueResp.ok, false);
+    assert.strictEqual(rogueResp.error, 'UNAUTHORIZED_SENDER');
+  });
+
+  // TEST 6: Real AutoForm background.js Master Hub handles XPIDER_COOP_PROXY_CONNECT / DISCONNECT / STATUS
+  await runTest('6. Real AutoForm Master Hub (background.js) handles CONNECT / STATUS / DISCONNECT from BizFinder Pro', async () => {
+    const bgCode = fs.readFileSync(BACKGROUND_PATH, 'utf8');
+    let proxyStack = { levelOfControl: 'controllable_by_this_extension', value: { mode: 'system' } };
+    const extListeners = [];
+    const setCalls = [];
+    const clearCalls = [];
+    const sentPeerReleases = [];
+    const storageDb = {};
+
+    const chromeMock = {
+      storage: {
+        local: {
+          get: (k, cb) => { if (cb) cb(storageDb); return Promise.resolve(storageDb); },
+          set: (o, cb) => { Object.assign(storageDb, o || {}); if (cb) cb(); return Promise.resolve(); },
+          remove: (k, cb) => { if (cb) cb(); return Promise.resolve(); }
+        },
+        onChanged: { addListener: () => {} }
+      },
+      proxy: {
+        settings: {
+          onChange: { addListener: () => {} },
+          get: (_d, cb) => cb(JSON.parse(JSON.stringify(proxyStack))),
+          set: (d, cb) => {
+            setCalls.push(JSON.parse(JSON.stringify(d.value)));
+            proxyStack = { levelOfControl: 'controlled_by_this_extension', value: JSON.parse(JSON.stringify(d.value)) };
+            if (cb) cb();
+          },
+          clear: (_d, cb) => {
+            clearCalls.push(true);
+            proxyStack = { levelOfControl: 'controllable_by_this_extension', value: { mode: 'system' } };
+            if (cb) cb();
+          }
+        }
+      },
+      privacy: {
+        network: {
+          webRTCIPHandlingPolicy: { set: (_d, cb) => cb && cb(), clear: (_d, cb) => cb && cb() },
+          networkPredictionEnabled: { set: (_d, cb) => cb && cb(), clear: (_d, cb) => cb && cb() }
+        }
+      },
+      runtime: {
+        id: SUITE_IDS.autoform,
+        lastError: null,
+        getManifest: () => ({ version: '7.0.0' }),
+        onMessage: { addListener: () => {} },
+        onMessageExternal: { addListener: (fn) => extListeners.push(fn) },
+        onInstalled: { addListener: () => {} },
+        onStartup: { addListener: () => {} },
+        sendMessage: (id, msg, cb) => {
+          if (typeof id === 'string' && msg && msg.action === 'XPIDER_COOP_PROXY_RELEASE') {
+            sentPeerReleases.push(id);
+            if (cb) cb({ ok: true, released: true });
+          } else if (typeof cb === 'function') {
+            cb({});
+          }
+        }
+      },
+      tabs: { onRemoved: { addListener: () => {} }, onUpdated: { addListener: () => {} }, query: (_q, cb) => cb && cb([]) },
+      windows: { onRemoved: { addListener: () => {} } },
+      alarms: { onAlarm: { addListener: () => {} }, create: () => {}, clear: () => {} },
+      webRequest: { onAuthRequired: { addListener: () => {} } },
+      action: { onClicked: { addListener: () => {} } },
+      sidePanel: { setPanelBehavior: () => Promise.resolve() },
+      declarativeNetRequest: { updateDynamicRules: () => Promise.resolve(), getDynamicRules: () => Promise.resolve([]) }
+    };
+
+    const sandbox = {
+      chrome: chromeMock,
+      importScripts: () => {},
+      fetch: async (url) => {
+        if (String(url).includes('/health')) {
+          return { ok: true, status: 200, json: async () => ({ status: 'OK', relayReady: true, residentialAuthMode: 'USERNAME_PASSWORD', observedEgressIpMasked: '203.0.*.*' }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ ok: true, knownPeerIds: ALL_SUITE_ID_LIST }) };
+      },
+      AbortController, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+      console: { log: () => {}, info: () => {}, debug: () => {}, warn: () => {}, error: () => {} },
+      URL, URLSearchParams, Date, Math, JSON, Object, Array, Set, Map, RegExp, Error, Promise, Number, String, Boolean
+    };
+    sandbox.self = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(bgCode, sandbox, { filename: 'background.js' });
+
+    assert.ok(extListeners.length >= 1, 'External listener registered on AutoForm Master');
+    const listener = extListeners[extListeners.length - 1];
+
+    // Delegated CONNECT from BizFinder Pro
+    const connResp = await new Promise((resolve) => {
+      listener({ action: 'XPIDER_COOP_PROXY_CONNECT', protocol: 'XPIDER_COOP_PROXY_V1' }, { id: SUITE_IDS.bizfinder }, resolve);
+    });
+    assert.strictEqual(connResp.ok, true);
+    assert.strictEqual(connResp.success, true);
+    assert.strictEqual(connResp.handledByMaster, true);
+    assert.strictEqual(connResp.ownershipStatus, 'OWNED_RELAY');
+    assert.strictEqual(proxyStack.value.rules.singleProxy.port, 18988);
+
+    // Delegated STATUS from BizFinder Pro
+    const stResp = await new Promise((resolve) => {
+      listener({ action: 'XPIDER_COOP_PROXY_STATUS' }, { id: SUITE_IDS.bizfinder }, resolve);
+    });
+    assert.strictEqual(stResp.ok, true);
+    assert.strictEqual(stResp.proxyActive, true);
+    assert.strictEqual(stResp.relayReady, true);
+
+    // Delegated DISCONNECT from GMaps
+    const discResp = await new Promise((resolve) => {
+      listener({ action: 'XPIDER_COOP_PROXY_DISCONNECT' }, { id: SUITE_IDS.gmaps }, resolve);
+    });
+    assert.strictEqual(discResp.ok, true);
+    assert.strictEqual(discResp.disconnected, true);
+    assert.strictEqual(discResp.handledByMaster, true);
+    assert.strictEqual(clearCalls.length >= 1, true);
+    assert.strictEqual(setCalls.some(v => v.mode === 'direct'), false, 'Master must NEVER set mode:direct');
+    assert.strictEqual(sentPeerReleases.includes(SUITE_IDS.bizfinder), true, 'Master release broadcast must include BizFinder Pro');
+    assert.strictEqual(sentPeerReleases.includes(SUITE_IDS.bingmaps), true, 'Master release broadcast must include BingMaps');
+  });
+
+  // TEST 7: Real Companion PrivacyRelayService 5-Extension CORS Allowlist
+  await runTest('7. Real Companion PrivacyRelayService allows all 5 Suite Extension IDs and blocks rogue origins', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc30_cors_'));
+    const ctrlPort = await getFreePort();
+    const proxyPort = await getFreePort();
+    const svc = new PrivacyRelayService({
+      companionDir: tmpDir,
+      configFile: path.join(tmpDir, 'egress_pool_config.json'),
+      tokenFile: path.join(tmpDir, '.control_token'),
+      controlPort: ctrlPort,
+      proxyPort,
+      disableAutoMigration: true,
+      enableContinuousHealthMonitor: false
+    });
+    try {
+      await svc.start();
+      for (const extId of ALL_SUITE_ID_LIST) {
+        const res = await httpReq({
+          port: ctrlPort,
+          path: '/health',
+          headers: { Origin: `chrome-extension://${extId}` }
+        });
+        assert.strictEqual(res.status, 200, `Suite ID ${extId} must be allowed`);
+        assert.strictEqual(res.headers['access-control-allow-origin'], `chrome-extension://${extId}`);
+      }
+      const rogueRes = await httpReq({
+        port: ctrlPort,
+        path: '/health',
+        headers: { Origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }
+      });
+      assert.strictEqual(rogueRes.status, 403, 'Unknown 6th extension must be rejected 403');
+    } finally {
+      await svc.stop().catch(() => {});
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 8: Manifest, XpiderSetup.cs 5-ID Allowlist, and Non-Destructive Sibling Patcher E2E
+  await runTest('8. AutoForm manifest, XpiderSetup.cs 5-ID host, and Non-Destructive Sibling Patcher E2E', async () => {
+    const mf = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+    assert.strictEqual(computeExtensionIdFromKey(mf.key), SUITE_IDS.autoform);
+    for (const peerId of ALL_SUITE_ID_LIST.filter(id => id !== SUITE_IDS.autoform)) {
+      assert.strictEqual(mf.externally_connectable.ids.includes(peerId), true, `AutoForm externally_connectable missing ${peerId}`);
+    }
+
+    const cs = fs.readFileSync(SETUP_CS_PATH, 'utf8');
+    for (const id of ALL_SUITE_ID_LIST) {
+      assert.strictEqual(cs.includes(id), true, `XpiderSetup.cs missing suite ID ${id}`);
+    }
+    assert.strictEqual(cs.includes('extensions_suite'), true, 'XpiderSetup.cs must support bundled 5-extension suite deployment');
+
+    // Run non-destructive patcher into temp dir using self-contained synthetic sibling fixtures
+    // (or owner-provided env dirs when running locally, keeping test strictly portable & CI-clean)
+    const tmpStage = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc30_patcher_'));
+    try {
+      const envMap = {
+        gmaps: process.env.XPIDER_TEST_GMAPS_EXT_DIR || '',
+        bingmaps: process.env.XPIDER_TEST_BINGMAPS_EXT_DIR || '',
+        crawler: process.env.XPIDER_TEST_CRAWLER_EXT_DIR || '',
+        bizfinder: process.env.XPIDER_TEST_BIZFINDER_EXT_DIR || ''
+      };
+      // Build synthetic BizFinder fixture without key (verifies deterministic key pinning)
+      const synBizSrc = path.join(tmpStage, '_syn_bizfinder_src');
+      fs.mkdirSync(synBizSrc, { recursive: true });
+      fs.writeFileSync(path.join(synBizSrc, 'manifest.json'), JSON.stringify({
+        manifest_version: 3,
+        name: 'Synthetic BizFinder Pro',
+        version: '3.2.0',
+        permissions: ['proxy', 'privacy', 'storage'],
+        background: { service_worker: 'background.js' }
+      }, null, 2), 'utf8');
+      fs.writeFileSync(path.join(synBizSrc, 'background.js'), "chrome.proxy.settings.set({ value: { mode: 'direct' }, scope: 'regular' }, () => {});\n", 'utf8');
+
+      const bizSrc = (envMap.bizfinder && fs.existsSync(envMap.bizfinder)) ? envMap.bizfinder : synBizSrc;
+      const bizRes = patchStagedSiblingExtension({ role: 'bizfinder', sourceExtDir: bizSrc, targetExtDir: path.join(tmpStage, 'bizfinder_out') });
+      assert.strictEqual(bizRes.ok, true);
+      assert.strictEqual(bizRes.extensionId, SUITE_IDS.bizfinder);
+      assert.strictEqual(bizRes.peerCount >= 4, true);
+      assert.strictEqual(fs.existsSync(path.join(tmpStage, 'bizfinder_out', 'modules', 'xpider-coop-proxy-bridge.js')), true);
+
+      for (const role of ['gmaps', 'bingmaps', 'crawler']) {
+        const srcDir = envMap[role];
+        if (!srcDir || !fs.existsSync(srcDir)) continue;
+        const dstDir = path.join(tmpStage, `${role}_out`);
+        const res = patchStagedSiblingExtension({ role, sourceExtDir: srcDir, targetExtDir: dstDir });
+        assert.strictEqual(res.ok, true);
+        assert.strictEqual(res.extensionId, SUITE_IDS[role]);
+        assert.strictEqual(res.peerCount >= 4, true);
+        assert.strictEqual(fs.existsSync(path.join(dstDir, 'modules', 'xpider-coop-proxy-bridge.js')), true);
+        const patchedBg = fs.readFileSync(path.join(dstDir, res.serviceWorker), 'utf8');
+        assert.strictEqual(patchedBg.startsWith('// [XPIDER Suite All-5 Hybrid'), true);
+      }
+    } finally {
+      fs.rmSync(tmpStage, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 9: RC31 Build-ID Parity Lock & New-PC Auto-Start Verification
+  await runTest('9. RC31 Build-ID Parity: ensure_companion_service, xpider_native_host, watchdog & XpiderSetup stay 100% synced', async () => {
+    const { COMPANION_BUILD_ID } = require(path.join(ROOT, 'companion', 'privacy-relay-service.js'));
+    const ensureSrc = fs.readFileSync(path.join(ROOT, 'companion', 'ensure_companion_service.js'), 'utf8');
+    const nhSrc = fs.readFileSync(path.join(ROOT, 'companion', 'native_host', 'xpider_native_host.js'), 'utf8');
+    const wdSrc = fs.readFileSync(path.join(ROOT, 'companion', 'companion-watchdog.js'), 'utf8');
+    const csSrc = fs.readFileSync(SETUP_CS_PATH, 'utf8');
+
+    assert.strictEqual(Boolean(COMPANION_BUILD_ID && COMPANION_BUILD_ID.startsWith('V7.')), true);
+    assert.strictEqual(ensureSrc.includes('RC16-20261031'), false, 'ensure_companion_service must NOT hardcode stale RC16 build ID');
+    assert.strictEqual(nhSrc.includes('RC16-20261031'), false, 'xpider_native_host must NOT hardcode stale RC16 build ID');
+    assert.strictEqual(ensureSrc.includes("require('./privacy-relay-service')"), true);
+    assert.strictEqual(nhSrc.includes("require(path.join(RELAY_DIR, 'privacy-relay-service'))"), true);
+    assert.strictEqual(ensureSrc.includes("'runtime', 'node.exe'"), true);
+    assert.strictEqual(wdSrc.includes("'runtime', 'node.exe'"), true);
+    assert.strictEqual(csSrc.includes('ensure_companion_service.js'), true, 'XpiderSetup.cs must auto-start Privacy Relay on GUI install');
+  });
+
+  // TEST 10: RC31 Fast Independent Layer-2 Startup without blocking on dead/firewalled DO node
+  await runTest('10. RC31 Fast Startup: independent Decodo boots READY immediately without blocking on dead DO node', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc31_faststart_'));
+    const ctrlPort = await getFreePort();
+    const proxyPort = await getFreePort();
+    const cfgPath = path.join(tmpDir, 'egress_pool_config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      version: '1.0.3',
+      healthCheckTimeoutMs: 4000,
+      nodes: [{ id: 'dead-do-node', host: '192.0.2.1', port: 9999, type: 'HTTP_PROXY', active: true }],
+      selectedEgressId: 'dead-do-node',
+      residentialProxySelected: true,
+      residentialProxyConfig: { id: 'residential-upstream-primary', host: '127.0.0.1', port: 19999, type: 'HTTP_PROXY', username: 'user-test' },
+      physicalGate: { enabled: false }
+    }, null, 2));
+
+    const svc = new PrivacyRelayService({
+      companionDir: tmpDir,
+      configFile: cfgPath,
+      tokenFile: path.join(tmpDir, '.control_token'),
+      controlPort: ctrlPort,
+      proxyPort,
+      disableAutoMigration: true,
+      enableContinuousHealthMonitor: false
+    });
+    let doProbeCalled = false;
+    svc.verifyNodeEgress = async () => {
+      doProbeCalled = true;
+      await new Promise(r => setTimeout(r, 3500));
+      return { verified: false, reason: 'TIMEOUT' };
+    };
+    svc.probeResidentialUpstream = async () => {
+      svc.residentialProxyState = {
+        status: 'EGRESS_VERIFIED',
+        detail: 'OK',
+        observedIp: '97.113.90.41',
+        observedIpMasked: '97.113.*.*',
+        residentialVerified: true,
+        sendAllowed: true,
+        checkedAt: new Date().toISOString()
+      };
+      return svc.residentialProxyState;
+    };
+    try {
+      const t0 = Date.now();
+      await svc.start();
+      const elapsed = Date.now() - t0;
+      assert.strictEqual(doProbeCalled, false, 'Must NOT block startup probing dead DO node when residentialProxySelected=true');
+      assert.strictEqual(elapsed < 1500, true, `Expected fast startup <1500ms, got ${elapsed}ms`);
+      assert.strictEqual(svc.relayReady, true);
+      assert.strictEqual(svc.lifecycleState, 'READY');
+    } finally {
+      await svc.stop().catch(() => {});
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 11: RC31 Inline Fast Recovery on PROXY_UNREACHABLE vs Strict Fail-Closed on AUTH_FAILED (407)
+  await runTest('11. RC31 Network-Switch Inline Recovery: heals PROXY_UNREACHABLE on first CONNECT while AUTH_FAILED 407 stays Fail-Closed', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc31_recover_'));
+    const ctrlPort = await getFreePort();
+    const proxyPort = await getFreePort();
+    const mockUpPort = await getFreePort();
+
+    // Local mock residential proxy accepting HTTP CONNECT
+    const mockUpstream = net.createServer((sock) => {
+      sock.once('data', () => {
+        sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        sock.end();
+      });
+    });
+    await new Promise(r => mockUpstream.listen(mockUpPort, '127.0.0.1', r));
+
+    const cfgPath = path.join(tmpDir, 'egress_pool_config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      version: '1.0.3',
+      nodes: [],
+      residentialProxySelected: true,
+      residentialProxyConfig: { id: 'residential-upstream-primary', host: '127.0.0.1', port: mockUpPort, type: 'HTTP_PROXY', username: 'user-test' },
+      physicalGate: { enabled: false }
+    }, null, 2));
+
+    const svc = new PrivacyRelayService({
+      companionDir: tmpDir,
+      configFile: cfgPath,
+      tokenFile: path.join(tmpDir, '.control_token'),
+      controlPort: ctrlPort,
+      proxyPort,
+      disableAutoMigration: true,
+      enableContinuousHealthMonitor: false,
+      skipStartupResidentialProbe: true
+    });
+    let reverifyCalls = 0;
+    svc.probeResidentialUpstream = async () => {
+      reverifyCalls++;
+      svc.residentialProxyState = {
+        status: 'EGRESS_VERIFIED',
+        detail: 'OK',
+        observedIp: '97.113.90.41',
+        observedIpMasked: '97.113.*.*',
+        residentialVerified: true,
+        sendAllowed: true,
+        checkedAt: new Date().toISOString()
+      };
+      return svc.residentialProxyState;
+    };
+
+    const sendRawConnect = () => new Promise((resolve, reject) => {
+      const s = net.connect(proxyPort, '127.0.0.1', () => {
+        s.write('CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n');
+      });
+      let buf = '';
+      s.on('data', (c) => { buf += c.toString('utf8'); });
+      s.on('end', () => resolve(buf.split('\r\n')[0] || ''));
+      s.on('error', reject);
+      s.setTimeout(3000, () => { s.destroy(); reject(new Error('CONNECT_TIMEOUT')); });
+    });
+
+    try {
+      await svc.start();
+      // Simulate router unplug leaving PROXY_UNREACHABLE
+      svc.residentialProxyState = { status: 'PROXY_UNREACHABLE', detail: 'ENETUNREACH', sendAllowed: false };
+      const firstLineOk = await sendRawConnect();
+      assert.strictEqual(firstLineOk.includes('200 Connection Established'), true, `Expected inline recovery 200, got: ${firstLineOk}`);
+      assert.strictEqual(reverifyCalls >= 1, true, 'Inline recovery probe must have executed');
+
+      // Now verify AUTH_FAILED (HTTP 407) NEVER auto-bypasses (strict Fail-Closed!)
+      const callsBefore407 = reverifyCalls;
+      svc.residentialProxyState = { status: 'AUTH_FAILED', detail: 'HTTP_407', sendAllowed: false };
+      const firstLine407 = await sendRawConnect();
+      assert.strictEqual(firstLine407.includes('502 Bad Gateway'), true, `Expected strict fail-closed 502 on 407, got: ${firstLine407}`);
+      assert.strictEqual(reverifyCalls, callsBefore407, 'Must NEVER auto-reprobe inline on AUTH_FAILED 407');
+    } finally {
+      await svc.stop().catch(() => {});
+      await new Promise(r => mockUpstream.close(r));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 12: RC32 Existing-PC Upgrade Fix (overwriting old blank-username IP-whitelist Decodo config even when overwriteExisting=false!)
+  await runTest('12. RC32 Personal Seed Upgrade: overwrites old IP-whitelist/blank-username Decodo config on existing PC even with overwriteExisting=false', async () => {
+    const { packPersonalSeed, applyPersonalSeed } = require(path.join(ROOT, 'companion', 'xpider-personal-migration.js'));
+    const fakeBox = {
+      encrypt: (p) => 'testbox:' + Buffer.from(String(p), 'utf8').toString('base64'),
+      decrypt: (c) => Buffer.from(String(c).replace(/^testbox:/, ''), 'base64').toString('utf8')
+    };
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc32_seed_upg_'));
+    try {
+      // Source main PC (has authenticated Decodo USERNAME_PASSWORD + 1 DO node)
+      const srcState = path.join(tmp, 'srcState');
+      const srcPriv = path.join(tmp, 'srcPriv');
+      fs.mkdirSync(srcState, { recursive: true });
+      fs.mkdirSync(srcPriv, { recursive: true });
+      fs.writeFileSync(path.join(srcPriv, 'egress_pool_config.json'), JSON.stringify({
+        nodes: [{ id: 'do-old-node', host: '1.2.3.4', port: 443, type: 'HTTPS_PROXY' }],
+        residentialProxySelected: true,
+        residentialProxyConfig: { id: 'residential-upstream-primary', host: 'us.decodo.com', port: 10001, type: 'HTTP_PROXY', username: 'user-decodo-auth' },
+        physicalGate: { enabled: false }
+      }, null, 2));
+      fs.writeFileSync(path.join(srcPriv, '.local_credentials.json'), JSON.stringify({
+        'do-old-node': fakeBox.encrypt('do-secret'),
+        'residential-upstream-primary': fakeBox.encrypt('decodo-new-pass'),
+        nodes: {
+          'do-old-node': { credentialRef: fakeBox.encrypt('do-secret') },
+          'residential-upstream-primary': { credentialRef: fakeBox.encrypt('decodo-new-pass') }
+        }
+      }, null, 2));
+
+      const seedFile = path.join(tmp, 'seed.bin');
+      packPersonalSeed({ sourceStateDir: srcState, sourcePrivacyDir: srcPriv, outSeedPath: seedFile, cryptoBox: fakeBox });
+
+      // Existing OTHER PC (already had OLD RC28/RC29 config with DO node + BLANK Decodo username + residentialProxySelected=false!)
+      const dstState = path.join(tmp, 'dstState');
+      const dstPriv = path.join(tmp, 'dstPriv');
+      const dstComp = path.join(tmp, 'dstComp');
+      fs.mkdirSync(dstState, { recursive: true });
+      fs.mkdirSync(dstPriv, { recursive: true });
+      fs.mkdirSync(dstComp, { recursive: true });
+      const oldPool = JSON.stringify({
+        nodes: [{ id: 'do-old-node', host: '1.2.3.4', port: 443, type: 'HTTPS_PROXY' }],
+        residentialProxySelected: false,
+        residentialProxyConfig: { id: 'residential-upstream-primary', host: 'us.decodo.com', port: 10001, type: 'HTTP_PROXY', username: '' },
+        physicalGate: { enabled: false }
+      }, null, 2);
+      fs.writeFileSync(path.join(dstPriv, 'egress_pool_config.json'), oldPool);
+      fs.writeFileSync(path.join(dstComp, 'egress_pool_config.json'), oldPool);
+
+      // Apply seed with overwriteExisting: false (exact GUI Install behavior!)
+      applyPersonalSeed({
+        seedPath: seedFile,
+        targetStateDir: dstState,
+        targetPrivacyDir: dstPriv,
+        targetCompanionDir: dstComp,
+        overwriteExisting: false,
+        trustedTestMode: true,
+        cryptoBox: fakeBox
+      });
+
+      for (const dir of [dstPriv, dstComp]) {
+        const upgPool = JSON.parse(fs.readFileSync(path.join(dir, 'egress_pool_config.json'), 'utf8'));
+        assert.strictEqual(upgPool.residentialProxySelected, true, `residentialProxySelected must be upgraded in ${dir}`);
+        assert.strictEqual(upgPool.residentialProxyConfig.username, 'user-decodo-auth', `Decodo username must be upgraded in ${dir}`);
+        const upgCreds = JSON.parse(fs.readFileSync(path.join(dir, '.local_credentials.json'), 'utf8'));
+        assert.strictEqual(fakeBox.decrypt(upgCreds['residential-upstream-primary']), 'decodo-new-pass', `Decodo password must be resealed in ${dir}`);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 13: RC33 Independent Decodo /probe (no DO node) & DPAPI decryptability check
+  await runTest('13. RC33 /probe succeeds on independent Decodo with 0 DO nodes & /health detects DPAPI_DECRYPT_FAILED', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc33_probe_'));
+    const ctrlPort = await getFreePort();
+    const proxyPort = await getFreePort();
+    const cfgPath = path.join(tmpDir, 'egress_pool_config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      version: '1.0.3',
+      nodes: [],
+      residentialProxySelected: true,
+      residentialProxyConfig: { id: 'residential-upstream-primary', host: '127.0.0.1', port: 19999, type: 'HTTP_PROXY', username: 'user-test' },
+      physicalGate: { enabled: false }
+    }, null, 2));
+    // Inject undecryptable DPAPI ciphertext first
+    fs.writeFileSync(path.join(tmpDir, '.local_credentials.json'), JSON.stringify({
+      'residential-upstream-primary': 'dpapi:CORRUPTED_OR_OTHER_USER_BLOB',
+      nodes: { 'residential-upstream-primary': { credentialRef: 'dpapi:CORRUPTED_OR_OTHER_USER_BLOB' } }
+    }, null, 2));
+
+    const svc = new PrivacyRelayService({
+      companionDir: tmpDir,
+      configFile: cfgPath,
+      tokenFile: path.join(tmpDir, '.control_token'),
+      controlPort: ctrlPort,
+      proxyPort,
+      disableAutoMigration: true,
+      enableContinuousHealthMonitor: false,
+      skipStartupResidentialProbe: true
+    });
+    svc.probeResidentialUpstream = async () => {
+      svc.residentialProxyState = {
+        status: 'EGRESS_VERIFIED',
+        detail: 'OK',
+        observedIp: '97.113.90.41',
+        observedIpMasked: '97.113.*.*',
+        residentialVerified: true,
+        sendAllowed: true,
+        checkedAt: new Date().toISOString()
+      };
+      return svc.residentialProxyState;
+    };
+    try {
+      await svc.start();
+      // Force undecryptable DPAPI ciphertext directly on service instance (independent of host %LOCALAPPDATA%)
+      svc.residentialProxyPassword = 'dpapi:CORRUPTED_OR_OTHER_USER_BLOB';
+      if (svc.residentialProxyConfig) svc.residentialProxyConfig.credentialRef = 'dpapi:CORRUPTED_OR_OTHER_USER_BLOB';
+      const hBad = await httpReq({ port: ctrlPort, path: '/health' });
+      assert.strictEqual(hBad.status, 200);
+      assert.strictEqual(hBad.json.residentialAuthMode, 'USERNAME_PASSWORD');
+      assert.strictEqual(hBad.json.residentialCredentialDecryptable, false);
+
+      // Now supply valid ENV: secret and run POST /probe with zero DO nodes
+      process.env.XPIDER_RC33_TEST_PASS = 'test-pass-ok';
+      svc.residentialProxyPassword = 'ENV:XPIDER_RC33_TEST_PASS';
+      const hGood = await httpReq({ port: ctrlPort, path: '/health' });
+      assert.strictEqual(hGood.json.residentialAuthMode, 'USERNAME_PASSWORD');
+      assert.strictEqual(hGood.json.residentialCredentialDecryptable, true);
+
+      const pRes = await httpReq({
+        port: ctrlPort,
+        method: 'POST',
+        path: '/probe',
+        headers: { Authorization: `Bearer ${svc.controlToken}`, 'Content-Type': 'application/json' }
+      });
+      assert.strictEqual(pRes.status, 200, `Expected /probe 200 on independent Decodo without DO node, got ${pRes.status}`);
+      assert.strictEqual(pRes.json.verified, true);
+      assert.strictEqual(pRes.json.independentResidentialMode, true);
+      assert.strictEqual(svc.relayReady, true);
+    } finally {
+      delete process.env.XPIDER_RC33_TEST_PASS;
+      await svc.stop().catch(() => {});
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 14: RC33 Extension HUD race guard, exact failure reason display, and 7.5s canary timeout
+  await runTest('14. RC33 Extension checks: HUD awaits GET_PRIVACY_GATEWAY_STATE, surfaces [원인: ...], and uses >=7000ms canary timeout', async () => {
+    const popupSrc = fs.readFileSync(path.join(ROOT, 'extension', 'popup.js'), 'utf8');
+    const pgSrc = fs.readFileSync(path.join(ROOT, 'extension', 'modules', 'privacy-gateway.js'), 'utf8');
+    assert.strictEqual(popupSrc.includes('await new Promise((resolveHud) =>'), true, 'checkAndRefreshPrivacyReadinessHUD must await message callback');
+    assert.strictEqual(popupSrc.includes('[원인: ${verDetailRaw}]'), true, 'popup.js must surface exact diagnostic reason instead of hiding failure');
+    assert.strictEqual(/probeProxyCanary\(canaryUrl,\s*7[05]00\)/.test(pgSrc), true, 'runPreflight must allow >=7000ms for residential canary');
+  });
+
+  // TEST 15: RC37 Side Panel Clear Version Display + AutoForm Master Updater Hub (Trusted Sibling vs Rogue Fail-Closed)
+  await runTest('15. RC37 AutoForm side panel version bar, GET /app/update/current, & Master Updater Hub fail-closed checks', async () => {
+    const popupHtml = fs.readFileSync(path.join(ROOT, 'extension', 'popup.html'), 'utf8');
+    const popupJs = fs.readFileSync(path.join(ROOT, 'extension', 'popup.js'), 'utf8');
+    const bgCode = fs.readFileSync(path.join(ROOT, 'extension', 'background.js'), 'utf8');
+    const buildMeta = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension', 'build-meta.json'), 'utf8'));
+    const studioHtml = fs.readFileSync(path.join(ROOT, 'extension', 'email-studio', 'index.html'), 'utf8');
+
+    assert.strictEqual(popupHtml.includes('id="sidepanel-version-update-bar"'), true, 'popup.html missing top version/update bar');
+    assert.strictEqual(popupHtml.includes('id="sidepanel-version-pill"'), true, 'popup.html missing version pill');
+    assert.strictEqual(popupHtml.includes('id="btn-sidepanel-check-update"'), true, 'popup.html missing check-update button');
+    assert.strictEqual(popupHtml.includes('id="btn-sidepanel-install-update"'), true, 'popup.html missing install-update button');
+    assert.strictEqual(popupHtml.includes('id="build-provenance-badge"'), true, 'popup.html must preserve legacy provenance badge');
+    assert.strictEqual(studioHtml.includes('id="studioVersionLabel"'), true, 'email-studio/index.html missing dynamic version label');
+    assert.strictEqual(buildMeta.packageVersion, '7.1.0');
+    assert.strictEqual(popupJs.includes('initSidePanelVersionAndUpdater'), true);
+    assert.strictEqual(bgCode.includes("GET_APP_VERSION_INFO: '/app/update/current'"), true);
+
+    // VM runtime check of Master external updater endpoints
+    const extListeners = [];
+    const fetchedUrls = [];
+    const chromeMock = {
+      storage: { local: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
+      proxy: { settings: { get: (_o, cb) => cb && cb({ levelOfControl: 'controllable_by_this_extension', value: { mode: 'system' } }), set: (_o, cb) => cb && cb(), clear: (_o, cb) => cb && cb() } },
+      privacy: { network: { webRTCIPHandlingPolicy: { set: (_d, cb) => cb && cb(), clear: (_d, cb) => cb && cb() }, networkPredictionEnabled: { set: (_d, cb) => cb && cb(), clear: (_d, cb) => cb && cb() } } },
+      runtime: {
+        id: SUITE_IDS.autoform,
+        lastError: null,
+        getManifest: () => ({ version: '7.0.0' }),
+        onMessage: { addListener: () => {} },
+        onMessageExternal: { addListener: (fn) => extListeners.push(fn) },
+        onInstalled: { addListener: () => {} },
+        onStartup: { addListener: () => {} },
+        sendMessage: (_id, _msg, cb) => cb && cb({}),
+        sendNativeMessage: (_host, _msg, cb) => cb && cb({ ok: true, token: 'mock_sidecar_token_1234567890abcdef' })
+      },
+      tabs: { onRemoved: { addListener: () => {} }, onUpdated: { addListener: () => {} }, query: (_q, cb) => cb && cb([]) },
+      windows: { onRemoved: { addListener: () => {} } },
+      alarms: { onAlarm: { addListener: () => {} }, create: () => {}, clear: () => {} },
+      webRequest: { onAuthRequired: { addListener: () => {} } },
+      action: { onClicked: { addListener: () => {} } },
+      sidePanel: { setPanelBehavior: () => Promise.resolve() },
+      declarativeNetRequest: { updateDynamicRules: () => Promise.resolve(), getDynamicRules: () => Promise.resolve([]) }
+    };
+    const sandbox = {
+      chrome: chromeMock,
+      importScripts: () => {},
+      fetch: async (url, opts) => {
+        const u = String(url);
+        fetchedUrls.push({ url: u, method: (opts && opts.method) || 'GET' });
+        if (u.endsWith('/app/update/current')) {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, current: { packageVersion: '7.1.0', commitShort: 'rc37test' } }) };
+        }
+        if (u.endsWith('/app/update/check')) {
+          return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, current: { packageVersion: '7.1.0', commitShort: 'old00001' }, latest: { tagName: 'v7.1.0-rc37-new99999', commitShort: 'new99999' }, updateAvailable: true, alreadyUpToDate: false }) };
+        }
+        if (u.endsWith('/app/update/install')) {
+          const parsedBody = JSON.parse(opts.body || '{}');
+          return { ok: true, status: 200, text: async () => JSON.stringify({ ok: Boolean(parsedBody.confirmInstall), verifiedSha256: 'a'.repeat(64), message: '설치 시작' }) };
+        }
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+      },
+      AbortController, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+      console: { log: () => {}, info: () => {}, debug: () => {}, warn: () => {}, error: () => {} },
+      URL, URLSearchParams, Date, Math, JSON, Object, Array, Set, Map, RegExp, Error, Promise, Number, String, Boolean
+    };
+    sandbox.self = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(bgCode, sandbox, { filename: 'background.js' });
+    const listener = extListeners[extListeners.length - 1];
+
+    // Trusted sibling GET_VERSION_INFO
+    const vResp = await new Promise((resolve) => {
+      listener({ action: 'XPIDER_COOP_GET_VERSION_INFO', protocol: 'XPIDER_COOP_PROXY_V1' }, { id: SUITE_IDS.gmaps }, resolve);
+    });
+    assert.strictEqual(vResp.ok, true);
+    assert.strictEqual(vResp.current.commitShort, 'rc37test');
+    assert.strictEqual(vResp.handledByMaster, true);
+
+    // Trusted sibling CHECK_UPDATE
+    const cResp = await new Promise((resolve) => {
+      listener({ action: 'XPIDER_COOP_CHECK_UPDATE', protocol: 'XPIDER_COOP_PROXY_V1' }, { id: SUITE_IDS.bizfinder }, resolve);
+    });
+    assert.strictEqual(cResp.ok, true);
+    assert.strictEqual(cResp.updateAvailable, true);
+    assert.strictEqual(cResp.latest.tagName, 'v7.1.0-rc37-new99999');
+
+    // Trusted sibling INSTALL_UPDATE without confirmInstall === true MUST fail-closed
+    const noConfirmResp = await new Promise((resolve) => {
+      listener({ action: 'XPIDER_COOP_INSTALL_UPDATE', protocol: 'XPIDER_COOP_PROXY_V1' }, { id: SUITE_IDS.crawler }, resolve);
+    });
+    assert.strictEqual(noConfirmResp.ok, false);
+    assert.strictEqual(noConfirmResp.reason, 'UPDATE_CONFIRMATION_REQUIRED');
+
+    // Trusted sibling INSTALL_UPDATE WITH confirmInstall === true succeeds
+    const instResp = await new Promise((resolve) => {
+      listener({ action: 'XPIDER_COOP_INSTALL_UPDATE', protocol: 'XPIDER_COOP_PROXY_V1', confirmInstall: true, tagName: 'v7.1.0-rc37-new99999' }, { id: SUITE_IDS.bingmaps }, resolve);
+    });
+    assert.strictEqual(instResp.ok, true);
+    assert.strictEqual(instResp.verifiedSha256.length, 64);
+
+    // Rogue unknown 6th extension MUST be blocked on updater actions
+    const rogueResp = await new Promise((resolve) => {
+      listener({ action: 'XPIDER_COOP_CHECK_UPDATE', protocol: 'XPIDER_COOP_PROXY_V1' }, { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }, resolve);
+    });
+    assert.strictEqual(rogueResp.ok, false);
+    assert.strictEqual(rogueResp.error, 'UNAUTHORIZED_SENDER');
+
+    // Real EmailTestSidecar GET /app/update/current local-only endpoint check
+    const { EmailTestSidecar } = require(path.join(ROOT, 'companion', 'email-test-sidecar.js'));
+    const tmpSidecar = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc37_sidecar_'));
+    const scPort = await getFreePort();
+    fs.writeFileSync(path.join(tmpSidecar, 'RELEASE_PROVENANCE.json'), JSON.stringify({ packageVersion: '7.1.0', commitShort: 'beef1234' }), 'utf8');
+    const sidecar = new EmailTestSidecar({
+      trustedTestMode: true,
+      port: scPort,
+      stateDir: tmpSidecar,
+      token: 'test_rc37_sidecar_tok_1234567890'
+    });
+    sidecar.appUpdater.appRoot = tmpSidecar;
+    try {
+      await sidecar.start();
+      const curRes = await httpReq({
+        port: scPort,
+        path: '/app/update/current',
+        headers: { Authorization: 'Bearer test_rc37_sidecar_tok_1234567890' }
+      });
+      assert.strictEqual(curRes.status, 200);
+      assert.strictEqual(curRes.json.ok, true);
+      assert.strictEqual(curRes.json.current.commitShort, 'beef1234');
+    } finally {
+      await sidecar.stop().catch(() => {});
+      fs.rmSync(tmpSidecar, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 16: RC37 Non-Destructive Sibling Version Bar Injection (Root + Subdir HTML) & XpiderSetup.cs AutoForm Sync
+  await runTest('16. RC37 Sibling patcher injects CSP-safe version bar into root & subdir HTML without mutating source', async () => {
+    const tmpStage = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc37_vbar_'));
+    try {
+      // Synthetic BizFinder fixture with sidePanel/panel.html (subdirectory) + UTF-8 BOM
+      const synBizSrc = path.join(tmpStage, 'syn_biz_src');
+      fs.mkdirSync(path.join(synBizSrc, 'sidePanel'), { recursive: true });
+      const origBizHtml = '\uFEFF<!doctype html><html><body><div>BizFinder</div></body></html>\n';
+      fs.writeFileSync(path.join(synBizSrc, 'manifest.json'), '\uFEFF' + JSON.stringify({
+        manifest_version: 3,
+        name: 'BizFinder Pro',
+        version: '3.2.0',
+        side_panel: { default_path: 'sidePanel/panel.html' },
+        background: { service_worker: 'background.js' }
+      }, null, 2), 'utf8');
+      fs.writeFileSync(path.join(synBizSrc, 'background.js'), 'console.log("biz");\n', 'utf8');
+      fs.writeFileSync(path.join(synBizSrc, 'sidePanel', 'panel.html'), origBizHtml, 'utf8');
+
+      const bizOut = path.join(tmpStage, 'biz_out');
+      const bizRes = patchStagedSiblingExtension({
+        role: 'bizfinder',
+        sourceExtDir: synBizSrc,
+        targetExtDir: bizOut,
+        suiteVersion: 'v7.1.0-rc37',
+        rcLabel: 'RC37',
+        commitShort: 'abcd1234'
+      });
+      assert.strictEqual(bizRes.ok, true);
+      assert.strictEqual(bizRes.versionBarInjected, true);
+      assert.strictEqual(bizRes.versionBarScriptSrc, '../modules/xpider-suite-version-bar.js');
+
+      const patchedBizHtml = fs.readFileSync(path.join(bizOut, 'sidePanel', 'panel.html'), 'utf8');
+      assert.strictEqual(patchedBizHtml.includes('<script src="../modules/xpider-suite-version-bar.js"></script>'), true);
+      const bizMeta = JSON.parse(fs.readFileSync(path.join(bizOut, 'suite-meta.json'), 'utf8'));
+      assert.strictEqual(bizMeta.commitShort, 'abcd1234');
+      assert.strictEqual(bizMeta.masterExtensionId, SUITE_IDS.autoform);
+      assert.strictEqual(bizMeta.appShortName, 'BizFinder');
+
+      const barSrc = fs.readFileSync(path.join(bizOut, 'modules', 'xpider-suite-version-bar.js'), 'utf8');
+      assert.strictEqual(/onclick\s*=|eval\s*\(/i.test(barSrc), false, 'Version bar must be 100% MV3 CSP-safe');
+      new vm.Script(barSrc, { filename: 'xpider-suite-version-bar.js' });
+
+      // Confirm source fixture remained 100% untouched
+      assert.strictEqual(fs.readFileSync(path.join(synBizSrc, 'sidePanel', 'panel.html'), 'utf8'), origBizHtml);
+
+      // Verify XpiderSetup.cs syncs Extensions\01_XPIDER_AutoForm_Sender_Pro on standalone update
+      const cs = fs.readFileSync(SETUP_CS_PATH, 'utf8');
+      assert.strictEqual(cs.includes('01_XPIDER_AutoForm_Sender_Pro'), true);
+      assert.strictEqual(cs.includes('SUITE_AUTOFORM_SYNCED'), true);
+    } finally {
+      fs.rmSync(tmpStage, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 17: RC38 Decodo Dead-Sticky-Port Failover (HTTP 522 -> Fallback Port) + Strict HTTP 407 Fail-Closed
+  await runTest('17. RC38 Decodo dead sticky port (HTTP 522) auto-fails over to live port while HTTP 407 stays strict Fail-Closed', async () => {
+    const net = require('node:net');
+    const residentialAdapter = require(path.join(ROOT, 'companion', 'residential-proxy-adapter.js'));
+
+    const fbList = residentialAdapter.buildDecodoFallbackPorts({ host: 'us.decodo.com', port: 10001 });
+    assert.deepStrictEqual(fbList, [10002, 10003, 10004, 10005, 10000]);
+
+    let healthyHits = 0;
+    const startMockProxy = (responseHead) => new Promise((resolve) => {
+      const srv = net.createServer((sock) => {
+        sock.once('data', () => {
+          if (responseHead.includes('200')) healthyHits++;
+          sock.write(responseHead);
+        });
+      });
+      srv.listen(0, '127.0.0.1', () => resolve({ srv, port: srv.address().port }));
+    });
+
+    const dead522 = await startMockProxy('HTTP/1.1 522 Origin Connection Time-out\r\n\r\n');
+    const live200 = await startMockProxy('HTTP/1.1 200 Connection Established\r\n\r\n');
+    const auth407 = await startMockProxy('HTTP/1.1 407 Proxy Authentication Required\r\nX-Error-Message: Invalid credentials\r\n\r\n');
+
+    try {
+      // 1. Dead sticky port (522) automatically fails over to healthy fallback port
+      const okRes = await residentialAdapter.probe(
+        { host: '127.0.0.1', port: dead522.port, type: 'HTTP_PROXY', username: 'user-test' },
+        {
+          password: 'pass-test',
+          fallbackPorts: [live200.port],
+          timeoutMs: 3000,
+          verifyProtectionAndProvenance: false,
+          observe: async (sock) => { try { sock.destroy(); } catch (_) {} return '98.45.12.34'; }
+        }
+      );
+      assert.strictEqual(okRes.status, 'EGRESS_VERIFIED');
+      assert.strictEqual(okRes.sendAllowed, true);
+      assert.strictEqual(okRes.activePort, live200.port);
+
+      // 2. HTTP 407 AUTH_FAILED must NEVER hop to fallback port (strict Fail-Closed!)
+      const hitsBefore407 = healthyHits;
+      const fail407 = await residentialAdapter.probe(
+        { host: '127.0.0.1', port: auth407.port, type: 'HTTP_PROXY', username: 'user-test' },
+        {
+          password: 'wrong-pass',
+          fallbackPorts: [live200.port],
+          timeoutMs: 3000,
+          verifyProtectionAndProvenance: false,
+          observe: async (sock) => { try { sock.destroy(); } catch (_) {} return '98.45.12.34'; }
+        }
+      );
+      assert.strictEqual(fail407.status, 'AUTH_FAILED');
+      assert.strictEqual(fail407.sendAllowed, false);
+      assert.strictEqual(healthyHits, hitsBefore407, 'HTTP 407 MUST NEVER try fallback ports');
+    } finally {
+      dead522.srv.close();
+      live200.srv.close();
+      auth407.srv.close();
+    }
+  });
+
+  // TEST 18: RC38 REMOTE_EGRESS_REPAIR_REQUIRED Decodo Recovery (Zero Death Spiral), Single-Blip Grace, Seed Hygiene & Check IP Probe
+  await runTest('18. RC38 Eliminates REMOTE_EGRESS_REPAIR_REQUIRED death spiral, adds single-blip grace, cleans installer seed & wires Check IP probe', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc38_heal_'));
+    const ctrlPort = await getFreePort();
+    const proxyPort = await getFreePort();
+    const cfgPath = path.join(tmpDir, 'egress_pool_config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      version: '1.0.3',
+      nodes: [{ id: 'dead-do', host: '198.51.100.1', port: 8443, type: 'HTTPS_PROXY', active: true }],
+      residentialProxySelected: true,
+      residentialProxyConfig: { id: 'residential-upstream-primary', host: 'us.decodo.com', port: 10001, type: 'HTTP_PROXY', username: 'user-rc38' },
+      physicalGate: { enabled: false }
+    }, null, 2));
+
+    const svc = new PrivacyRelayService({
+      companionDir: tmpDir,
+      configFile: cfgPath,
+      tokenFile: path.join(tmpDir, '.control_token'),
+      controlPort: ctrlPort,
+      proxyPort,
+      disableAutoMigration: true,
+      enableContinuousHealthMonitor: false,
+      skipStartupResidentialProbe: true,
+      maxReconnectAttempts: 1,
+      reconnectBaseBackoffMs: 30,
+      reconnectMaxBackoffMs: 50
+    });
+    let shouldSucceed = false;
+    let probeCalls = 0;
+    svc.probeResidentialUpstream = async (opts = {}) => {
+      probeCalls++;
+      if (shouldSucceed) {
+        svc.residentialConsecutiveFailures = 0;
+        svc.activeResidentialPort = 10002;
+        svc.residentialProxyState = {
+          status: 'EGRESS_VERIFIED',
+          detail: 'OK',
+          activePort: 10002,
+          observedIp: '73.112.44.91',
+          observedIpMasked: '73.112.*.*',
+          residentialVerified: true,
+          sendAllowed: true,
+          checkedAt: new Date().toISOString()
+        };
+        return svc.residentialProxyState;
+      }
+      if (opts.preserveFreshOnSingleTransient && svc.isResidentialReadyNow() && svc.residentialConsecutiveFailures < 1) {
+        svc.residentialConsecutiveFailures++;
+        return { status: 'PROXY_UNREACHABLE', detail: 'HTTP_522', sendAllowed: false, transientGracePreserved: true };
+      }
+      svc.residentialConsecutiveFailures++;
+      svc.residentialProxyState = { status: 'PROXY_UNREACHABLE', detail: 'HTTP_522', sendAllowed: false, checkedAt: new Date().toISOString() };
+      return svc.residentialProxyState;
+    };
+
+    try {
+      await svc.start();
+      // Force service into REMOTE_EGRESS_REPAIR_REQUIRED (where old code got trapped probing dead DO node forever!)
+      svc.reconnectAttempt = 1;
+      shouldSucceed = true;
+      svc.scheduleSelfHealingReconnect('RESIDENTIAL_UPSTREAM_PROXY_UNREACHABLE');
+      assert.strictEqual(svc.lifecycleState, 'REMOTE_EGRESS_REPAIR_REQUIRED');
+      await new Promise(r => setTimeout(r, 140));
+      assert.strictEqual(svc.relayReady, true, 'Must recover from REMOTE_EGRESS_REPAIR_REQUIRED via Decodo keepalive');
+      assert.strictEqual(svc.lifecycleState, 'READY');
+      assert.strictEqual(svc.getEffectiveResidentialConfig().port, 10002);
+
+      // Single-blip grace window: strike 1 preserves relayReady=true; strike 2 fails closed
+      shouldSucceed = false;
+      const g1 = await svc.refreshActiveNodeHealth();
+      assert.strictEqual(g1.verified, true);
+      assert.strictEqual(g1.transientGrace, true);
+      assert.strictEqual(svc.relayReady, true, 'Strike 1 transient HTTP_522 must preserve fresh READY state');
+
+      const g2 = await svc.refreshActiveNodeHealth();
+      assert.strictEqual(g2.verified, false);
+      assert.strictEqual(svc.relayReady, false, 'Strike 2 consecutive failure MUST enforce Fail-Closed');
+
+      // Static contract checks for RC38 installer hygiene, migration sync, Check IP live probe & boot auto-connect
+      const ps1 = fs.readFileSync(path.join(ROOT, 'scripts', 'build_xpider_all5_suite_installer.ps1'), 'utf8');
+      assert.strictEqual(ps1.includes('"egress_pool_config.json"'), true, 'All-5 builder must exclude stale repo egress_pool_config.json');
+      assert.strictEqual(ps1.includes('".control_token"'), true, 'All-5 builder must exclude stale repo .control_token');
+      const pgJs = fs.readFileSync(path.join(ROOT, 'extension', 'modules', 'privacy-gateway.js'), 'utf8');
+      assert.strictEqual(pgJs.includes('async triggerRelayLiveProbe('), true, 'PrivacyGateway must expose triggerRelayLiveProbe for Check IP recovery');
+      const bgJs = fs.readFileSync(path.join(ROOT, 'extension', 'background.js'), 'utf8');
+      assert.strictEqual(bgJs.includes('Auto-connected fresh Chrome profile to verified Privacy Relay'), true, 'background.js must auto-connect fresh Chrome on boot when Relay is READY');
+    } finally {
+      await svc.stop().catch(() => {});
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 19: RC39 GitHub Public Updater Zero-Clobber & Blank-Username Self-Heal from Global Backup + Top Version Bar Order
+  await runTest('19. RC39 Public updater never clobbers egress_pool_config.json, self-heals blank username from global backup, & keeps version bar at top', async () => {
+    const pubPs1 = fs.readFileSync(path.join(ROOT, 'scripts', 'build_windows_installer.ps1'), 'utf8');
+    assert.strictEqual(pubPs1.includes('"egress_pool_config.json"'), true, 'Public builder must exclude egress_pool_config.json');
+    assert.strictEqual(pubPs1.includes('".control_token"'), true, 'Public builder must exclude .control_token');
+    assert.strictEqual(pubPs1.includes('".private_egress_transaction.json"'), true, 'Public builder must exclude .private_egress_transaction.json');
+
+    const cs = fs.readFileSync(SETUP_CS_PATH, 'utf8');
+    assert.strictEqual(cs.includes('PRESERVED_RUNTIME_STATE'), true, 'XpiderSetup.cs must preserve existing companion runtime state on extract');
+
+    const popupHtml = fs.readFileSync(path.join(ROOT, 'extension', 'popup.html'), 'utf8');
+    assert.strictEqual(popupHtml.indexOf('id="sidepanel-version-update-bar"') < popupHtml.indexOf('<header class="premium-header">'), true, 'Top version bar must appear above premium-header');
+
+    // Simulate clobbered App/companion/egress_pool_config.json (blank username) + intact %LOCALAPPDATA%\XPIDER_Privacy_Relay backup
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc39_heal_'));
+    const compDir = path.join(tmpRoot, 'App', 'companion');
+    const globalDir = path.join(tmpRoot, 'XPIDER_Privacy_Relay');
+    fs.mkdirSync(compDir, { recursive: true });
+    fs.mkdirSync(globalDir, { recursive: true });
+
+    const clobberedPoolPath = path.join(compDir, 'egress_pool_config.json');
+    fs.writeFileSync(clobberedPoolPath, JSON.stringify({
+      version: '1.0.3',
+      nodes: [],
+      residentialProxySelected: true,
+      residentialProxyConfig: { id: 'residential-upstream-primary', host: 'us.decodo.com', port: 10001, type: 'HTTP_PROXY', username: '' }
+    }, null, 2), 'utf8');
+    fs.writeFileSync(path.join(globalDir, 'egress_pool_config.json'), JSON.stringify({
+      version: '1.0.3',
+      nodes: [],
+      residentialProxySelected: true,
+      residentialProxyConfig: { id: 'residential-upstream-primary', host: 'us.decodo.com', port: 10001, type: 'HTTP_PROXY', username: 'sp_healed_user' }
+    }, null, 2), 'utf8');
+    fs.writeFileSync(path.join(compDir, '.local_credentials.json'), JSON.stringify({
+      'residential-upstream-primary': 'ENV:XPIDER_RC39_MOCK_PASS',
+      nodes: { 'residential-upstream-primary': { credentialRef: 'ENV:XPIDER_RC39_MOCK_PASS' } }
+    }, null, 2), 'utf8');
+
+    const svc = new PrivacyRelayService({
+      companionDir: compDir,
+      configFile: clobberedPoolPath,
+      tokenFile: path.join(compDir, '.control_token'),
+      globalBackupDir: globalDir,
+      disableAutoMigration: true,
+      enableContinuousHealthMonitor: false,
+      skipStartupResidentialProbe: true
+    });
+    try {
+      assert.strictEqual(svc.residentialProxyConfig.username, 'sp_healed_user', 'loadConfig must self-heal blank username from global backup');
+      assert.strictEqual(svc.getResidentialAuthMode(), 'USERNAME_PASSWORD');
+      const healedOnDisk = JSON.parse(fs.readFileSync(clobberedPoolPath, 'utf8'));
+      assert.strictEqual(healedOnDisk.residentialProxyConfig.username, 'sp_healed_user', 'Healed config must be persisted back to App/companion');
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 20: RC40 payloadHasSuite Updater Fix, winsec Multi-Store Decrypt Fallback + Alias, Credential Merge Guard & 407 UI Diagnostics
+  await runTest('20. RC40 payloadHasSuite updater gate, winsec decryptable fallback/alias, global cred merge guard & 407 diagnostics', async () => {
+    const cs = fs.readFileSync(SETUP_CS_PATH, 'utf8');
+    assert.strictEqual(cs.includes('bool payloadHasSuite = false;'), true, 'XpiderSetup.cs must track payloadHasSuite from actual zip entries');
+    assert.strictEqual(cs.includes('if (payloadHasSuite && Directory.Exists(bundledSuiteSrc))'), true, 'XpiderSetup.cs must gate suite deploy on payloadHasSuite');
+    assert.strictEqual(cs.includes('SUITE_CACHE_AUTOFORM_SYNCED'), true, 'XpiderSetup.cs must refresh cached App\\extensions_suite\\01_XPIDER_AutoForm_Sender_Pro on standalone updates');
+
+    const pgJs = fs.readFileSync(path.join(ROOT, 'extension', 'modules', 'privacy-gateway.js'), 'utf8');
+    assert.strictEqual(pgJs.includes('CRED_UNDECRYPTABLE'), true, 'privacy-gateway.js must surface CRED_UNDECRYPTABLE on 407');
+    assert.strictEqual(pgJs.includes('residentialCredentialDecryptable'), true, 'privacy-gateway.js must forward residentialCredentialDecryptable');
+    const popJs = fs.readFileSync(path.join(ROOT, 'extension', 'popup.js'), 'utf8');
+    assert.strictEqual(popJs.includes('DPAPI 복호화 실패'), true, 'popup.js must surface DPAPI decryption failure in 407 UI');
+
+    // Test winsec multi-store fallback (undecryptable global store -> decryptable package store) + decodo-ip-auth alias + mirror merge
+    const winsec = require(path.join(ROOT, 'companion', 'winsec.js'));
+    const stateMigrator = require(path.join(ROOT, 'companion', 'state-migrator.js'));
+    const updater = require(path.join(ROOT, 'companion', 'xpider-app-updater.js'));
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc40_resil_'));
+    const fakeLocalAppData = path.join(tmpRoot, 'LocalAppData');
+    const globalPrivDir = path.join(fakeLocalAppData, 'XPIDER_Privacy_Relay');
+    const pkgCompDir = path.join(tmpRoot, 'App', 'companion');
+    fs.mkdirSync(globalPrivDir, { recursive: true });
+    fs.mkdirSync(pkgCompDir, { recursive: true });
+    const origLocal = process.env.LOCALAPPDATA;
+    const origDisableGlobal = process.env.XPIDER_DISABLE_GLOBAL_CRED_STORE;
+    const origEnvPass = process.env.XPIDER_RC40_TEST_PASS;
+    try {
+      process.env.LOCALAPPDATA = fakeLocalAppData;
+      delete process.env.XPIDER_DISABLE_GLOBAL_CRED_STORE;
+      process.env.XPIDER_RC40_TEST_PASS = 'rc40-valid-pass';
+
+      // Global store has undecryptable DPAPI blob for residential-upstream-primary + valid do-node
+      fs.writeFileSync(path.join(globalPrivDir, '.local_credentials.json'), JSON.stringify({
+        'do-node-1': 'ENV:XPIDER_RC40_TEST_PASS',
+        'residential-upstream-primary': 'dpapi:CORRUPTED_OTHER_PC_BLOB',
+        nodes: {
+          'do-node-1': { credentialRef: 'ENV:XPIDER_RC40_TEST_PASS' },
+          'residential-upstream-primary': { credentialRef: 'dpapi:CORRUPTED_OTHER_PC_BLOB' }
+        }
+      }, null, 2));
+      // Package companion store has decryptable credential for residential-upstream-primary (and lacks do-node-1)
+      fs.writeFileSync(path.join(pkgCompDir, '.local_credentials.json'), JSON.stringify({
+        'residential-upstream-primary': 'ENV:XPIDER_RC40_TEST_PASS',
+        nodes: { 'residential-upstream-primary': { credentialRef: 'ENV:XPIDER_RC40_TEST_PASS' } }
+      }, null, 2));
+
+      // 1. Hydrate with mismatched id 'decodo-ip-auth': must alias to residential-upstream-primary AND skip undecryptable global blob to pick decryptable pkgCompDir ref!
+      const hyd = winsec.hydrateNode({ id: 'decodo-ip-auth', host: 'us.decodo.com', port: 10001 }, pkgCompDir);
+      assert.strictEqual(hyd.credentialRef, 'ENV:XPIDER_RC40_TEST_PASS', 'hydrateNode must skip undecryptable blob and alias decodo-ip-auth -> residential-upstream-primary');
+
+      // 2. mirrorStateToGlobalBackup must MERGE .local_credentials.json (keeping global do-node-1 while updating residential-upstream-primary)
+      stateMigrator.mirrorStateToGlobalBackup(pkgCompDir);
+      const mergedGlobal = JSON.parse(fs.readFileSync(path.join(globalPrivDir, '.local_credentials.json'), 'utf8'));
+      assert.strictEqual(mergedGlobal['do-node-1'], 'ENV:XPIDER_RC40_TEST_PASS', 'mirror must preserve existing global node credentials');
+      assert.strictEqual(mergedGlobal['residential-upstream-primary'], 'ENV:XPIDER_RC40_TEST_PASS', 'mirror must merge updated package credential');
+
+      // 3. readInstalledProvenance must expose rcLabel
+      const provRoot = path.join(tmpRoot, 'ProvRoot');
+      fs.mkdirSync(provRoot, { recursive: true });
+      fs.writeFileSync(path.join(provRoot, 'RELEASE_PROVENANCE.json'), JSON.stringify({
+        app: 'XPIDER AutoForm Sender Pro',
+        packageVersion: '7.1.0',
+        rcLabel: 'RC40',
+        commitShort: 'abcdef12'
+      }));
+      const prov = updater.readInstalledProvenance(provRoot);
+      assert.strictEqual(prov.rcLabel, 'RC40');
+      assert.strictEqual(prov.commitShort, 'abcdef12');
+    } finally {
+      if (origLocal === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = origLocal;
+      if (origDisableGlobal === undefined) delete process.env.XPIDER_DISABLE_GLOBAL_CRED_STORE; else process.env.XPIDER_DISABLE_GLOBAL_CRED_STORE = origDisableGlobal;
+      if (origEnvPass === undefined) delete process.env.XPIDER_RC40_TEST_PASS; else process.env.XPIDER_RC40_TEST_PASS = origEnvPass;
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 21: RC41 All-5 Genuine PNG Icons + ICO, Accurate PENDING=0/Already-Sent UI Message & Grand Reset Endpoint
+  await runTest('21. RC41 All-5 true PNG icons & ICO, accurate ALREADY_SENT_IN_CAMPAIGN UI message & Grand Reset fail-closed + preservation E2E', async () => {
+    const isPng = (fp) => {
+      if (!fs.existsSync(fp)) return false;
+      const b = fs.readFileSync(fp);
+      return b.length > 16 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47;
+    };
+    // 1. Verify AutoForm + all 4 sibling suite icons are true PNGs (16/32/48/128) & ICO is valid
+    for (const sz of [16, 32, 48, 128]) {
+      assert.strictEqual(isPng(path.join(ROOT, 'extension', 'icons', `icon${sz}.png`)), true, `AutoForm icon${sz}.png must be genuine PNG`);
+      for (const role of ['gmaps', 'bingmaps', 'crawler', 'bizfinder']) {
+        assert.strictEqual(isPng(path.join(ROOT, 'scripts', 'suite-icons', role, `icon${sz}.png`)), true, `${role} icon${sz}.png must be genuine PNG`);
+      }
+    }
+    const icoBuf = fs.readFileSync(path.join(ROOT, 'installer', 'xpider.ico'));
+    assert.strictEqual(icoBuf.length > 1000 && icoBuf[0] === 0 && icoBuf[1] === 0 && icoBuf[2] === 1 && icoBuf[3] === 0, true, 'installer/xpider.ico must be a valid Windows ICO');
+
+    const afMf = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension', 'manifest.json'), 'utf8'));
+    for (const sz of ['16', '32', '48', '128']) {
+      assert.strictEqual(afMf.icons[sz], `icons/icon${sz}.png`);
+      assert.strictEqual(afMf.action.default_icon[sz], `icons/icon${sz}.png`);
+    }
+
+    // 2. Verify patchStagedSiblingExtension fixes missing action.default_icon & fake JPEG-as-PNG on BizFinder sibling
+    const tmpSib = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc41_icon_'));
+    try {
+      const fakeSrc = path.join(tmpSib, 'src');
+      const patchedDst = path.join(tmpSib, 'dst');
+      fs.mkdirSync(path.join(fakeSrc, 'icons'), { recursive: true });
+      fs.writeFileSync(path.join(fakeSrc, 'manifest.json'), JSON.stringify({
+        manifest_version: 3,
+        name: 'BizFinder Pro Synthetic',
+        version: '3.2.0',
+        background: { service_worker: 'background.js' },
+        side_panel: { default_path: 'sidepanel.html' },
+        icons: { '16': 'icons/icon16.png' }
+      }, null, 2));
+      fs.writeFileSync(path.join(fakeSrc, 'icons', 'icon16.png'), Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])); // fake JPEG!
+      fs.writeFileSync(path.join(fakeSrc, 'background.js'), 'console.log("ok");\n');
+      fs.writeFileSync(path.join(fakeSrc, 'sidepanel.html'), '<html><body>ok</body></html>\n');
+
+      const pr = patchStagedSiblingExtension({ role: 'bizfinder', sourceExtDir: fakeSrc, targetExtDir: patchedDst });
+      assert.strictEqual(pr.iconsInstalled, true);
+      const patchedMf = JSON.parse(fs.readFileSync(path.join(patchedDst, 'manifest.json'), 'utf8'));
+      for (const sz of ['16', '32', '48', '128']) {
+        assert.strictEqual(patchedMf.icons[sz], `icons/icon${sz}.png`);
+        assert.strictEqual(patchedMf.action.default_icon[sz], `icons/icon${sz}.png`);
+        assert.strictEqual(isPng(path.join(patchedDst, 'icons', `icon${sz}.png`)), true);
+      }
+    } finally {
+      fs.rmSync(tmpSib, { recursive: true, force: true });
+    }
+
+    // 3. Verify Email Studio UI contracts (favicon, ALREADY_SENT_IN_CAMPAIGN message, Grand Reset buttons + bg bridge)
+    const studioHtml = fs.readFileSync(path.join(ROOT, 'extension', 'email-studio', 'index.html'), 'utf8');
+    assert.strictEqual(studioHtml.includes('<link rel="icon" type="image/png" href="../icons/icon32.png">'), true);
+    assert.strictEqual(studioHtml.includes('id="btnGrandResetHeader"'), true);
+    assert.strictEqual(studioHtml.includes('id="btnGrandResetProd"'), true);
+    const studioJs = fs.readFileSync(path.join(ROOT, 'extension', 'email-studio', 'email-template-studio.js'), 'utf8');
+    assert.strictEqual(studioJs.includes('ALREADY_SENT_IN_CAMPAIGN'), true);
+    assert.strictEqual(studioJs.includes('GRAND_RESET_EMAIL_STUDIO'), true);
+    const bgJs = fs.readFileSync(path.join(ROOT, 'extension', 'background.js'), 'utf8');
+    assert.strictEqual(bgJs.includes("GRAND_RESET_EMAIL_STUDIO: '/email/grand-reset'"), true);
+
+    // 4. Live EmailTestSidecar POST /email/grand-reset E2E (fail-closed + active-run block + backup + selective wipe + preservation)
+    const { EmailTestSidecar } = require(path.join(ROOT, 'companion', 'email-test-sidecar.js'));
+    const tmpSidecar = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc41_grandreset_'));
+    const scPort = await getFreePort();
+    const scTok = 'rc41_grand_reset_test_token_1234567890';
+    fs.writeFileSync(path.join(tmpSidecar, '.resend_api_key'), 're_test_preserved_key_12345678\n');
+    fs.writeFileSync(path.join(tmpSidecar, '.image_host_config.json'), JSON.stringify({ provider: 'GITHUB_PUBLIC_REPO', owner: 'demo', repo: 'demo' }));
+    fs.writeFileSync(path.join(tmpSidecar, '.suppressed_recipient_hashes.json'), JSON.stringify({ hashes: ['abc123suppressed'] }));
+    fs.writeFileSync(path.join(tmpSidecar, '.email_draft_outbox.json'), JSON.stringify({
+      version: 1,
+      jobs: [{ idempotencyKey: 'default:old1', campaignId: 'default', status: 'DRAFT', recipientHash: 'h1' }],
+      suppressed: [{ emailHash: 'optout_keep_1', reason: 'UNSUBSCRIBED' }]
+    }));
+    fs.writeFileSync(path.join(tmpSidecar, '.email_consent_ledger.json'), JSON.stringify({ records: [{ emailHash: 'h1' }] }));
+    fs.writeFileSync(path.join(tmpSidecar, '.email_production_queue.json'), JSON.stringify({
+      version: 1,
+      items: [{ id: 'q1', campaignId: 'default', status: 'ACCEPTED' }]
+    }));
+    fs.writeFileSync(path.join(tmpSidecar, '.email_master_list.json'), JSON.stringify({ contacts: { a: 1 } }));
+    fs.writeFileSync(path.join(tmpSidecar, '.email_campaign_waves.json'), JSON.stringify({ waves: ['default_wave2'] }));
+    fs.writeFileSync(path.join(tmpSidecar, '.email_saved_campaigns.json'), JSON.stringify({ campaigns: [{ id: 'c1', name: 'Old Campaign' }] }));
+    fs.writeFileSync(path.join(tmpSidecar, '.gmail_web_compose_state.json'), JSON.stringify({
+      schemaVersion: 'xpider-gmail-web-compose-v1',
+      accounts: [{ id: 'acct1', email: 'owner@example.com', active: true }],
+      quotaEvents: [{ tsMs: Date.now(), accountId: 'acct1' }],
+      sentHistoryKeys: ['default:hash1', 'default:hash2'],
+      queue: { campaignId: 'old_camp', entries: [{ id: 'e1', email: 'lead@example.com' }] }
+    }));
+
+    const sidecar = new EmailTestSidecar({
+      port: scPort,
+      stateDir: tmpSidecar,
+      trustedTestMode: true,
+      token: scTok
+    });
+    const postSc = (p, bodyObj) => new Promise((resolve, reject) => {
+      const payload = JSON.stringify(bodyObj || {});
+      const req = http.request({
+        hostname: '127.0.0.1',
+        port: scPort,
+        path: p,
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${scTok}`,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payload)
+        }
+      }, (res) => {
+        let b = '';
+        res.on('data', d => { b += d; });
+        res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(b) }));
+      });
+      req.on('error', reject);
+      req.end(payload);
+    });
+    try {
+      await sidecar.start();
+      // 4a. Unconfirmed call MUST fail closed (400)
+      const rUnconf = await postSc('/email/grand-reset', {});
+      assert.strictEqual(rUnconf.status, 400);
+      assert.strictEqual(rUnconf.json.reason, 'GRAND_RESET_CONFIRMATION_REQUIRED');
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.email_draft_outbox.json')), true);
+
+      // 4b. Active send run MUST block reset (409)
+      sidecar.pipeline._activeBgPromise = Promise.resolve();
+      const rBusy = await postSc('/email/grand-reset', { confirmGrandReset: true });
+      assert.strictEqual(rBusy.status, 409);
+      assert.strictEqual(rBusy.json.reason, 'GRAND_RESET_BLOCKED_ACTIVE_RUN');
+      sidecar.pipeline._activeBgPromise = null;
+
+      // 4c. Confirmed Grand Reset succeeds, backs up, wipes history, preserves keys/unsubscribes/web-compose accounts
+      const rOk = await postSc('/email/grand-reset', { confirmGrandReset: true, clearSavedCampaigns: true, preserveUnsubscribes: true });
+      assert.strictEqual(rOk.status, 200);
+      assert.strictEqual(rOk.json.ok, true);
+      assert.strictEqual(rOk.json.status, 'GRAND_RESET_COMPLETE');
+      assert.strictEqual(rOk.json.wipedCount >= 6, true);
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '_grand_reset_backups', rOk.json.backupFolder, '.email_draft_outbox.json')), true, 'Backup snapshot must contain prior outbox');
+      // Outbox jobs wiped to 0 while legal opt-outs in suppressed are preserved!
+      assert.strictEqual(sidecar.pipeline.outbox.data.jobs.length, 0, 'Outbox jobs must be wiped to 0');
+      assert.strictEqual(sidecar.pipeline.outbox.data.suppressed.length, 1, 'Legal opt-outs in outbox.suppressed must be preserved');
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.email_consent_ledger.json')), false);
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.email_production_queue.json')), false);
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.email_master_list.json')), false);
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.email_campaign_waves.json')), false);
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.email_saved_campaigns.json')), false);
+      // Preserved items
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.resend_api_key')), true, 'Resend API key MUST be preserved');
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.image_host_config.json')), true, 'Image host config MUST be preserved');
+      assert.strictEqual(fs.existsSync(path.join(tmpSidecar, '.suppressed_recipient_hashes.json')), true, 'Legal unsubscribe suppression list MUST be preserved');
+      // Gmail Web Compose preserved account but wiped queue + sentHistoryKeys
+      assert.strictEqual(sidecar.gmailWebCompose.state.accounts.length, 1);
+      assert.strictEqual(sidecar.gmailWebCompose.state.sentHistoryKeys.length, 0);
+      assert.strictEqual(sidecar.gmailWebCompose.state.queue.entries.length, 0);
+      assert.strictEqual(sidecar.campaignStore.listCampaigns().campaigns.length, 0);
+    } finally {
+      await sidecar.stop().catch(() => {});
+      fs.rmSync(tmpSidecar, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 22: RC42 Email Studio Image Removal + Remote Hosted Image Listing & Fail-Closed Deletion
+  await runTest('22. RC42 Remote image list & fail-closed delete (GitHub + Custom HTTPS PUT), cache invalidation, and Studio UI/bridge wiring', async () => {
+    const studioHtml = fs.readFileSync(path.join(ROOT, 'extension', 'email-studio', 'index.html'), 'utf8');
+    const studioJs = fs.readFileSync(path.join(ROOT, 'extension', 'email-studio', 'email-template-studio.js'), 'utf8');
+    const bgJs = fs.readFileSync(path.join(ROOT, 'extension', 'background.js'), 'utf8');
+    assert.strictEqual(studioHtml.includes('id="btnClearInsertedImage"'), true, 'Missing btnClearInsertedImage');
+    assert.strictEqual(studioHtml.includes('id="btnDeleteCurrentRemoteImage"'), true, 'Missing btnDeleteCurrentRemoteImage');
+    assert.strictEqual(studioHtml.includes('id="remoteImagesManagerPanel"'), true, 'Missing remoteImagesManagerPanel');
+    assert.strictEqual(studioHtml.includes('id="btnRefreshRemoteImages"'), true, 'Missing btnRefreshRemoteImages');
+    assert.strictEqual(studioHtml.includes('id="remoteImagesList"'), true, 'Missing remoteImagesList');
+    assert.strictEqual(/<script(?![^>]*\bsrc=)[^>]*>/i.test(studioHtml), false, 'Studio HTML must not contain inline scripts');
+    assert.strictEqual(studioJs.includes('LIST_UPLOADED_EMAIL_IMAGES'), true, 'Missing LIST_UPLOADED_EMAIL_IMAGES in studio');
+    assert.strictEqual(studioJs.includes('DELETE_UPLOADED_EMAIL_IMAGE'), true, 'Missing DELETE_UPLOADED_EMAIL_IMAGE in studio');
+    assert.strictEqual(studioJs.includes('clearInsertedImageFromTemplate'), true, 'Missing clearInsertedImageFromTemplate');
+    assert.strictEqual(studioJs.includes('executeRemoteImageDelete'), true, 'Missing executeRemoteImageDelete');
+    assert.strictEqual(/\bfetch\s*\(/.test(studioJs), false, 'MV3 Studio JS must not call fetch() directly');
+    assert.strictEqual(bgJs.includes("LIST_UPLOADED_EMAIL_IMAGES: '/email/images/list'"), true, 'Background missing list route');
+    assert.strictEqual(bgJs.includes("DELETE_UPLOADED_EMAIL_IMAGE: '/email/images/delete'"), true, 'Background missing delete route');
+
+    const { EmailTestSidecar } = require(path.join(ROOT, 'companion', 'email-test-sidecar.js'));
+    const tmpSidecar = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc42_imgdel_'));
+    const scPort = await getFreePort();
+    const scTok = 'rc42_img_delete_test_token_1234567890';
+    // Valid 1x1 PNG buffer
+    const png1x1 = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000000020001e221bc330000000049454e44ae426082',
+      'hex'
+    );
+    const ghFiles = new Map();
+    const mockCalls = [];
+    const sha40 = (seed) => require('node:crypto').createHash('sha1').update(seed).digest('hex');
+
+    const sidecar = new EmailTestSidecar({
+      port: scPort,
+      stateDir: tmpSidecar,
+      trustedTestMode: true,
+      token: scTok
+    });
+    sidecar.imageHost.httpRequest = async ({ url, method = 'GET', body = null }) => {
+      mockCalls.push({ method, url });
+      // GitHub repo check
+      if (url === 'https://api.github.com/repos/demo-owner/demo-images' && method === 'GET') {
+        return { statusCode: 200, headers: {}, bodyBuffer: Buffer.alloc(0), json: { private: false, default_branch: 'main', size: 10 }, error: null };
+      }
+      // GitHub Contents API
+      const ghPrefix = 'https://api.github.com/repos/demo-owner/demo-images/contents/';
+      if (url.startsWith(ghPrefix)) {
+        const cleanUrl = url.split('?')[0];
+        const relPath = cleanUrl.slice(ghPrefix.length).split('/').map(decodeURIComponent).join('/');
+        if (method === 'PUT') {
+          const contentBuf = Buffer.from(String(body && body.content || ''), 'base64');
+          const fileSha = sha40(relPath + ':' + contentBuf.length + ':' + mockCalls.length);
+          ghFiles.set(relPath, { buf: contentBuf, sha: fileSha });
+          return { statusCode: 201, headers: {}, bodyBuffer: Buffer.alloc(0), json: { content: { path: relPath, sha: fileSha }, commit: { sha: sha40('c_' + fileSha) } }, error: null };
+        }
+        if (method === 'GET') {
+          if (ghFiles.has(relPath)) {
+            const f = ghFiles.get(relPath);
+            return { statusCode: 200, headers: {}, bodyBuffer: Buffer.alloc(0), json: { type: 'file', path: relPath, name: path.posix.basename(relPath), sha: f.sha, size: f.buf.length }, error: null };
+          }
+          // Directory listing
+          const dirPrefix = relPath ? relPath + '/' : '';
+          const entries = [];
+          const seenDirs = new Set();
+          for (const [k, v] of ghFiles.entries()) {
+            if (!k.startsWith(dirPrefix)) continue;
+            const rest = k.slice(dirPrefix.length);
+            const slashIdx = rest.indexOf('/');
+            if (slashIdx === -1) {
+              entries.push({ type: 'file', name: rest, path: k, sha: v.sha, size: v.buf.length });
+            } else {
+              const sub = rest.slice(0, slashIdx);
+              if (!seenDirs.has(sub)) {
+                seenDirs.add(sub);
+                entries.push({ type: 'dir', name: sub, path: dirPrefix + sub });
+              }
+            }
+          }
+          if (entries.length === 0) return { statusCode: 404, headers: {}, bodyBuffer: Buffer.alloc(0), json: { message: 'Not Found' }, error: null };
+          return { statusCode: 200, headers: {}, bodyBuffer: Buffer.alloc(0), json: entries, error: null };
+        }
+        if (method === 'DELETE') {
+          const f = ghFiles.get(relPath);
+          if (!f) return { statusCode: 404, headers: {}, bodyBuffer: Buffer.alloc(0), json: { message: 'Not Found' }, error: null };
+          if (!body || body.sha !== f.sha) return { statusCode: 409, headers: {}, bodyBuffer: Buffer.alloc(0), json: { message: 'SHA mismatch' }, error: null };
+          ghFiles.delete(relPath);
+          return { statusCode: 200, headers: {}, bodyBuffer: Buffer.alloc(0), json: { commit: { sha: sha40('del_' + f.sha) } }, error: null };
+        }
+      }
+      // GitHub raw anonymous public GET verification
+      const rawPrefix = 'https://raw.githubusercontent.com/demo-owner/demo-images/main/';
+      if (url.startsWith(rawPrefix) && method === 'GET') {
+        const relPath = url.slice(rawPrefix.length);
+        const f = ghFiles.get(relPath);
+        if (!f) return { statusCode: 404, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: null };
+        return { statusCode: 200, headers: { 'content-type': 'image/png' }, bodyBuffer: f.buf, json: null, error: null };
+      }
+      // Custom HTTPS PUT/DELETE
+      if (url.startsWith('https://upload.example-cdn.test/')) {
+        const key = url.slice('https://upload.example-cdn.test/'.length);
+        if (method === 'PUT') { ghFiles.set('custom:' + key, { buf: body, sha: 'custom' }); return { statusCode: 200, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: null }; }
+        if (method === 'DELETE') {
+          if (!ghFiles.has('custom:' + key)) return { statusCode: 404, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: null };
+          ghFiles.delete('custom:' + key);
+          return { statusCode: 204, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: null };
+        }
+      }
+      if (url.startsWith('https://cdn.example-cdn.test/') && method === 'GET') {
+        const key = url.slice('https://cdn.example-cdn.test/'.length);
+        const f = ghFiles.get('custom:' + key);
+        if (!f) return { statusCode: 404, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: null };
+        return { statusCode: 200, headers: { 'content-type': 'image/png' }, bodyBuffer: f.buf, json: null, error: null };
+      }
+      return { statusCode: 404, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: null };
+    };
+
+    const reqSc = (method, p, bodyObj = null) => new Promise((resolve, reject) => {
+      const payload = bodyObj !== null ? JSON.stringify(bodyObj) : null;
+      const headers = { Authorization: `Bearer ${scTok}` };
+      if (payload !== null) {
+        headers['Content-Type'] = 'application/json';
+        headers['Content-Length'] = Buffer.byteLength(payload);
+      }
+      const req = http.request({ hostname: '127.0.0.1', port: scPort, path: p, method, headers }, (res) => {
+        let b = '';
+        res.on('data', d => { b += d; });
+        res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(b) }));
+      });
+      req.on('error', reject);
+      if (payload !== null) req.end(payload);
+      else req.end();
+    });
+
+    try {
+      await sidecar.start();
+      // Configure GitHub Public Repo
+      const cfgRes = await reqSc('POST', '/email/images/host/config', {
+        provider: 'GITHUB_PUBLIC_REPO',
+        owner: 'demo-owner',
+        repo: 'demo-images',
+        branch: 'main',
+        pathPrefix: 'images',
+        token: 'ghp_test_rc42_synthetic_token_00001',
+        userConsentConfirmed: true
+      });
+      assert.strictEqual(cfgRes.status, 200);
+
+      // Empty listing initially
+      const listEmpty = await reqSc('GET', '/email/images/list');
+      assert.strictEqual(listEmpty.status, 200);
+      assert.strictEqual(listEmpty.json.ok, true);
+      assert.strictEqual(listEmpty.json.items.length, 0);
+
+      // Upload image #1
+      const up1 = await reqSc('POST', '/email/images/upload', {
+        filename: 'banner.png',
+        base64Data: png1x1.toString('base64'),
+        publicUploadConsentConfirmed: true
+      });
+      assert.strictEqual(up1.status, 200);
+      assert.strictEqual(up1.json.status, 'REMOTE_READY');
+      assert.strictEqual(typeof up1.json.publicUrl, 'string');
+
+      // Second upload of identical bytes hits idempotent cache
+      const up1Replay = await reqSc('POST', '/email/images/upload', {
+        filename: 'banner.png',
+        base64Data: png1x1.toString('base64'),
+        publicUploadConsentConfirmed: true
+      });
+      assert.strictEqual(up1Replay.json.idempotentReplay, true);
+
+      // List returns 1 image with sha + publicUrl
+      const list1 = await reqSc('GET', '/email/images/list');
+      assert.strictEqual(list1.status, 200);
+      assert.strictEqual(list1.json.items.length, 1);
+      assert.strictEqual(list1.json.items[0].publicUrl, up1.json.publicUrl);
+      assert.strictEqual(list1.json.items[0].sha.length, 40);
+
+      // Fail-closed: unconfirmed delete -> 400
+      const delNoConfirm = await reqSc('POST', '/email/images/delete', { publicUrl: up1.json.publicUrl });
+      assert.strictEqual(delNoConfirm.status, 400);
+      assert.strictEqual(delNoConfirm.json.reason, 'REMOTE_IMAGE_DELETE_CONFIRMATION_REQUIRED');
+
+      // Fail-closed: path traversal / non-image / outside pathPrefix / foreign repo -> 400
+      for (const badPayload of [
+        { confirmRemoteDelete: true, relPath: 'images/../README.png' },
+        { confirmRemoteDelete: true, relPath: 'images/20261209/secret.txt' },
+        { confirmRemoteDelete: true, relPath: 'other-folder/20261209/pic.png' },
+        { confirmRemoteDelete: true, publicUrl: 'https://raw.githubusercontent.com/other-owner/demo-images/main/images/20261209/pic.png' }
+      ]) {
+        const badRes = await reqSc('POST', '/email/images/delete', badPayload);
+        assert.strictEqual(badRes.status, 400);
+        assert.strictEqual(badRes.json.reason, 'INVALID_REMOTE_IMAGE_TARGET');
+      }
+
+      // Valid delete by publicUrl ONLY (auto-fetches SHA, deletes file, invalidates uploadCache)
+      const del1 = await reqSc('POST', '/email/images/delete', {
+        publicUrl: up1.json.publicUrl,
+        confirmRemoteDelete: true
+      });
+      assert.strictEqual(del1.status, 200);
+      assert.strictEqual(del1.json.ok, true);
+      assert.strictEqual(del1.json.status, 'DELETED');
+      assert.strictEqual(del1.json.cacheCleared, 1);
+
+      // Listing is now empty again
+      const listAfterDel = await reqSc('GET', '/email/images/list');
+      assert.strictEqual(listAfterDel.status, 200);
+      assert.strictEqual(listAfterDel.json.items.length, 0);
+
+      // Re-uploading the exact same PNG performs a fresh upload (NOT stale cached replay!)
+      const up2 = await reqSc('POST', '/email/images/upload', {
+        filename: 'banner.png',
+        base64Data: png1x1.toString('base64'),
+        publicUploadConsentConfirmed: true
+      });
+      assert.strictEqual(up2.status, 200);
+      assert.strictEqual(Boolean(up2.json.idempotentReplay), false, 'Cache must be invalidated after remote delete');
+
+      // Valid delete by explicit relPath + sha from list
+      const list2 = await reqSc('GET', '/email/images/list');
+      assert.strictEqual(list2.json.items.length, 1);
+      const del2 = await reqSc('POST', '/email/images/delete', {
+        relPath: list2.json.items[0].path,
+        sha: list2.json.items[0].sha,
+        confirmRemoteDelete: true
+      });
+      assert.strictEqual(del2.status, 200);
+      assert.strictEqual(del2.json.status, 'DELETED');
+
+      // Custom HTTPS PUT host: listSupported=false, direct delete works, foreign host rejected
+      const customCfg = await reqSc('POST', '/email/images/host/config', {
+        provider: 'CUSTOM_HTTPS_PUT',
+        uploadEndpoint: 'https://upload.example-cdn.test',
+        publicBaseUrl: 'https://cdn.example-cdn.test',
+        token: 'r2_test_rc42_synthetic_token_00002',
+        userConsentConfirmed: true
+      });
+      assert.strictEqual(customCfg.status, 200);
+      const customList = await reqSc('GET', '/email/images/list');
+      assert.strictEqual(customList.status, 200);
+      assert.strictEqual(customList.json.listSupported, false);
+      const customUp = await reqSc('POST', '/email/images/upload', {
+        filename: 'hero.png',
+        base64Data: png1x1.toString('base64'),
+        publicUploadConsentConfirmed: true
+      });
+      assert.strictEqual(customUp.status, 200);
+      const customBad = await reqSc('POST', '/email/images/delete', {
+        publicUrl: 'https://evil.example-cdn.test/email-assets/20261209/a.png',
+        confirmRemoteDelete: true
+      });
+      assert.strictEqual(customBad.status, 400);
+      assert.strictEqual(customBad.json.reason, 'INVALID_REMOTE_IMAGE_TARGET');
+      const customDel = await reqSc('POST', '/email/images/delete', {
+        publicUrl: customUp.json.publicUrl,
+        confirmRemoteDelete: true
+      });
+      assert.strictEqual(customDel.status, 200);
+      assert.strictEqual(customDel.json.status, 'DELETED');
+    } finally {
+      await sidecar.stop().catch(() => {});
+      fs.rmSync(tmpSidecar, { recursive: true, force: true });
+    }
+  });
+
+  // TEST 23: RC43 Personal Seed NTFS ACL Completeness & Self-Heal, DACL Cache Tamper Invalidation, and Single-Flight Native Pairing
+  await runTest('23. RC43 All portable seed files hardened with NTFS ACLs, existing inherited ACLs self-heal, DACL cache invalidates on tamper, and 7x boot pairing collapses to 1', async () => {
+    const { PORTABLE_TEXT_FILES, SENSITIVE_ACL_FILES, repairSidecarFileAcls, packPersonalSeed, applyPersonalSeed } =
+      require(path.join(ROOT, 'companion', 'xpider-personal-migration.js'));
+    const { verifyWindowsDacl, writeProtectedSecretFile } =
+      require(path.join(ROOT, 'companion', 'email-test-sidecar-set-key.js'));
+    const { EmailProductionPipeline } =
+      require(path.join(ROOT, 'companion', 'email-production-pipeline.js'));
+    const { execFileSync } = require('node:child_process');
+
+    // 1. Every single PORTABLE_TEXT_FILES item MUST be in SENSITIVE_ACL_FILES
+    for (const f of PORTABLE_TEXT_FILES) {
+      assert.strictEqual(SENSITIVE_ACL_FILES.has(f), true, `Missing from SENSITIVE_ACL_FILES: ${f}`);
+    }
+    const setupCs = fs.readFileSync(SETUP_CS_PATH, 'utf8');
+    assert.strictEqual(setupCs.includes('--repair-acls'), true, 'XpiderSetup.cs must run --repair-acls on Public updates too');
+
+    // 2. Real Windows NTFS ACL self-heal & cache tamper invalidation
+    if (process.platform === 'win32' && process.env.USERNAME) {
+      const tmpAcl = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc43_acl_'));
+      const srcDir = path.join(tmpAcl, 'src');
+      const dstDir = path.join(tmpAcl, 'dst');
+      const seedBin = path.join(tmpAcl, 'seed.bin');
+      fs.mkdirSync(srcDir, { recursive: true });
+      fs.mkdirSync(dstDir, { recursive: true });
+      try {
+        const unsubJson = JSON.stringify({ publicBaseUrl: 'https://unsubscribe.vivpr.pro', updatedAt: new Date().toISOString() }, null, 2) + '\n';
+        const savedJson = JSON.stringify({ schemaVersion: 'xpider-full-campaign-store-v1', updatedAt: new Date().toISOString(), campaigns: [] }, null, 2) + '\n';
+        fs.writeFileSync(path.join(srcDir, '.unsubscribe_config.json'), unsubJson, 'utf8');
+        fs.writeFileSync(path.join(srcDir, '.email_saved_campaigns.json'), savedJson, 'utf8');
+
+        // Reproduce exact RC41/RC42 bug on dstDir: pre-existing .unsubscribe_config.json with inherited/broad NTFS ACLs
+        const brokenUnsub = path.join(dstDir, '.unsubscribe_config.json');
+        fs.writeFileSync(brokenUnsub, unsubJson, 'utf8');
+        execFileSync('icacls', [brokenUnsub, '/inheritance:e', '/grant', 'Users:(R)'], { stdio: 'pipe' });
+        const pipePre = new EmailProductionPipeline({ stateDir: dstDir, trustedTestMode: false });
+        const cfgPre = pipePre.getUnsubscribePublicConfig();
+        assert.strictEqual(cfgPre.configured, false, 'Inherited NTFS ACL must fail closed before repair');
+        assert.strictEqual(cfgPre.reason, 'UNSUBSCRIBE_CONFIG_ACL_INVALID');
+
+        // Apply personal seed with overwriteExisting=false: MUST repair broken ACL in place AND write new saved campaigns securely!
+        packPersonalSeed({ sourceStateDir: srcDir, outSeedPath: seedBin });
+        const applied = applyPersonalSeed({
+          seedPath: seedBin,
+          targetStateDir: dstDir,
+          overwriteExisting: false,
+          trustedTestMode: false
+        });
+        assert.strictEqual(applied.applied.includes('.unsubscribe_config.json(acl-repaired)'), true, `Expected acl-repaired, got: ${applied.applied.join(', ')}`);
+        assert.strictEqual(applied.applied.includes('.email_saved_campaigns.json'), true);
+
+        const cfgPost = pipePre.getUnsubscribePublicConfig();
+        assert.strictEqual(cfgPost.configured, true, 'Repaired .unsubscribe_config.json must immediately pass verifyWindowsDacl');
+        assert.strictEqual(cfgPost.publicBaseUrl, 'https://unsubscribe.vivpr.pro');
+        assert.strictEqual(verifyWindowsDacl(path.join(dstDir, '.email_saved_campaigns.json'), process.env.USERNAME), true);
+
+        // Standalone repairSidecarFileAcls (used by Public GitHub updater)
+        const brokenStandalone = path.join(dstDir, '.gmail_domain_config.json');
+        fs.writeFileSync(brokenStandalone, '{"domain":"vivpr.pro"}\n', 'utf8');
+        execFileSync('icacls', [brokenStandalone, '/inheritance:e', '/grant', 'Users:(R)'], { stdio: 'pipe' });
+        const rep = repairSidecarFileAcls({ targetStateDir: dstDir, trustedTestMode: false });
+        assert.strictEqual(rep.ok, true);
+        assert.strictEqual(rep.repaired.includes('.gmail_domain_config.json'), true);
+        assert.strictEqual(verifyWindowsDacl(brokenStandalone, process.env.USERNAME), true);
+
+        // DACL positive cache MUST immediately invalidate if NTFS ACL is tampered with!
+        const tamperFile = path.join(tmpAcl, 'tamper_test.json');
+        writeProtectedSecretFile(tamperFile, '{"ok":true}\n');
+        assert.strictEqual(verifyWindowsDacl(tamperFile, process.env.USERNAME), true);
+        assert.strictEqual(verifyWindowsDacl(tamperFile, process.env.USERNAME), true); // cache hit
+        await new Promise(r => setTimeout(r, 40));
+        execFileSync('icacls', [tamperFile, '/grant', 'Users:(R)'], { stdio: 'pipe' });
+        assert.throws(() => verifyWindowsDacl(tamperFile, process.env.USERNAME), /DACL_VERIFICATION_FAILED/);
+      } finally {
+        fs.rmSync(tmpAcl, { recursive: true, force: true });
+      }
+    }
+
+    // 3. Single-flight Native Messaging pairing: 7 concurrent callers MUST spawn exactly 1 sendNativeMessage!
+    const bgSrc = fs.readFileSync(path.join(ROOT, 'extension', 'background.js'), 'utf8');
+    assert.strictEqual(bgSrc.includes('function pairEmailSidecarTokenSingleFlight'), true);
+    const fnStart = bgSrc.indexOf('function pairEmailSidecarTokenSingleFlight');
+    const fnEnd = bgSrc.indexOf('globalThis.pairEmailSidecarTokenSingleFlight = pairEmailSidecarTokenSingleFlight;');
+    assert.ok(fnStart > 0 && fnEnd > fnStart, 'Unable to isolate pairEmailSidecarTokenSingleFlight');
+    let nativeCalls = 0;
+    const sb = {
+      globalThis: null,
+      Map,
+      Promise,
+      Number,
+      Boolean,
+      setTimeout,
+      clearTimeout,
+      chrome: {
+        runtime: {
+          lastError: null,
+          sendNativeMessage: (host, msg, cb) => {
+            nativeCalls++;
+            setTimeout(() => cb({ ok: true, token: 'rc43_single_flight_paired_token_123456' }), 35);
+          }
+        }
+      }
+    };
+    sb.globalThis = sb;
+    vm.runInNewContext(bgSrc.slice(fnStart, fnEnd + 82), sb, { filename: 'rc43_single_flight.js' });
+    const results7 = await Promise.all(
+      Array.from({ length: 7 }, () => sb.pairEmailSidecarTokenSingleFlight(18990, { forceRefresh: false, ensureRunning: true }))
+    );
+    assert.strictEqual(nativeCalls, 1, `Expected exactly 1 native host spawn for 7 concurrent calls, got ${nativeCalls}`);
+    for (const r of results7) {
+      assert.strictEqual(r.token, 'rc43_single_flight_paired_token_123456');
+    }
+    // 8th call hits memory_cache with 0 additional native calls
+    const r8 = await sb.pairEmailSidecarTokenSingleFlight(18990, { forceRefresh: false });
+    assert.strictEqual(nativeCalls, 1);
+    assert.strictEqual(r8.source, 'memory_cache');
+  });
+
+  // TEST 24: RC44 Fail-Closed Sibling Minimum Version Guard (prevents stale BingMaps v1.2.1 / BizFinder v3.2.0 packaging)
+  await runTest('24. RC44 Sibling patcher & All-5 builder enforce minimum verified versions (BingMaps >= 1.2.5.1, GMaps >= 1.1.74, Crawler >= 1.2.68, BizFinder >= 3.3.0)', async () => {
+    const patcherMod = require(path.join(ROOT, 'scripts', 'patch_sibling_coop_proxy.js'));
+    assert.strictEqual(patcherMod.MIN_SIBLING_VERSIONS.bingmaps, '1.2.5.1');
+    assert.strictEqual(patcherMod.MIN_SIBLING_VERSIONS.gmaps, '1.1.74');
+    assert.strictEqual(patcherMod.MIN_SIBLING_VERSIONS.crawler, '1.2.68');
+    assert.strictEqual(patcherMod.MIN_SIBLING_VERSIONS.bizfinder, '3.3.0');
+    assert.strictEqual(patcherMod.compareDottedVersion('1.2.1', '1.2.5.1') < 0, true);
+    assert.strictEqual(patcherMod.compareDottedVersion('1.2.5', '1.2.5.1') < 0, true);
+    assert.strictEqual(patcherMod.compareDottedVersion('1.2.5.1', '1.2.5.1'), 0);
+    assert.strictEqual(patcherMod.compareDottedVersion('1.2.6', '1.2.5.1') > 0, true);
+
+    const tmpStage = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc44_minver_'));
+    try {
+      const staleSrc = path.join(tmpStage, 'stale_bm');
+      const goodSrc = path.join(tmpStage, 'good_bm');
+      fs.mkdirSync(staleSrc, { recursive: true });
+      fs.mkdirSync(goodSrc, { recursive: true });
+      const mkManifest = (ver) => JSON.stringify({
+        manifest_version: 3,
+        name: 'Bing Maps Business Finder',
+        version: ver,
+        key: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuL1nGFotcWpP8tkSV3xCPOt7yPEDipESCjnT1h0zKsIxSmy4YDFsoRFxsxwFN9dFnWLGagUpA9AeNvl0NCKzYhuLunVJF6BUX4cd1zIQsQ5DKLbCg5tv9sye4U30wAMht+huC9pgKX939yRbpt1FCEQth1Ron2UcJaxdRLghHJU1PhGiWnTHIMB7fG32uiW60HYmJ2fPREJgZPVdUIlrq/utEJENpLYrb+n4S/ATN/pdYXEztEmTJRMcwilbhf/lsDEYVoTWXsZd9W+JER1dnIq5ZHJwKq42l0pCORCnoCuSC1EZ6yUCY1dCP0myIhPx4wkCp27piEskamKsKLCiIQIDAQAB',
+        side_panel: { default_path: 'sidepanel.html' },
+        background: { service_worker: 'background.js' }
+      }, null, 2);
+      for (const [d, v] of [[staleSrc, '1.2.1'], [goodSrc, '1.2.5.1']]) {
+        fs.writeFileSync(path.join(d, 'manifest.json'), mkManifest(v), 'utf8');
+        fs.writeFileSync(path.join(d, 'background.js'), 'console.log("bm");\n', 'utf8');
+        fs.writeFileSync(path.join(d, 'sidepanel.html'), '<!doctype html><html><body>bm</body></html>\n', 'utf8');
+      }
+      assert.throws(() => patcherMod.patchStagedSiblingExtension({
+        role: 'bingmaps',
+        sourceExtDir: staleSrc,
+        targetExtDir: path.join(tmpStage, 'out_stale'),
+        enforceMinVersion: true
+      }), /SIBLING_VERSION_TOO_OLD/);
+
+      const okRes = patcherMod.patchStagedSiblingExtension({
+        role: 'bingmaps',
+        sourceExtDir: goodSrc,
+        targetExtDir: path.join(tmpStage, 'out_good'),
+        enforceMinVersion: true
+      });
+      assert.strictEqual(okRes.ok, true);
+      assert.strictEqual(okRes.version, '1.2.5.1');
+    } finally {
+      fs.rmSync(tmpStage, { recursive: true, force: true });
+    }
+
+    const ps1 = fs.readFileSync(path.join(ROOT, 'scripts', 'build_xpider_all5_suite_installer.ps1'), 'utf8');
+    assert.strictEqual(ps1.includes('SIBLING_VERSION_TOO_OLD'), true);
+    assert.strictEqual(ps1.includes('--enforce-min-version'), true);
+    assert.strictEqual(ps1.includes('1.2.5.1'), true);
+  });
+
+  // TEST 25: RC45 AutoCruiser Pro Accidental-Tab Auto-Close Guard (BingMaps & GMaps)
+  await runTest('25. RC45 AutoCruiser Tab Guard closes accidental tabs (opener, webNavigation, noopener) & refocuses Maps while preserving Ctrl+T, Stage 2, and non-cruiser tabs', async () => {
+    const guardCode = fs.readFileSync(path.join(ROOT, 'scripts', 'xpider-autocruiser-tab-guard.js'), 'utf8');
+    const listeners = {
+      onCreated: [],
+      onUpdated: [],
+      onActivated: [],
+      onRemoved: [],
+      onNavTarget: [],
+      onMessage: []
+    };
+    const removedTabs = [];
+    const updatedTabs = [];
+    const focusedWins = [];
+    let nextCreatedId = 206;
+
+    const sb = {
+      console,
+      Date,
+      Map,
+      Set,
+      Number,
+      Boolean,
+      String,
+      RegExp,
+      Math,
+      setTimeout,
+      clearTimeout,
+      Promise,
+      chrome: {
+        runtime: {
+          lastError: null,
+          sendMessage: () => Promise.resolve(),
+          onMessage: { addListener: (fn) => listeners.onMessage.push(fn) }
+        },
+        storage: {
+          session: {
+            get: (_k, cb) => { if (cb) cb({}); },
+            set: () => Promise.resolve()
+          }
+        },
+        windows: {
+          update: (winId, opts, cb) => { focusedWins.push({ winId, opts }); if (cb) cb(); return Promise.resolve(); }
+        },
+        tabs: {
+          create: (props, cb) => {
+            const tab = { id: nextCreatedId++, windowId: 1, active: Boolean(props.active), url: props.url || '' };
+            for (const fn of listeners.onCreated) fn(tab);
+            if (cb) { cb(tab); return; }
+            return Promise.resolve(tab);
+          },
+          get: (id, cb) => {
+            const tab = { id, windowId: 1, active: true };
+            if (cb) { cb(tab); return; }
+            return Promise.resolve(tab);
+          },
+          remove: (id, cb) => { removedTabs.push(id); if (cb) cb(); return Promise.resolve(); },
+          update: (id, opts, cb) => { updatedTabs.push({ id, opts }); if (cb) cb(); return Promise.resolve(); },
+          sendMessage: () => Promise.resolve(),
+          onCreated: { addListener: (fn) => listeners.onCreated.push(fn) },
+          onUpdated: { addListener: (fn) => listeners.onUpdated.push(fn) },
+          onActivated: { addListener: (fn) => listeners.onActivated.push(fn) },
+          onRemoved: { addListener: (fn) => listeners.onRemoved.push(fn) }
+        },
+        webNavigation: {
+          onCreatedNavigationTarget: { addListener: (fn) => listeners.onNavTarget.push(fn) }
+        }
+      }
+    };
+    sb.globalThis = sb;
+    vm.runInNewContext(guardCode, sb, { filename: 'xpider-autocruiser-tab-guard.js' });
+    const api = sb.__XPIDER_AUTOCRUISER_TAB_GUARD__;
+    assert.ok(api, 'Guard inspection API missing');
+
+    // 1. AutoCruiser OFF -> must NOT close tab opened from tab #10
+    listeners.onCreated.forEach(fn => fn({ id: 200, openerTabId: 10, windowId: 1, active: true, pendingUrl: 'https://example.com' }));
+    assert.strictEqual(removedTabs.length, 0, 'Must never close tabs when AutoCruiser is inactive');
+
+    // 2. Arm AutoCruiser on Maps tab #10 (window #1)
+    listeners.onMessage.forEach(fn => fn({ action: 'XPIDER_CRUISER_TAB_GUARD_STATE', active: true, tabId: 10, windowId: 1 }, {}, () => {}));
+    assert.strictEqual(api.getState().active, true);
+    assert.strictEqual(api.getState().cruiserTabId, 10);
+
+    // 2a. Trigger 1: OPENER_MATCH (target=_blank business link)
+    listeners.onCreated.forEach(fn => fn({ id: 201, openerTabId: 10, windowId: 1, active: true, pendingUrl: 'https://dubrovnikny.com' }));
+    assert.strictEqual(removedTabs.includes(201), true, 'Opener-matched accidental tab must be closed');
+    assert.strictEqual(updatedTabs.some(u => u.id === 10 && u.opts.active === true), true, 'Maps tab #10 must be refocused');
+
+    // 2b. Trigger 2: WEB_NAV_TARGET (window.open popup)
+    listeners.onNavTarget.forEach(fn => fn({ sourceTabId: 10, tabId: 202, url: 'https://yelp.com/biz/test' }));
+    assert.strictEqual(removedTabs.includes(202), true, 'webNavigation popup target must be closed');
+
+    // 2c. Trigger 3: NOOPENER_ACTIVE_STEAL (rel=noopener external link)
+    listeners.onCreated.forEach(fn => fn({ id: 203, windowId: 1, active: true, pendingUrl: 'https://opentable.com/r/test' }));
+    assert.strictEqual(removedTabs.includes(203), true, 'noopener active external tab stealing focus from Maps must be closed');
+
+    // 2d. Trigger 3b: NOOPENER_DEFERRED_URL (created blank, URL arrives via onUpdated)
+    listeners.onCreated.forEach(fn => fn({ id: 204, windowId: 1, active: true, url: '', pendingUrl: '' }));
+    assert.strictEqual(removedTabs.includes(204), false, 'Blank tab must wait for URL before closing');
+    listeners.onUpdated.forEach(fn => fn(204, { url: 'https://doordash.com/store/1' }, { id: 204, url: 'https://doordash.com/store/1' }));
+    assert.strictEqual(removedTabs.includes(204), true, 'Deferred external URL tab must be closed');
+    assert.strictEqual(api.getState().closedCount, 4);
+
+    // 3. ZERO False Positives
+    // 3a. User Ctrl+T (chrome://newtab/) -> KEPT OPEN
+    listeners.onCreated.forEach(fn => fn({ id: 205, windowId: 1, active: true, pendingUrl: 'chrome://newtab/' }));
+    assert.strictEqual(removedTabs.includes(205), false, 'User Ctrl+T chrome://newtab must NEVER be closed');
+
+    // 3b. Extension Stage 2 enrichment tab via wrapped chrome.tabs.create({ active: false }) -> KEPT OPEN
+    const stage2Tab = await sb.chrome.tabs.create({ url: 'https://business-site.com', active: false });
+    assert.strictEqual(removedTabs.includes(stage2Tab.id), false, 'Stage 2 extension-created tab must NEVER be closed');
+
+    // 3c. Exempt GitHub releases link -> KEPT OPEN
+    listeners.onCreated.forEach(fn => fn({ id: 207, openerTabId: 10, windowId: 1, active: true, pendingUrl: 'https://github.com/goodkie/v-show/releases' }));
+    assert.strictEqual(removedTabs.includes(207), false, 'Exempt GitHub releases link must NEVER be closed');
+
+    // 3d. User manually switches to another tab (#99) and opens a link from #99 -> KEPT OPEN
+    listeners.onActivated.forEach(fn => fn({ tabId: 99, windowId: 1 }));
+    listeners.onCreated.forEach(fn => fn({ id: 208, openerTabId: 99, windowId: 1, active: true, pendingUrl: 'https://news.ycombinator.com' }));
+    assert.strictEqual(removedTabs.includes(208), false, 'Tab opened from another user tab must NEVER be closed');
+    listeners.onActivated.forEach(fn => fn({ tabId: 10, windowId: 1 }));
+
+    // 3e. Operator disables guard via pill toggle -> KEPT OPEN
+    listeners.onMessage.forEach(fn => fn({ action: 'XPIDER_CRUISER_TAB_GUARD_SET_ENABLED', enabled: false }, {}, () => {}));
+    listeners.onCreated.forEach(fn => fn({ id: 209, openerTabId: 10, windowId: 1, active: true, pendingUrl: 'https://yelp.com/biz/allowed' }));
+    assert.strictEqual(removedTabs.includes(209), false, 'Disabled guard must NOT close tabs');
+    listeners.onMessage.forEach(fn => fn({ action: 'XPIDER_CRUISER_TAB_GUARD_SET_ENABLED', enabled: true }, {}, () => {}));
+
+    // 3f. AutoCruiser finishes via cruiserUpdate { finished: true } -> disarms cleanly
+    listeners.onMessage.forEach(fn => fn({ action: 'cruiserUpdate', data: { finished: true, status: 'Mission Complete' } }, { tab: { id: 10, windowId: 1 } }, () => {}));
+    assert.strictEqual(api.getState().active, false);
+    listeners.onCreated.forEach(fn => fn({ id: 210, openerTabId: 10, windowId: 1, active: true, pendingUrl: 'https://yelp.com/biz/after' }));
+    assert.strictEqual(removedTabs.includes(210), false, 'Disarmed guard must NOT close tabs after cruise completes');
+
+    // 4. Patcher injects tab guard into GMaps & BingMaps ONLY (not BizFinder)
+    const patcherMod = require(path.join(ROOT, 'scripts', 'patch_sibling_coop_proxy.js'));
+    const tmpStage = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc45_guard_'));
+    try {
+      const bmSrc = path.join(tmpStage, 'bm_src');
+      const bfSrc = path.join(tmpStage, 'bf_src');
+      fs.mkdirSync(bmSrc, { recursive: true });
+      fs.mkdirSync(bfSrc, { recursive: true });
+      fs.writeFileSync(path.join(bmSrc, 'manifest.json'), JSON.stringify({
+        manifest_version: 3, name: 'Bing Maps Business Finder', version: '1.2.5.1',
+        key: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuL1nGFotcWpP8tkSV3xCPOt7yPEDipESCjnT1h0zKsIxSmy4YDFsoRFxsxwFN9dFnWLGagUpA9AeNvl0NCKzYhuLunVJF6BUX4cd1zIQsQ5DKLbCg5tv9sye4U30wAMht+huC9pgKX939yRbpt1FCEQth1Ron2UcJaxdRLghHJU1PhGiWnTHIMB7fG32uiW60HYmJ2fPREJgZPVdUIlrq/utEJENpLYrb+n4S/ATN/pdYXEztEmTJRMcwilbhf/lsDEYVoTWXsZd9W+JER1dnIq5ZHJwKq42l0pCORCnoCuSC1EZ6yUCY1dCP0myIhPx4wkCp27piEskamKsKLCiIQIDAQAB',
+        side_panel: { default_path: 'sidepanel.html' }, background: { service_worker: 'background.js' }
+      }));
+      fs.writeFileSync(path.join(bmSrc, 'background.js'), '\uFEFFconsole.log("bm");\n');
+      fs.writeFileSync(path.join(bmSrc, 'sidepanel.html'), '<!doctype html><html><body>bm</body></html>\n');
+      fs.writeFileSync(path.join(bfSrc, 'manifest.json'), JSON.stringify({
+        manifest_version: 3, name: 'BizFinder Pro', version: '3.3.0',
+        side_panel: { default_path: 'panel.html' }, background: { service_worker: 'background.js' }
+      }));
+      fs.writeFileSync(path.join(bfSrc, 'background.js'), 'console.log("bf");\n');
+      fs.writeFileSync(path.join(bfSrc, 'panel.html'), '<!doctype html><html><body>bf</body></html>\n');
+
+      const bmOut = path.join(tmpStage, 'bm_out');
+      const bfOut = path.join(tmpStage, 'bf_out');
+      const bmRes = patcherMod.patchStagedSiblingExtension({ role: 'bingmaps', sourceExtDir: bmSrc, targetExtDir: bmOut, enforceMinVersion: true });
+      const bfRes = patcherMod.patchStagedSiblingExtension({ role: 'bizfinder', sourceExtDir: bfSrc, targetExtDir: bfOut, enforceMinVersion: true });
+      assert.strictEqual(bmRes.cruiserTabGuardInstalled, true);
+      assert.strictEqual(fs.existsSync(path.join(bmOut, 'modules', 'xpider-autocruiser-tab-guard.js')), true);
+      assert.strictEqual(fs.readFileSync(path.join(bmOut, 'background.js'), 'utf8').includes("importScripts('modules/xpider-autocruiser-tab-guard.js');"), true);
+      assert.strictEqual(bfRes.cruiserTabGuardInstalled, false);
+      assert.strictEqual(fs.existsSync(path.join(bfOut, 'modules', 'xpider-autocruiser-tab-guard.js')), false);
+    } finally {
+      fs.rmSync(tmpStage, { recursive: true, force: true });
+    }
+  });
+
+  const passed = results.filter(r => r.pass).length;
+  const failed = results.length - passed;
+  console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);
+  if (failed > 0) process.exit(1);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

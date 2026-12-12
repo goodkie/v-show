@@ -19,11 +19,17 @@ const { CampaignAnalyticsEngine } = require('./email-campaign-analytics');
 const { EmailImageHostManager } = require('./email-image-host');
 const { injectUnsubscribeFooter } = require('./email-unsubscribe-server');
 const { validateAndFormatSenderFrom, sanitizeReplyTo } = require('./vivpr-sender-identity');
+const { GmailAccountVault } = require('./gmail-account-vault');
+const { GmailCampaignRunner } = require('./gmail-campaign-runner');
+const { GmailWebComposeEngine } = require('./gmail-web-compose-engine');
+const { optimizeAndScoreEmailMessage } = require('./gmail-deliverability-optimizer');
+const { EmailCampaignStore } = require('./email-campaign-store');
+const { XpiderAppUpdater } = require('./xpider-app-updater');
 
 const DEFAULT_SIDECAR_PORT = 18990;
 const SIDECAR_BUILD_ID = 'V7.0.0-OWNER-BETA-TEST-SEND-SIDECAR-20261116-LOCKED17';
 const SIDECAR_IMPLEMENTATION_HEAD = 'email-test-sidecar-20261116-locked17';
-const SIDECAR_API_CAPABILITIES = ['email-test-send', 'email-test-sidecar-v1', 'email-test-ledger-v1'];
+const SIDECAR_API_CAPABILITIES = ['email-test-send', 'email-test-sidecar-v1', 'email-test-ledger-v1', 'gmail-safe-delivery-v71'];
 const EXPOSED_RC3_6_TOKEN_SHA256 = '597a70b99c11c7f4d13a075204ac240bb08a7a1d6c08c78268328e0bb59daeda';
 const EXTENSION_ORIGIN_RE = /^chrome-extension:\/\/[a-p]{32}$/;
 
@@ -48,7 +54,12 @@ class EmailTestSidecar {
   constructor(options = {}) {
     this.trustedTestMode = Boolean(options.trustedTestMode === true);
     if (!this.trustedTestMode) {
-      const forbiddenKeys = ['apiKeyOverride', 'transportImpl', 'token', 'stateDir', 'tokenFile', 'pidFile', 'ledgerFile', 'localKeyFile', 'fsImpl'];
+      const forbiddenKeys = [
+        'apiKeyOverride', 'transportImpl', 'token', 'stateDir', 'tokenFile', 'pidFile', 'ledgerFile', 'localKeyFile', 'fsImpl',
+        'gmailFetchImpl', 'gmailSyncFetchImpl', 'gmailCryptoBox', 'gmailNowFn', 'gmailDnsResolver',
+        'updaterFetchImpl', 'updaterSpawnImpl',
+        'disableAutoResumeOnStart', 'autoResumeDelayMs', 'autoResumeMaxAgeMs', 'autoResumeSyncFetchImpl'
+      ];
       for (const k of forbiddenKeys) {
         if (options[k] !== undefined && options[k] !== null) {
           const err = new Error(`PACKAGED_MODE_TEST_INJECTION_REJECTED: option "${k}" is forbidden outside trustedTestMode`);
@@ -57,6 +68,7 @@ class EmailTestSidecar {
         }
       }
     }
+    this._initOptions = options || {};
     this.port = parseSidecarPort(options.port !== undefined ? options.port : process.env.XPIDER_EMAIL_SIDECAR_PORT, DEFAULT_SIDECAR_PORT);
     this.host = '127.0.0.1';
     const defaultPaths = getSidecarPaths(options.stateDir, { trustedTestMode: this.trustedTestMode });
@@ -92,9 +104,413 @@ class EmailTestSidecar {
       stateDir: this.stateDir,
       trustedTestMode: this.trustedTestMode
     });
+    this.gmailVault = new GmailAccountVault({
+      stateDir: this.stateDir,
+      trustedTestMode: this.trustedTestMode,
+      fetchImpl: this.trustedTestMode ? options.gmailFetchImpl : null,
+      cryptoBox: this.trustedTestMode ? options.gmailCryptoBox : null
+    });
+    this.gmailRunner = new GmailCampaignRunner({
+      stateDir: this.stateDir,
+      pipeline: this.pipeline,
+      analytics: this.analytics,
+      vault: this.gmailVault,
+      trustedTestMode: this.trustedTestMode,
+      fetchImpl: this.trustedTestMode ? options.gmailFetchImpl : null,
+      syncFetchImpl: this.trustedTestMode ? options.gmailSyncFetchImpl : null
+    });
+    this.gmailWebCompose = new GmailWebComposeEngine({
+      stateDir: this.stateDir,
+      pipeline: this.pipeline,
+      gmailRunner: this.gmailRunner,
+      trustedTestMode: this.trustedTestMode,
+      nowFn: this.trustedTestMode ? options.gmailNowFn : null
+    });
+    this.campaignStore = new EmailCampaignStore({
+      stateDir: this.stateDir,
+      trustedTestMode: this.trustedTestMode
+    });
+    this.appUpdater = new XpiderAppUpdater({
+      appRoot: path.resolve(__dirname, '..'),
+      stateDir: this.stateDir,
+      trustedTestMode: this.trustedTestMode,
+      fetchImpl: this.trustedTestMode ? options.updaterFetchImpl : null,
+      spawnImpl: this.trustedTestMode ? options.updaterSpawnImpl : null
+    });
     this.diagLogs = [];
     this._diagSeq = 0;
+    this._autoResumeTimer = null;
+    this.autoResumeMaxAgeMs = (this.trustedTestMode && Number.isFinite(Number(options.autoResumeMaxAgeMs)))
+      ? Number(options.autoResumeMaxAgeMs)
+      : (30 * 60 * 1000);
+    this.disableAutoResumeOnStart = Boolean(this.trustedTestMode && options.disableAutoResumeOnStart === true);
     this._recordDiag('INFO', 'SIDECAR', 'SIDECAR_INIT', { port: this.port, buildId: SIDECAR_BUILD_ID, pid: process.pid });
+  }
+
+  _sanitizeRuntimeInspection(insp) {
+    if (!insp) return null;
+    return {
+      campaignId: insp.campaignId,
+      queueRunning: Boolean(insp.queueRunning),
+      workerState: insp.workerState,
+      interrupted: Boolean(insp.interrupted),
+      interruptedReason: insp.interruptedReason || null,
+      remainingPending: Number(insp.remainingPending || 0),
+      acceptedCount: Number(insp.acceptedCount || 0),
+      haltedCount: Number(insp.haltedCount || 0),
+      resumableFromCheckpoint: Boolean(insp.resumableFromCheckpoint),
+      autoResumeEligible: Boolean(insp.autoResumeEligible),
+      autoResumeSkipReason: insp.autoResumeSkipReason || null,
+      checkpointCampaignId: insp.checkpointCampaignId || null,
+      checkpointAgeMs: insp.checkpointAgeMs,
+      lastHeartbeatAt: insp.lastHeartbeatAt || null,
+      sidecarPid: insp.sidecarPid || process.pid,
+      lastAutoResumeStatus: insp.lastAutoResumeStatus || null
+    };
+  }
+
+  _scheduleAutoResumeIfInterrupted() {
+    if (this.disableAutoResumeOnStart) return;
+    const insp = this.pipeline.inspectInterruptedRun({ maxAutoResumeAgeMs: this.autoResumeMaxAgeMs });
+    if (!insp.interrupted) return;
+    if (!insp.autoResumeEligible) {
+      this.pipeline.lastAutoResumeStatus = {
+        checkedAt: new Date().toISOString(),
+        trigger: 'AUTO_RESUME_ON_START',
+        attempted: false,
+        resumed: false,
+        reason: insp.autoResumeSkipReason || 'MANUAL_RESUME_REQUIRED',
+        campaignId: insp.campaignId,
+        remainingPending: insp.remainingPending,
+        checkpointAgeMs: insp.checkpointAgeMs
+      };
+      this._recordDiag('WARN', 'PROD_QUEUE', 'INTERRUPTED_MANUAL_RESUME_REQUIRED', this.pipeline.lastAutoResumeStatus);
+      return;
+    }
+    const delayMs = this.trustedTestMode
+      ? Math.max(10, Number(this._initOptions.autoResumeDelayMs ?? 30))
+      : 1500;
+    this._autoResumeTimer = setTimeout(() => {
+      this._autoResumeTimer = null;
+      this.resumeInterruptedQueue({ trigger: 'AUTO_RESUME_ON_START', maxAgeMs: this.autoResumeMaxAgeMs }).catch(() => {});
+    }, delayMs);
+    if (typeof this._autoResumeTimer.unref === 'function') this._autoResumeTimer.unref();
+  }
+
+  async resumeInterruptedQueue({ trigger = 'MANUAL_RESUME', maxAgeMs = null } = {}) {
+    if (this.pipeline._queueRunning) {
+      return {
+        ok: false,
+        statusCode: 409,
+        status: 'BLOCKED',
+        reason: 'QUEUE_ALREADY_RUNNING',
+        koreanReason: '운영 발송 큐가 이미 실행 중입니다. 실시간 모니터를 확인하세요.',
+        summary: this.pipeline.summarizeQueue()
+      };
+    }
+    const effectiveMaxAge = maxAgeMs !== null ? maxAgeMs : (trigger === 'MANUAL_RESUME' ? Infinity : this.autoResumeMaxAgeMs);
+    const insp = this.pipeline.inspectInterruptedRun({ maxAutoResumeAgeMs: effectiveMaxAge });
+    if (insp.haltedCount > 0) {
+      return {
+        ok: false,
+        statusCode: 409,
+        status: 'BLOCKED',
+        reason: 'HALTED_RECONCILE_REQUIRED',
+        koreanReason: `미확인 중단 건(${insp.haltedCount}건)이 있어 [🔎 Resend 이력 대조]로 정리한 뒤 재개해야 합니다.`,
+        summary: this.pipeline.summarizeQueue()
+      };
+    }
+    if (insp.remainingPending <= 0) {
+      this.pipeline._clearRunCheckpoint();
+      return {
+        ok: true,
+        statusCode: 200,
+        status: 'COMPLETED',
+        reason: 'NO_PENDING_RECIPIENTS',
+        koreanReason: '남은 미발송 대기 수신자가 없습니다.',
+        summary: this.pipeline.summarizeQueue()
+      };
+    }
+    if (!insp.checkpoint) {
+      return {
+        ok: false,
+        statusCode: 409,
+        status: 'BLOCKED',
+        reason: 'NO_RESUME_CHECKPOINT',
+        koreanReason: '저장된 자동 재개 체크포인트가 없습니다. Email Studio에서 본문·수신자를 확인한 뒤 [🚀 대량발송 시작]을 클릭하면 기발송 건을 건너뛰고 남은 건만 이어서 발송합니다.',
+        summary: this.pipeline.summarizeQueue()
+      };
+    }
+    if (trigger === 'AUTO_RESUME_ON_START' && !insp.autoResumeEligible) {
+      return {
+        ok: false,
+        statusCode: 409,
+        status: 'BLOCKED',
+        reason: insp.autoResumeSkipReason || 'AUTO_RESUME_NOT_ELIGIBLE',
+        summary: this.pipeline.summarizeQueue()
+      };
+    }
+
+    const cp = insp.checkpoint;
+    const cpPayload = cp.payload || {};
+    const resolvedKey = this.resolveResendApiKey();
+    const hasKey = Boolean(resolvedKey);
+    const unsubCfg = this.pipeline.getUnsubscribePublicConfig();
+    const publicUnsubBase = String(unsubCfg?.publicBaseUrl || '').trim();
+    const isLive = cpPayload.mode === 'LIVE_PRODUCTION';
+    const syncTokenPath = path.join(this.stateDir, '.unsubscribe_sync_token');
+    const syncToken = fs.existsSync(syncTokenPath) ? fs.readFileSync(syncTokenPath, 'utf8').trim() : null;
+    const resolvedBaseUrl = isLive
+      ? (publicUnsubBase || cpPayload.baseUrl || '')
+      : (cpPayload.baseUrl || publicUnsubBase || `http://127.0.0.1:${this.port}`);
+    const publicHttpsVerified = /^https:\/\/(?!127\.0\.0\.1|localhost\b)[a-z0-9.-]+\.[a-z]{2,}/i.test(resolvedBaseUrl);
+
+    const runArgs = {
+      ...cpPayload,
+      baseUrl: resolvedBaseUrl,
+      hasResendKey: hasKey,
+      apiKey: resolvedKey || null,
+      syncToken,
+      ...(this.trustedTestMode && typeof this._initOptions.autoResumeSyncFetchImpl === 'function'
+        ? { syncFetchImpl: this._initOptions.autoResumeSyncFetchImpl }
+        : {}),
+      ...(this.trustedTestMode && cpPayload.mode !== 'LIVE_PRODUCTION' ? { persistCheckpoint: true } : {}),
+      ownerExplicitApproval: true,
+      publicUnsubscribeHttpsVerified: publicHttpsVerified,
+      resumedFromCheckpoint: true
+    };
+    const out = await this.pipeline.startQueueBackground(runArgs);
+    const resumed = Boolean(out && out.ok && out.status === 'STARTED');
+    this.pipeline.lastAutoResumeStatus = {
+      checkedAt: new Date().toISOString(),
+      trigger,
+      attempted: true,
+      resumed,
+      reason: resumed ? null : (out?.reason || out?.stopReason || 'RESUME_BLOCKED'),
+      campaignId: insp.campaignId,
+      remainingPending: insp.remainingPending,
+      previousPid: cp.ownerPid || null,
+      newPid: process.pid
+    };
+    if (resumed) {
+      this.pipeline._appendAudit({
+        type: trigger === 'AUTO_RESUME_ON_START' ? 'QUEUE_AUTO_RESUMED_AFTER_RESTART' : 'QUEUE_RESUMED_FROM_CHECKPOINT',
+        campaignId: insp.campaignId,
+        trigger,
+        remainingPending: insp.remainingPending,
+        previousPid: cp.ownerPid || null,
+        newPid: process.pid
+      });
+      this._recordDiag('INFO', 'PROD_QUEUE', trigger === 'AUTO_RESUME_ON_START' ? 'AUTO_RESUMED_AFTER_RESTART' : 'MANUAL_RESUMED_FROM_CHECKPOINT', this.pipeline.lastAutoResumeStatus);
+    } else {
+      this._recordDiag('WARN', 'PROD_QUEUE', 'RESUME_BLOCKED', this.pipeline.lastAutoResumeStatus);
+    }
+    return {
+      ...out,
+      resumedFromCheckpoint: resumed,
+      trigger
+    };
+  }
+
+  /**
+   * [RC41] Grand Reset — wipes ALL past campaign history, outbox/sent records, waves, master list,
+   * consent ledger, audit logs, simulator ledger, Gmail queue/quota history, Web Compose queue/history,
+   * and saved campaigns (after taking an automatic timestamped backup), while strictly preserving
+   * API keys, Gmail OAuth/accounts, domain/webhook/image-host settings, Privacy Relay credentials,
+   * and legal unsubscribe suppression hashes.
+   */
+  grandResetAllHistory({ confirmGrandReset = false, clearSavedCampaigns = true, preserveUnsubscribes = true } = {}) {
+    if (confirmGrandReset !== true) {
+      return {
+        ok: false,
+        statusCode: 400,
+        reason: 'GRAND_RESET_CONFIRMATION_REQUIRED',
+        message: '그랜드 리셋을 실행하려면 명시적 확인(confirmGrandReset=true)이 필요합니다.'
+      };
+    }
+    if (Boolean(this.pipeline && (this.pipeline._queueRunning || this.pipeline._activeBgPromise)) || Boolean(this.gmailRunner && (this.gmailRunner._queueRunning || this.gmailRunner._activeBgPromise))) {
+      return {
+        ok: false,
+        statusCode: 409,
+        reason: 'GRAND_RESET_BLOCKED_ACTIVE_RUN',
+        message: '현재 이메일 발송 배치가 진행 중입니다. 먼저 [⏹️ 운영 큐 중지]를 누른 뒤 그랜드 리셋을 실행하세요.'
+      };
+    }
+
+    if (this._autoResumeTimer) {
+      clearTimeout(this._autoResumeTimer);
+      this._autoResumeTimer = null;
+    }
+
+    const historyFiles = [
+      '.email_draft_outbox.json',
+      '.email_draft_outbox.json.lock',
+      '.email_production_queue.json',
+      '.email_production_run_checkpoint.json',
+      '.email_production_audit.jsonl',
+      '.email_consent_ledger.json',
+      '.email_campaign_events.jsonl',
+      '.email_master_list.json',
+      '.email_master_list.json.bak',
+      '.email_campaign_waves.json',
+      '.email_webhook_state.json',
+      '.unsubscribe_tokens.json',
+      '.email_simulator_ledger.jsonl',
+      '.email_gmail_queue.json',
+      '.gmail_quota_ledger.jsonl'
+    ];
+    if (clearSavedCampaigns !== false) {
+      historyFiles.push('.email_saved_campaigns.json');
+    }
+    if (preserveUnsubscribes === false) {
+      historyFiles.push('.suppressed_recipient_hashes.json');
+    }
+
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backupDir = path.join(this.stateDir, '_grand_reset_backups', `backup_${stamp}`);
+    const backedUpFiles = [];
+    const wipedFiles = [];
+
+    try {
+      fs.mkdirSync(backupDir, { recursive: true });
+      const filesToSnapshot = [...historyFiles, '.gmail_web_compose_state.json'];
+      for (const fname of filesToSnapshot) {
+        const src = path.join(this.stateDir, fname);
+        if (fs.existsSync(src)) {
+          try {
+            fs.copyFileSync(src, path.join(backupDir, fname));
+            backedUpFiles.push(fname);
+          } catch (_) {}
+        }
+      }
+
+      // Preserve any legal opt-outs recorded in DraftOutbox.suppressed when preserveUnsubscribes !== false
+      let preservedOutboxSuppressed = [];
+      const outboxFilePath = path.join(this.stateDir, '.email_draft_outbox.json');
+      if (preserveUnsubscribes !== false && fs.existsSync(outboxFilePath)) {
+        try {
+          const parsedOutbox = JSON.parse(fs.readFileSync(outboxFilePath, 'utf8'));
+          if (parsedOutbox && Array.isArray(parsedOutbox.suppressed) && parsedOutbox.suppressed.length > 0) {
+            preservedOutboxSuppressed = parsedOutbox.suppressed;
+          }
+        } catch (_) {}
+      }
+
+      for (const fname of historyFiles) {
+        const target = path.join(this.stateDir, fname);
+        if (fs.existsSync(target)) {
+          fs.unlinkSync(target);
+          wipedFiles.push(fname);
+        }
+      }
+
+      if (preservedOutboxSuppressed.length > 0) {
+        fs.writeFileSync(outboxFilePath, JSON.stringify({ version: 1, jobs: [], suppressed: preservedOutboxSuppressed }, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+      }
+
+      // Preserve Gmail Web Compose registered accounts while wiping all queue/quota/history memories
+      const preservedWebComposeAccounts = (this.gmailWebCompose && this.gmailWebCompose.state && Array.isArray(this.gmailWebCompose.state.accounts))
+        ? this.gmailWebCompose.state.accounts.map(a => ({ ...a }))
+        : [];
+      const webComposeFile = path.join(this.stateDir, '.gmail_web_compose_state.json');
+      if (fs.existsSync(webComposeFile)) {
+        try { fs.unlinkSync(webComposeFile); } catch (_) {}
+      }
+
+      // Clear in-memory caches & re-initialize every Sidecar engine cleanly against wiped disk state
+      this.idempotencyCache.clear();
+      this.lastTestSendAt = 0;
+      this.diagLogs = [];
+      this._diagSeq = 0;
+
+      const opts = this._initOptions || {};
+      const defaultPaths = getSidecarPaths(opts.stateDir, { trustedTestMode: this.trustedTestMode });
+      this.ledger = new EmailSimulatorLedger({
+        ledgerFile: opts.ledgerFile || defaultPaths.ledgerFile,
+        ...(this.trustedTestMode && opts.fsImpl ? { fsImpl: opts.fsImpl } : {})
+      });
+      this.pipeline = new EmailProductionPipeline({
+        stateDir: this.stateDir,
+        trustedTestMode: this.trustedTestMode,
+        dnsResolver: this.trustedTestMode ? opts.dnsResolver : null,
+        providerTransport: this.trustedTestMode ? opts.providerTransport : null,
+        aiCopyProvider: this.trustedTestMode ? opts.aiCopyProvider : null
+      });
+      this.analytics = new CampaignAnalyticsEngine({
+        stateDir: this.stateDir,
+        trustedTestMode: this.trustedTestMode
+      });
+      this.gmailRunner = new GmailCampaignRunner({
+        stateDir: this.stateDir,
+        pipeline: this.pipeline,
+        analytics: this.analytics,
+        vault: this.gmailVault,
+        trustedTestMode: this.trustedTestMode,
+        fetchImpl: this.trustedTestMode ? opts.gmailFetchImpl : null,
+        syncFetchImpl: this.trustedTestMode ? opts.gmailSyncFetchImpl : null
+      });
+      this.gmailWebCompose = new GmailWebComposeEngine({
+        stateDir: this.stateDir,
+        pipeline: this.pipeline,
+        gmailRunner: this.gmailRunner,
+        trustedTestMode: this.trustedTestMode,
+        nowFn: this.trustedTestMode ? opts.gmailNowFn : null
+      });
+      if (preservedWebComposeAccounts.length > 0) {
+        this.gmailWebCompose.state.accounts = preservedWebComposeAccounts;
+        this.gmailWebCompose._saveState();
+        wipedFiles.push('.gmail_web_compose_state.json(queue+history cleared, accounts preserved)');
+      }
+      this.campaignStore = new EmailCampaignStore({
+        stateDir: this.stateDir,
+        trustedTestMode: this.trustedTestMode
+      });
+
+      const preservedConfigFiles = [
+        '.resend_api_key',
+        '.resend_webhook_secret',
+        '.ai_copy_api_key',
+        '.image_host_config.json',
+        '.unsubscribe_config.json',
+        '.unsubscribe_sync_token',
+        '.email_pipeline_hmac_secret',
+        '.gmail_oauth_client.dpapi.json',
+        '.gmail_accounts_vault.dpapi.json',
+        '.gmail_domain_config.json',
+        '.gmail_domain_caps.json',
+        ...(preserveUnsubscribes !== false ? ['.suppressed_recipient_hashes.json'] : [])
+      ].filter(f => fs.existsSync(path.join(this.stateDir, f)));
+
+      this._recordDiag('INFO', 'SIDECAR', 'GRAND_RESET_COMPLETE', {
+        wipedCount: wipedFiles.length,
+        preservedCount: preservedConfigFiles.length,
+        backupFolder: path.basename(backupDir),
+        preserveUnsubscribes: preserveUnsubscribes !== false
+      });
+
+      return {
+        ok: true,
+        statusCode: 200,
+        status: 'GRAND_RESET_COMPLETE',
+        wipedFiles,
+        wipedCount: wipedFiles.length,
+        backedUpCount: backedUpFiles.length,
+        backupFolder: path.basename(backupDir),
+        preservedConfigFiles,
+        preservedCount: preservedConfigFiles.length,
+        preservedWebComposeAccountCount: preservedWebComposeAccounts.length,
+        preserveUnsubscribes: preserveUnsubscribes !== false,
+        resetAt: new Date().toISOString(),
+        message: `✅ 그랜드 리셋 완료: 과거 캠페인·발송 기록 ${wipedFiles.length}개 초기화 (자동 백업: ${path.basename(backupDir)}) · API 키/OAuth/도메인/수신거부 등 설정 ${preservedConfigFiles.length}개 안전 보존됨.`
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        statusCode: 500,
+        reason: err?.code || 'GRAND_RESET_FAILED',
+        message: `그랜드 리셋 중 오류가 발생했습니다: ${err?.message || 'UNKNOWN_ERROR'}`
+      };
+    }
   }
 
   _redactDiagValue(val, depth = 0) {
@@ -104,6 +520,8 @@ class EmailTestSidecar {
       return val
         .replace(/re_[A-Za-z0-9_-]{8,}/g, 're_[REDACTED]')
         .replace(/AIza[A-Za-z0-9_-]{8,}/g, 'AIza[REDACTED]')
+        .replace(/ya29\.[A-Za-z0-9._-]{10,}/g, 'ya29.[REDACTED]')
+        .replace(/1\/\/[A-Za-z0-9._-]{10,}/g, '1//[REDACTED]')
         .replace(/gh[po]_[A-Za-z0-9_]{8,}/g, 'gh_[REDACTED]')
         .replace(/Bearer\s+[A-Za-z0-9._-]{10,}/gi, 'Bearer [REDACTED]')
         .replace(/([A-Za-z0-9._%+-]{1,2})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})/g, '$1***@$2')
@@ -522,12 +940,58 @@ class EmailTestSidecar {
         if (pathname === '/email/images/upload' && req.method === 'POST') {
           let raw = '';
           let tooLarge = false;
-          req.on('data', c => { raw += c; if (raw.length > 5242880) { tooLarge = true; req.destroy(); } });
+          req.on('data', c => { raw += c; if (raw.length > 6291456) { tooLarge = true; req.destroy(); } });
           req.on('end', async () => {
             if (tooLarge) return;
             try {
               const payload = raw ? JSON.parse(raw) : {};
               const out = await this.imageHost.uploadAndVerify(payload);
+              res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify(out));
+            } catch (err) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, status: 'ERROR', reason: 'INVALID_JSON', message: err.message }));
+            }
+          });
+          return;
+        }
+
+        if (pathname === '/email/images/list' && req.method === 'GET') {
+          (async () => {
+            try {
+              const limitParam = Number(urlObj.searchParams.get('limit') || 60);
+              const out = await this.imageHost.listUploadedImages({ limit: limitParam });
+              this._recordDiag(out.ok ? 'INFO' : 'WARN', 'IMAGE_HOST', 'LIST_UPLOADED_IMAGES', {
+                ok: Boolean(out.ok),
+                provider: out.provider || null,
+                count: Array.isArray(out.items) ? out.items.length : 0,
+                reason: out.reason || out.status || null
+              });
+              res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify(out));
+            } catch (err) {
+              res.writeHead(500, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, status: 'ERROR', reason: 'LIST_EXCEPTION', message: err.message, items: [] }));
+            }
+          })();
+          return;
+        }
+
+        if (pathname === '/email/images/delete' && req.method === 'POST') {
+          let raw = '';
+          let tooLarge = false;
+          req.on('data', c => { raw += c; if (raw.length > 16384) { tooLarge = true; req.destroy(); } });
+          req.on('end', async () => {
+            if (tooLarge) return;
+            try {
+              const payload = raw ? JSON.parse(raw) : {};
+              const out = await this.imageHost.deleteUploadedImage(payload);
+              this._recordDiag(out.ok ? 'INFO' : 'WARN', 'IMAGE_HOST', 'DELETE_UPLOADED_IMAGE', {
+                ok: Boolean(out.ok),
+                provider: out.provider || null,
+                relPath: out.relPath || null,
+                reason: out.reason || out.status || null
+              });
               res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
               res.end(JSON.stringify(out));
             } catch (err) {
@@ -607,8 +1071,9 @@ class EmailTestSidecar {
             ownerExplicitApproval: true,
             publicUnsubscribeHttpsVerified: publicHttpsVerified
           });
+          const workerRuntime = this._sanitizeRuntimeInspection(this.pipeline.inspectInterruptedRun({ maxAutoResumeAgeMs: this.autoResumeMaxAgeMs }));
           res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(pf));
+          res.end(JSON.stringify({ ...pf, workerRuntime }));
           return;
         }
 
@@ -633,6 +1098,34 @@ class EmailTestSidecar {
             } catch (err) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ ok: false, status: 'ERROR', reason: 'INVALID_JSON', message: err.message }));
+            }
+          });
+          return;
+        }
+
+        if (pathname === '/email/campaigns/saved' && req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(this.campaignStore.listCampaigns()));
+          return;
+        }
+
+        if ((pathname === '/email/campaigns/saved/save' || pathname === '/email/campaigns/saved/delete') && req.method === 'POST') {
+          let raw = '';
+          let tooLarge = false;
+          req.on('data', c => { raw += c; if (raw.length > 2097152) { tooLarge = true; req.destroy(); } });
+          req.on('end', () => {
+            if (tooLarge) return;
+            try {
+              const payload = raw ? JSON.parse(raw) : {};
+              const out = pathname === '/email/campaigns/saved/save'
+                ? this.campaignStore.saveCampaign(payload)
+                : this.campaignStore.deleteCampaign(payload.id);
+              this._recordDiag(out.ok ? 'INFO' : 'WARN', 'CAMPAIGN_STORE', pathname.endsWith('/save') ? 'SAVE' : 'DELETE', { ok: out.ok, count: out.count || 0, reason: out.reason || null });
+              res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify(out));
+            } catch (err) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, reason: err?.message || 'CAMPAIGN_STORE_EXCEPTION' }));
             }
           });
           return;
@@ -674,10 +1167,21 @@ class EmailTestSidecar {
           }
           if (sub === 'progress') {
             const prog = this.analytics.getCampaignProgress(campaignId);
+            const rt = this._sanitizeRuntimeInspection(this.pipeline.inspectInterruptedRun({ maxAutoResumeAgeMs: this.autoResumeMaxAgeMs }));
+            const sameCamp = !campaignId || campaignId === 'default' || campaignId === (rt?.campaignId || 'default');
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({
               ...prog,
               queueRunning: Boolean(this.pipeline._queueRunning),
+              workerState: sameCamp && rt ? rt.workerState : (prog.stopped ? 'STOPPED' : (prog.finishedAt ? 'FINISHED' : ((prog.remainingToSubmit || 0) > 0 ? (prog.startedAt ? 'INTERRUPTED' : 'READY') : 'IDLE'))),
+              interrupted: Boolean(sameCamp && rt ? rt.interrupted : (!this.pipeline._queueRunning && !prog.stopped && !prog.finishedAt && Boolean(prog.startedAt) && (prog.remainingToSubmit || 0) > 0)),
+              interruptedReason: sameCamp && rt ? rt.interruptedReason : null,
+              resumableFromCheckpoint: Boolean(sameCamp && rt && rt.resumableFromCheckpoint),
+              checkpointCampaignId: rt ? rt.checkpointCampaignId : null,
+              checkpointAgeMs: sameCamp && rt ? rt.checkpointAgeMs : null,
+              lastHeartbeatAt: sameCamp && rt ? rt.lastHeartbeatAt : null,
+              sidecarPid: process.pid,
+              lastAutoResumeStatus: this.pipeline.lastAutoResumeStatus || null,
               lastRunResult: this.pipeline.lastRunResult || null
             }));
             return;
@@ -808,6 +1312,13 @@ class EmailTestSidecar {
                 replyTo: p.replyTo || '',
                 html: String(p.html || ''),
                 text: String(p.text || ''),
+                physicalAddress: String(p.physicalAddress || ''),
+                autoSpamPrevention: p.autoSpamPrevention === true,
+                autoAlignReplyTo: p.autoAlignReplyTo === true,
+                ownerApprovedBrand: p.ownerApprovedBrand === true,
+                authorizedReplyTo: p.authorizedReplyTo === true,
+                preferLightweightHtml: p.preferLightweightHtml === true,
+                blockHighRiskSpam: p.blockHighRiskSpam === true,
                 baseUrl: publicUnsubBase,
                 hasResendKey: Boolean(resolvedKey),
                 apiKey: (!this.trustedTestMode && resolvedKey) ? resolvedKey : (p.apiKey || null),
@@ -921,6 +1432,84 @@ class EmailTestSidecar {
                 res.end(JSON.stringify({ ok: false, status: 'BLOCKED', reason: replyRes.reason }));
                 return;
               }
+              let effectiveFromRes = fromRes;
+              let effectiveReplyTo = replyRes.replyTo || '';
+              let optSubjectIn = String(payload.subject || `${fromRes.displayName} · Test Email`).trim().slice(0, 200);
+              let optHtmlIn = String(payload.html || `<p>${fromRes.displayName} Real Test Verification</p>`);
+              let optTextIn = String(payload.text || `${fromRes.displayName} Real Test Verification`);
+              let realTestSpamOpt = null;
+              if (payload.autoSpamPrevention === true) {
+                const unsubCfgPre = this.pipeline.getUnsubscribePublicConfig();
+                const supPre = this.gmailRunner.buildCrossProviderSuppressionIndex();
+                const resOpt = optimizeAndScoreEmailMessage({
+                  provider: 'RESEND',
+                  from: 'noreply@vivpr.pro',
+                  displayName: fromRes.displayName,
+                  replyTo: effectiveReplyTo,
+                  subject: optSubjectIn,
+                  preheader: String(payload.preheader || ''),
+                  html: optHtmlIn,
+                  text: optTextIn,
+                  link: String(payload.link || ''),
+                  physicalAddress: String(payload.physicalAddress || ''),
+                  publicUnsubBase: String(unsubCfgPre?.publicBaseUrl || 'https://unsubscribe.vivpr.pro'),
+                  suppressedCount: Number(supPre?.stats?.mergedHashSuppressedCount || 0),
+                  historicalBounceRatePct: Number(supPre?.stats?.historicalBounceRatePct || 0),
+                  autoOptimize: true,
+                  autoAlignReplyTo: payload.autoAlignReplyTo === true,
+                  ownerApprovedBrand: payload.ownerApprovedBrand === true,
+                  authorizedReplyTo: payload.authorizedReplyTo === true,
+                  preferLightweightHtml: payload.preferLightweightHtml === true
+                });
+                if (resOpt.blocked && resOpt.reason === 'INVALID_HEADER_INJECTION') {
+                  res.writeHead(400, { 'Content-Type': 'application/json' });
+                  res.end(JSON.stringify({ ok: false, status: 'BLOCKED', reason: 'INVALID_HEADER_INJECTION' }));
+                  return;
+                }
+                realTestSpamOpt = {
+                  provider: 'RESEND',
+                  riskScore: resOpt.riskScore,
+                  grade: resOpt.grade,
+                  autoFixesApplied: resOpt.autoFixesApplied,
+                  signals: resOpt.signals,
+                  recommendations: resOpt.recommendations,
+                  honestDisclaimer: resOpt.honestDisclaimer
+                };
+                if (payload.blockHighRiskSpam === true && resOpt.grade === 'HIGH_RISK') {
+                  this._recordDiag('WARN', 'REAL_TEST', 'BLOCKED_HIGH_SPAM_RISK', { riskScore: resOpt.riskScore });
+                  res.writeHead(409, { 'Content-Type': 'application/json' });
+                  res.end(JSON.stringify({
+                    ok: false,
+                    status: 'BLOCKED',
+                    reason: 'HIGH_SPAM_RISK_BLOCKED',
+                    spamOptimization: realTestSpamOpt,
+                    detail: `스팸 위험도 ${resOpt.riskScore}/100 (HIGH_RISK) 감지 — 체크리스트에서 위험 항목을 조정한 뒤 다시 시도하세요.`
+                  }));
+                  return;
+                }
+                if (resOpt.optimized.displayName) {
+                  const reFrom = validateAndFormatSenderFrom({
+                    displayName: resOpt.optimized.displayName,
+                    fallbackBusinessNames: ['vivpr.pro'],
+                    verifiedEmail: 'noreply@vivpr.pro'
+                  });
+                  if (reFrom.ok) effectiveFromRes = reFrom;
+                }
+                effectiveReplyTo = resOpt.optimized.replyTo || '';
+                optSubjectIn = (resOpt.optimized.subject || optSubjectIn).slice(0, 200);
+                optHtmlIn = resOpt.optimized.html || optHtmlIn;
+                optTextIn = resOpt.optimized.text || optTextIn;
+                const cleanAddr = String(payload.physicalAddress || '').trim();
+                if (cleanAddr.length >= 6) {
+                  if (!optHtmlIn.includes(cleanAddr)) {
+                    const escAddr = cleanAddr.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                    optHtmlIn = `${optHtmlIn}\n<p style="font-size:11px;color:#64748b;margin-top:12px;">${escAddr}</p>`;
+                  }
+                  if (!optTextIn.includes(cleanAddr)) {
+                    optTextIn = `${optTextIn}\n\n${cleanAddr}`;
+                  }
+                }
+              }
               const resolvedKey = this.resolveResendApiKey();
               if (!resolvedKey) {
                 res.writeHead(503, { 'Content-Type': 'application/json' });
@@ -930,8 +1519,18 @@ class EmailTestSidecar {
               const unsubCfg = this.pipeline.getUnsubscribePublicConfig();
               const publicUnsubBase = String(unsubCfg?.publicBaseUrl || '').trim();
               if (!/^https:\/\/(?!127\.0\.0\.1|localhost\b)[a-z0-9.-]+\.[a-z]{2,}/i.test(publicUnsubBase)) {
+                this._recordDiag('WARN', 'REAL_TEST', 'BLOCKED_PUBLIC_HTTPS_UNSUBSCRIBE_REQUIRED', {
+                  unsubReason: unsubCfg?.reason || null,
+                  unsubStatus: unsubCfg?.status || null
+                });
                 res.writeHead(409, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: false, status: 'BLOCKED', reason: 'PUBLIC_HTTPS_UNSUBSCRIBE_REQUIRED' }));
+                res.end(JSON.stringify({
+                  ok: false,
+                  status: 'BLOCKED',
+                  reason: 'PUBLIC_HTTPS_UNSUBSCRIBE_REQUIRED',
+                  detail: unsubCfg?.reason || null,
+                  message: unsubCfg?.message || '공개 HTTPS 구독 취소 기본 URL 설정(.unsubscribe_config.json)이 없거나 NTFS ACL 검증에 실패했습니다. Email Studio 좌측 [⚙️ 공개 구독 취소 HTTPS 기본 URL 설정]에서 https://unsubscribe.vivpr.pro 를 다시 저장하거나 RC43 업데이트를 적용하세요.'
+                }));
                 return;
               }
               const syncTokenPath = path.join(this.stateDir, '.unsubscribe_sync_token');
@@ -1032,14 +1631,14 @@ class EmailTestSidecar {
               }
 
               const idempotencyKey = String(payload.idempotencyKey || `xpider_realtest_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`).slice(0, 128);
-              const subject = String(payload.subject || `${fromRes.displayName} · Test Email`).trim().slice(0, 200);
-              const rawHtml = String(payload.html || `<p>${fromRes.displayName} Real Test Verification</p>`);
-              const rawText = String(payload.text || `${fromRes.displayName} Real Test Verification`);
+              const subject = optSubjectIn;
+              const rawHtml = optHtmlIn;
+              const rawText = optTextIn;
               const unsubFooterHtml = `<hr style="border:none;border-top:1px solid #ddd;margin:20px 0;" /><p style="font-size:12px;color:#555;">To unsubscribe: <a href="${unsub.url}">Unsubscribe</a></p>`;
               const finalHtml = rawHtml.includes(unsub.url) ? rawHtml : `${rawHtml}\n${unsubFooterHtml}`;
               const finalText = rawText.includes(unsub.url) ? rawText : `${rawText}\n\nUnsubscribe: ${unsub.url}`;
 
-              this.pipeline._appendAudit({ type: 'REAL_TEST_SEND_STARTED', campaignId, idempotencyKey, fromDisplayName: fromRes.displayName });
+              this.pipeline._appendAudit({ type: 'REAL_TEST_SEND_STARTED', campaignId, idempotencyKey, fromDisplayName: effectiveFromRes.displayName });
               const resendT0 = Date.now();
               let sendResp = null;
               try {
@@ -1051,12 +1650,12 @@ class EmailTestSidecar {
                     'Idempotency-Key': idempotencyKey
                   },
                   body: JSON.stringify({
-                    from: fromRes.from,
+                    from: effectiveFromRes.from,
                     to: [recipient],
                     subject,
                     html: finalHtml,
                     text: finalText,
-                    ...(replyRes.replyTo ? { reply_to: replyRes.replyTo } : {}),
+                    ...(effectiveReplyTo ? { reply_to: effectiveReplyTo } : {}),
                     headers: unsub.headers
                   }),
                   ...(typeof AbortSignal?.timeout === 'function' ? { signal: AbortSignal.timeout(20000) } : {})
@@ -1083,8 +1682,8 @@ class EmailTestSidecar {
                 res.end(JSON.stringify({ ok: false, status: 'FAILED', reason: sendBody.message || `RESEND_HTTP_${sendResp.status}`, stepTimings }));
                 return;
               }
-              this.pipeline._appendAudit({ type: 'REAL_TEST_SEND_ACCEPTED', campaignId, idempotencyKey, providerMessageId: sendBody.id, fromDisplayName: fromRes.displayName });
-              this._recordDiag('INFO', 'REAL_TEST', 'ACCEPTED', { providerMessageId: sendBody.id, fromDisplayName: fromRes.displayName, hasReplyTo: Boolean(replyRes.replyTo), stepTimings });
+              this.pipeline._appendAudit({ type: 'REAL_TEST_SEND_ACCEPTED', campaignId, idempotencyKey, providerMessageId: sendBody.id, fromDisplayName: effectiveFromRes.displayName });
+              this._recordDiag('INFO', 'REAL_TEST', 'ACCEPTED', { providerMessageId: sendBody.id, fromDisplayName: effectiveFromRes.displayName, hasReplyTo: Boolean(effectiveReplyTo), stepTimings });
               res.writeHead(200, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({
                 ok: true,
@@ -1092,10 +1691,11 @@ class EmailTestSidecar {
                 deliveryState: 'ACCEPTED',
                 providerMessageId: sendBody.id,
                 idempotencyKey,
-                fromHeader: fromRes.from,
-                senderDisplayName: fromRes.displayName,
-                replyTo: replyRes.replyTo || null,
+                fromHeader: effectiveFromRes.from,
+                senderDisplayName: effectiveFromRes.displayName,
+                replyTo: effectiveReplyTo || null,
                 maskedRecipient,
+                ...(realTestSpamOpt ? { spamOptimization: realTestSpamOpt } : {}),
                 stepTimings,
                 note: 'ACCEPTED는 Resend 서버 접수 상태이며, 실제 수신함 도착(DELIVERED) 여부는 상태 조회로 확인하세요.'
               }));
@@ -1108,7 +1708,7 @@ class EmailTestSidecar {
           return;
         }
 
-        if ((pathname === '/email/production/import' || pathname === '/email/production/queue/run' || pathname === '/email/production/queue/stop') && req.method === 'POST') {
+        if ((pathname === '/email/production/import' || pathname === '/email/production/queue/run' || pathname === '/email/production/queue/stop' || pathname === '/email/production/queue/resume') && req.method === 'POST') {
           let raw = '';
           let tooLarge = false;
           req.on('data', c => { raw += c; if (raw.length > 10485760) { tooLarge = true; req.destroy(); } });
@@ -1138,6 +1738,12 @@ class EmailTestSidecar {
                 this._recordDiag('INFO', 'PROD_QUEUE', 'QUEUE_STOPPED', { counts: out?.counts || null });
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ ok: true, status: 'STOPPED', summary: out }));
+                return;
+              }
+              if (pathname === '/email/production/queue/resume') {
+                const out = await this.resumeInterruptedQueue({ trigger: 'MANUAL_RESUME' });
+                res.writeHead(out.statusCode || (out.ok ? (out.status === 'STARTED' ? 202 : 200) : 409), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
                 return;
               }
               if (pathname === '/email/production/queue/run') {
@@ -1187,6 +1793,384 @@ class EmailTestSidecar {
                 error: msg,
                 timestamp: new Date().toISOString()
               }));
+            }
+          });
+          return;
+        }
+
+        if (pathname === '/email/deliverability/optimize' && req.method === 'POST') {
+          let raw = '';
+          let tooLarge = false;
+          req.on('data', c => { raw += c; if (raw.length > 2097152) { tooLarge = true; req.destroy(); } });
+          req.on('end', () => {
+            if (tooLarge) return;
+            try {
+              const payload = raw ? JSON.parse(raw) : {};
+              const provider = String(payload.provider || 'RESEND').toUpperCase() === 'GMAIL' ? 'GMAIL' : 'RESEND';
+              let optimization;
+              if (provider === 'GMAIL') {
+                optimization = this.gmailRunner.previewDeliverabilityOptimization(payload);
+              } else {
+                const unsubCfg = this.pipeline.getUnsubscribePublicConfig();
+                const supIdx = this.gmailRunner.buildCrossProviderSuppressionIndex();
+                optimization = optimizeAndScoreEmailMessage({
+                  provider: 'RESEND',
+                  from: 'noreply@vivpr.pro',
+                  displayName: String(payload.displayName || payload.senderDisplayName || payload.company || payload.brand || 'vivpr.pro'),
+                  replyTo: String(payload.replyTo || ''),
+                  subject: String(payload.subject || ''),
+                  preheader: String(payload.preheader || ''),
+                  html: String(payload.html || ''),
+                  text: String(payload.text || ''),
+                  link: String(payload.link || ''),
+                  physicalAddress: String(payload.physicalAddress || ''),
+                  publicUnsubBase: String(unsubCfg?.publicBaseUrl || 'https://unsubscribe.vivpr.pro'),
+                  suppressedCount: Number(supIdx?.stats?.mergedHashSuppressedCount || 0),
+                  historicalBounceRatePct: Number(supIdx?.stats?.historicalBounceRatePct || 0),
+                  hygieneChecked: Boolean(this.pipeline?.lastPreflightAt),
+                  autoOptimize: payload.autoOptimize !== false,
+                  autoAlignReplyTo: payload.autoAlignReplyTo === true,
+                  ownerApprovedBrand: payload.ownerApprovedBrand === true,
+                  authorizedReplyTo: payload.authorizedReplyTo === true,
+                  preferLightweightHtml: payload.preferLightweightHtml === true,
+                  embedInlineImages: payload.embedInlineImages !== false,
+                  mimeContentMode: payload.mimeContentMode || 'MULTIPART_HTML'
+                });
+              }
+              if (optimization && optimization.blocked && optimization.reason === 'INVALID_HEADER_INJECTION') {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, status: 'BLOCKED', reason: 'INVALID_HEADER_INJECTION' }));
+                return;
+              }
+              this._recordDiag('INFO', 'EMAIL_SPAM_OPT', `${provider}_${optimization.grade || 'CHECKED'}`, {
+                provider,
+                riskScore: optimization.riskScore,
+                autoFixes: optimization.autoFixesApplied?.length || 0
+              });
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: true, provider, optimization }));
+            } catch (err) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, error: err?.message || 'DELIVERABILITY_OPTIMIZE_EXCEPTION' }));
+            }
+          });
+          return;
+        }
+
+        if (pathname === '/email/gmail/status' && req.method === 'GET') {
+          const supIdx = this.gmailRunner.buildCrossProviderSuppressionIndex();
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            ok: true,
+            provider: 'GMAIL',
+            oauthClient: this.gmailVault.getOAuthClientStatus(),
+            accounts: this.gmailVault.listAccountsSafe(),
+            usage24h: this.gmailVault.getRolling24hUsage(),
+            hygiene: supIdx.stats,
+            queueSummary: this.gmailRunner.summarizeQueue(),
+            dashboard: this.gmailRunner.getTrueDashboard(),
+            domainConfig: this.gmailRunner.getGmailDomainConfig(),
+            activeResendCampaign: this.gmailRunner.hasActiveResendCampaign(),
+            lastRunResult: this.gmailRunner.lastRunResult || null,
+            complianceNotice: 'Gmail API 200 응답은 GMAIL_API_ACCEPTED만 의미하며 전달(DELIVERED)·수신함 도착(INBOX)·열람(OPENED)이나 계정 정지 면제를 보장하지 않습니다. 한도/차단 시 타 계정으로 자동 전환하지 않고 전체 캠페인이 일시 중지됩니다.'
+          }));
+          return;
+        }
+
+        if (pathname === '/email/gmail/dashboard' && req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            ok: true,
+            provider: 'GMAIL',
+            dashboard: this.gmailRunner.getTrueDashboard(),
+            activeResendCampaign: this.gmailRunner.hasActiveResendCampaign()
+          }));
+          return;
+        }
+
+        if (pathname === '/email/gmail/domain-config' && req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            ok: true,
+            config: this.gmailRunner.getGmailDomainConfig()
+          }));
+          return;
+        }
+
+        if (pathname === '/email/gmail/web-compose/status' && req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(this.gmailWebCompose.getStatus()));
+          return;
+        }
+
+        if (pathname.startsWith('/email/gmail/') && req.method === 'POST') {
+          let raw = '';
+          let tooLarge = false;
+          req.on('data', c => { raw += c; if (raw.length > 10485760) { tooLarge = true; req.destroy(); } });
+          req.on('end', async () => {
+            if (tooLarge) return;
+            try {
+              const payload = raw ? JSON.parse(raw) : {};
+              if (pathname === '/email/gmail/oauth/client-config') {
+                const out = this.gmailVault.saveOAuthClientConfig(payload);
+                this._recordDiag(out.ok ? 'INFO' : 'WARN', 'GMAIL_OAUTH', 'CLIENT_CONFIG', { ok: out.ok, reason: out.reason || null });
+                res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return;
+              }
+              if (pathname === '/email/gmail/oauth/start') {
+                const out = await this.gmailVault.startOAuthPkceFlow(payload);
+                this._recordDiag(out.ok ? 'INFO' : 'WARN', 'GMAIL_OAUTH', 'START_PKCE', { ok: out.ok, reason: out.reason || null });
+                res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return;
+              }
+              if (pathname === '/email/gmail/accounts/update') {
+                const out = this.gmailVault.updateAccountSettings(payload);
+                this._recordDiag(out.ok ? 'INFO' : 'WARN', 'GMAIL_ACCT', 'UPDATE', { ok: out.ok, reason: out.reason || null });
+                res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return;
+              }
+              if (pathname === '/email/gmail/accounts/disconnect') {
+                const out = await this.gmailVault.disconnectAccount(payload.accountId);
+                this._recordDiag(out.ok ? 'INFO' : 'WARN', 'GMAIL_ACCT', 'DISCONNECT', { ok: out.ok, reason: out.reason || null });
+                res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return;
+              }
+              if (pathname === '/email/gmail/self-test-send') {
+                const out = await this.gmailRunner.sendGmailSelfTest({
+                  ...payload,
+                  ownerExplicitApproval: true
+                });
+                this._recordDiag(out.ok ? 'INFO' : 'WARN', 'GMAIL_SEND', 'SELF_TEST', { ok: out.ok, status: out.status, reason: out.reason || null });
+                res.writeHead(out.statusCode || (out.ok ? 200 : 409), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return;
+              }
+              if (pathname === '/email/gmail/queue/prepare') {
+                const out = this.gmailRunner.prepareGmailQueue(payload);
+                this._recordDiag(out.ok ? 'INFO' : 'WARN', 'GMAIL_QUEUE', 'PREPARE', { ok: out.ok, reason: out.reason || null, ready: out?.summary?.counts?.PENDING || 0 });
+                res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return;
+              }
+              if (pathname === '/email/gmail/queue/run') {
+                const runArgs = { ...payload, ownerExplicitApproval: true };
+                const out = payload.background === true
+                  ? this.gmailRunner.startGmailQueueBackground(runArgs)
+                  : await this.gmailRunner.runGmailQueue(runArgs);
+                this._recordDiag(out.ok ? 'INFO' : 'WARN', 'GMAIL_QUEUE', out.status || 'RUN', { ok: out.ok, reason: out.reason || out.stopReason || null, acceptedInThisRun: out.acceptedInThisRun || 0 });
+                res.writeHead(out.statusCode || (out.ok ? 200 : 409), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return;
+              }
+              if (pathname === '/email/gmail/hygiene/check') {
+                const report = await this.gmailRunner.checkDeliverabilityHygiene(payload);
+                this._recordDiag(report.ok ? 'INFO' : 'WARN', 'GMAIL_HYGIENE', report.status || 'CHECKED', { blockers: report.blockers.length, warnings: report.warnings.length });
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, hygiene: report, dashboard: this.gmailRunner.getTrueDashboard() }));
+                return;
+              }
+              if (pathname === '/email/gmail/deliverability/optimize') {
+                const optimization = this.gmailRunner.previewDeliverabilityOptimization(payload);
+                this._recordDiag('INFO', 'GMAIL_SPAM_OPT', optimization.grade || 'CHECKED', { riskScore: optimization.riskScore, autoFixes: optimization.autoFixesApplied.length });
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, provider: 'GMAIL', optimization }));
+                return;
+              }
+              if (pathname === '/email/gmail/domain-config') {
+                const out = this.gmailRunner.saveGmailDomainConfig(payload);
+                this._recordDiag(out.ok ? 'INFO' : 'WARN', 'GMAIL_DOMAIN', 'SAVE_CONFIG', { ok: out.ok, brandDomain: out?.config?.brandDomain || null, reason: out.reason || null });
+                res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return;
+              }
+              if (pathname === '/email/gmail/domain-config/check') {
+                const report = await this.gmailRunner.checkGmailDomainAlignment(payload);
+                this._recordDiag('INFO', 'GMAIL_DOMAIN', 'CHECK_ALIGNMENT', { brandDomain: report.brandDomain, dmarc: report.dmarc?.status, unsubHealth: report.unsubscribeHealth?.status });
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, alignment: report }));
+                return;
+              }
+              if (pathname === '/email/gmail/web-compose/accounts/save') {
+                const out = this.gmailWebCompose.addOrUpdateAccount(payload);
+                this._recordDiag(out.ok ? 'INFO' : 'WARN', 'GMAIL_WEB_COMPOSE', 'ACCOUNT_SAVE', { ok: out.ok, count: out.accounts?.length || 0, reason: out.reason || null });
+                res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return;
+              }
+              if (pathname === '/email/gmail/web-compose/accounts/delete') {
+                const out = this.gmailWebCompose.removeAccount(payload.accountId);
+                this._recordDiag(out.ok ? 'INFO' : 'WARN', 'GMAIL_WEB_COMPOSE', 'ACCOUNT_DELETE', { ok: out.ok, removed: out.removed });
+                res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return;
+              }
+              if (pathname === '/email/gmail/web-compose/queue/prepare') {
+                const out = this.gmailWebCompose.prepareWebComposeQueue(payload);
+                this._recordDiag(out.ok ? 'INFO' : 'WARN', 'GMAIL_WEB_COMPOSE', 'QUEUE_PREPARE', { ok: out.ok, pending: out?.status?.queue?.counts?.PENDING || 0, reason: out.reason || null });
+                res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return;
+              }
+              if (pathname === '/email/gmail/web-compose/queue/next') {
+                const out = await this.gmailWebCompose.issueNextComposeBatch(payload);
+                this._recordDiag(out.ok ? 'INFO' : 'WARN', 'GMAIL_WEB_COMPOSE', 'ISSUE_BATCH', { ok: out.ok, issued: out.issued?.length || 0, reason: out.reason || null });
+                res.writeHead(out.statusCode || (out.ok ? 200 : 409), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return;
+              }
+              if (pathname === '/email/gmail/web-compose/queue/mark') {
+                const out = this.gmailWebCompose.markComposeItemResult(payload);
+                this._recordDiag(out.ok ? 'INFO' : 'WARN', 'GMAIL_WEB_COMPOSE', 'MARK_ITEM', { ok: out.ok, result: payload.result || null });
+                res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return;
+              }
+              if (pathname === '/email/gmail/web-compose/queue/pause') {
+                const out = this.gmailWebCompose.setPaused(payload);
+                this._recordDiag('INFO', 'GMAIL_WEB_COMPOSE', payload.paused === false ? 'RESUME' : 'PAUSE', { reason: payload.reason || null });
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return;
+              }
+              if (pathname === '/email/gmail/web-compose/queue/remove') {
+                const out = this.gmailWebCompose.removeQueueEntry(payload);
+                this._recordDiag(out.ok ? 'INFO' : 'WARN', 'GMAIL_WEB_COMPOSE', 'QUEUE_ENTRY_REMOVE', { ok: out.ok, removed: Boolean(out.removed) });
+                res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return;
+              }
+              if (pathname === '/email/gmail/web-compose/history/reset') {
+                const out = this.gmailWebCompose.resetMasterHistory(payload);
+                this._recordDiag(out.ok ? 'INFO' : 'WARN', 'GMAIL_WEB_COMPOSE', 'MASTER_HISTORY_RESET', { ok: out.ok, clearedSentKeys: out.clearedSentKeys || 0, clearedQuotaEvents: out.clearedQuotaEvents || 0 });
+                res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return;
+              }
+              if (pathname === '/email/gmail/queue/stop') {
+                const summary = this.gmailRunner.stopQueue(payload.reason || 'OWNER_STOPPED');
+                this._recordDiag('INFO', 'GMAIL_QUEUE', 'STOPPED', { counts: summary.counts });
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, status: 'STOPPED', summary, dashboard: this.gmailRunner.getTrueDashboard() }));
+                return;
+              }
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, error: 'GMAIL_ENDPOINT_NOT_FOUND' }));
+            } catch (err) {
+              this._recordDiag('ERROR', 'GMAIL', 'EXCEPTION', { error: err?.code || err?.message || 'UNKNOWN' });
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, status: 'BLOCKED', reason: err?.code || 'GMAIL_EXCEPTION', error: err?.message || 'GMAIL_EXCEPTION' }));
+            }
+          });
+          return;
+        }
+
+        if (pathname === '/email/grand-reset' && req.method === 'POST') {
+          let raw = '';
+          let tooLarge = false;
+          req.on('data', chunk => {
+            raw += chunk;
+            if (raw.length > 8192) {
+              tooLarge = true;
+              req.destroy();
+            }
+          });
+          req.on('end', () => {
+            if (tooLarge) return;
+            try {
+              const payload = raw ? JSON.parse(raw) : {};
+              const out = this.grandResetAllHistory({
+                confirmGrandReset: payload.confirmGrandReset === true,
+                clearSavedCampaigns: payload.clearSavedCampaigns !== false,
+                preserveUnsubscribes: payload.preserveUnsubscribes !== false
+              });
+              res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify(out));
+            } catch (err) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, reason: 'GRAND_RESET_EXCEPTION', message: err?.message || 'GRAND_RESET_EXCEPTION' }));
+            }
+          });
+          return;
+        }
+
+        if (pathname === '/app/update/current' && req.method === 'GET') {
+          const current = this.appUpdater.getCurrentVersionInfo();
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, statusCode: 200, current }));
+          return;
+        }
+
+        if (pathname === '/app/update/check' && req.method === 'GET') {
+          this.appUpdater.checkForUpdates({ includePrereleases: true }).then((out) => {
+            this._recordDiag(out.ok ? 'INFO' : 'WARN', 'APP_UPDATER', 'CHECK', {
+              ok: out.ok,
+              updateAvailable: Boolean(out.updateAvailable),
+              currentCommit: out.current?.commitShort || null,
+              latestTag: out.latest?.tagName || null,
+              reason: out.reason || null
+            });
+            res.writeHead(out.statusCode || (out.ok ? 200 : 502), { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(out));
+          }).catch((err) => {
+            res.writeHead(502, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, reason: 'UPDATE_CHECK_EXCEPTION', message: err?.message || 'UPDATE_CHECK_EXCEPTION' }));
+          });
+          return;
+        }
+
+        if (pathname === '/app/update/install' && req.method === 'POST') {
+          let raw = '';
+          let tooLarge = false;
+          req.on('data', chunk => {
+            raw += chunk;
+            if (raw.length > 16384) {
+              tooLarge = true;
+              req.destroy();
+            }
+          });
+          req.on('end', async () => {
+            if (tooLarge) return;
+            try {
+              const payload = raw ? JSON.parse(raw) : {};
+              const resendActive = Boolean(this.pipeline && this.pipeline._queueRunning);
+              const gmailActive = Boolean(this.gmailRunner && this.gmailRunner._queueRunning);
+              if ((resendActive || gmailActive) && payload.forceDuringActiveSend !== true) {
+                const rem = resendActive
+                  ? Number(this.pipeline.summarizeQueue()?.counts?.PENDING || 0)
+                  : Number(this.gmailRunner.summarizeQueue()?.counts?.PENDING || 0);
+                this._recordDiag('WARN', 'APP_UPDATER', 'INSTALL_BLOCKED_ACTIVE_SEND', { resendActive, gmailActive, remainingPending: rem });
+                res.writeHead(409, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({
+                  ok: false,
+                  statusCode: 409,
+                  status: 'BLOCKED',
+                  reason: 'UPDATE_BLOCKED_ACTIVE_EMAIL_SEND',
+                  remainingPending: rem,
+                  message: `현재 이메일 대량 발송이 진행 중입니다 (잔여 ${rem}건). 발송이 완료되거나 [⏹️ 운영 큐 중지] 후 업데이트를 설치하세요.`
+                }));
+                return;
+              }
+              const out = await this.appUpdater.downloadAndInstallUpdate({
+                confirmInstall: payload.confirmInstall === true,
+                tagName: typeof payload.tagName === 'string' ? payload.tagName : '',
+                launchSilent: payload.launchSilent !== false,
+                dryRun: Boolean(this.trustedTestMode && payload.dryRun === true)
+              });
+              this._recordDiag(out.ok ? 'INFO' : 'WARN', 'APP_UPDATER', 'INSTALL', {
+                ok: out.ok,
+                status: out.status || null,
+                tagName: out.tagName || null,
+                reason: out.reason || null
+              });
+              res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify(out));
+            } catch (err) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, reason: 'UPDATE_INSTALL_EXCEPTION', message: err?.message || 'UPDATE_INSTALL_EXCEPTION' }));
             }
           });
           return;
@@ -1655,13 +2639,23 @@ class EmailTestSidecar {
       this.server.once('error', reject);
       this.server.listen(this.port, this.host, () => {
         this._writePidFile();
+        try { this._scheduleAutoResumeIfInterrupted(); } catch (_) {}
         resolve(this.server);
       });
     });
   }
 
-  stop() {
+  async stop() {
+    if (this._autoResumeTimer) {
+      clearTimeout(this._autoResumeTimer);
+      this._autoResumeTimer = null;
+    }
+    if (this.pipeline && this.pipeline._queueRunning) {
+      this.pipeline.requestGracefulPauseForShutdown();
+      await this.pipeline.waitForIdle(3000);
+    }
     return new Promise(resolve => {
+      try { if (this.gmailVault) this.gmailVault.closeAllOAuthServers(); } catch (_) {}
       this._removePidFile();
       if (!this.server) return resolve();
       this.server.close(() => resolve());

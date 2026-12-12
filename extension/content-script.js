@@ -5068,23 +5068,37 @@
 
         const holdModeLabel = (holdOptions && holdOptions.mode === 'SEMI_AUTO') ? 'SEMI_AUTO' : 'MANUAL';
         const holdReasonCode = (holdOptions && holdOptions.holdReasonCode) || (holdModeLabel === 'MANUAL' ? 'MANUAL_MODE_OPERATOR_SUBMIT' : (validationReasonStr || 'SEMI_AUTO_HOLD'));
+        const hostLabel = (typeof window !== 'undefined' && window.location && window.location.hostname) ? window.location.hostname : initialHoldUrl;
+        const fieldCount = (frozenSnapshot instanceof Map) ? frozenSnapshot.size : Object.keys(frozenSnapshot || {}).length;
+        const isSemiAuto = Boolean(holdOptions && holdOptions.mode === 'SEMI_AUTO');
+        const isCrossOrigin = validationReasonStr === 'EXTERNAL_CROSS_ORIGIN_FORM';
+        const isNoForm = validationReasonStr === 'NO_ACCESSIBLE_INQUIRY_FORM' || !form;
+        const isUnavailable = fieldCount === 0 || isCrossOrigin || isNoForm;
 
         if (sendFn && !(holdOptions && holdOptions.suppressInitialHoldSignal)) {
             try {
                 sendFn({
                     action: 'MANUAL_MODE_HOLD',
                     url: initialHoldUrl,
+                    hostLabel,
+                    fieldCount,
                     challengeStatus: challengeStatusStr,
                     validationFailed: isValidationHold,
                     validationReason: validationReasonStr,
                     unresolvedFields: unresolvedFieldsArr,
                     holdMode: holdModeLabel,
-                    holdReasonCode
+                    holdReasonCode,
+                    isCrossOrigin,
+                    isNoForm,
+                    isUnavailable,
+                    retryCount: 0,
+                    maxRetries: 3,
+                    uiTarget: 'SIDE_PANEL'
                 }, () => { });
             } catch (_) { }
         }
 
-        logDev(`🖐️ [${holdModeLabel === 'SEMI_AUTO' ? 'SEMI_AUTO_HOLD' : 'MANUAL_MODE_HOLD'}] mode=${holdModeLabel} reasonCode=${holdReasonCode} Form prepared and frozen. Holding queue for operator registration (challenge=${challengeStatusStr}, validationFailed=${isValidationHold}, reason=${validationReasonStr || 'NONE'}).`, "info");
+        logDev(`🖐️ [${holdModeLabel === 'SEMI_AUTO' ? 'SEMI_AUTO_HOLD' : 'MANUAL_MODE_HOLD'}] mode=${holdModeLabel} reasonCode=${holdReasonCode} uiTarget=SIDE_PANEL Form prepared and frozen. Holding queue for operator assistance in Side Panel (challenge=${challengeStatusStr}, validationFailed=${isValidationHold}, reason=${validationReasonStr || 'NONE'}).`, "info");
 
         return new Promise((resolve) => {
             let settled = false;
@@ -5191,8 +5205,19 @@
                         const chalBadge = document.getElementById('xpider-manual-challenge-status');
                         if (chalBadge) chalBadge.textContent = newChalStr;
                     }
+                    if (sendFn) {
+                        try {
+                            sendFn({
+                                action: 'MANUAL_HOLD_STATE_UPDATE',
+                                retryCount: manualRetryCount,
+                                maxRetries: MAX_MANUAL_RETRIES,
+                                challengeStatus: newChalStr,
+                                restoredFields: restored
+                            }, () => { });
+                        } catch (_) { }
+                    }
                     logDev(`[MANUAL_MODE_RETRY] retry=${manualRetryCount}/${MAX_MANUAL_RETRIES} restoredEmptyFields=${restored} challenge=${newChalStr}`, "info");
-                    return { retryCount: manualRetryCount, restored, limitReached: manualRetryCount >= MAX_MANUAL_RETRIES };
+                    return { retryCount: manualRetryCount, maxRetries: MAX_MANUAL_RETRIES, challengeStatus: newChalStr, restored, limitReached: manualRetryCount >= MAX_MANUAL_RETRIES };
                 }
 
                 if (actionType === 'SKIP') {
@@ -5338,119 +5363,121 @@
                 const existing = document.getElementById('xpider-v7-manual-hold-panel');
                 if (existing) existing.remove();
 
-                const hostLabel = (typeof window !== 'undefined' && window.location && window.location.hostname) ? window.location.hostname : initialHoldUrl;
-                const fieldCount = (frozenSnapshot instanceof Map) ? frozenSnapshot.size : Object.keys(frozenSnapshot || {}).length;
-                const isSemiAuto = Boolean(holdOptions && holdOptions.mode === 'SEMI_AUTO');
-                const headerBadge = isSemiAuto ? '⚡ SEMI-AUTO — OPERATOR ASSISTANCE' : '🖐️ MANUAL MODE — HOLD FOR REGISTRATION';
-                const headerBg = isSemiAuto ? '#7c3aed' : '#0284c7';
-                const borderColor = isSemiAuto ? '#a855f7' : '#38bdf8';
-                const panelBg = isSemiAuto ? '#1e1b4b' : '#0f172a';
+                // [RC26] Render Operator Assistance in Chrome Side Panel by default so target page forms
+                // are NEVER obscured by an in-page floating modal. In-page overlay is opt-in test-only.
+                const shouldRenderInPageOverlay = Boolean(
+                    (holdOptions && holdOptions.forceInPageOverlay === true) ||
+                    (typeof window !== 'undefined' && window.__xpider_force_inpage_hold_overlay === true)
+                );
 
-                const validationSummary = isValidationHold
-                    ? `<div id="xpider-manual-validation-banner" style="background:rgba(245,158,11,0.18);border:1px solid #f59e0b;color:#fde68a;border-radius:6px;padding:6px 8px;margin-bottom:8px;font-size:11px;line-height:1.4;">⚠️ <strong>Operator Action Needed:</strong> ${validationReasonStr || 'REQUIRED_FIELDS_UNRESOLVED'} — please review/complete remaining fields on the page before submitting.</div>`
-                    : '';
+                if (shouldRenderInPageOverlay) {
+                    const headerBadge = isSemiAuto ? '⚡ SEMI-AUTO — OPERATOR ASSISTANCE' : '🖐️ MANUAL MODE — HOLD FOR REGISTRATION';
+                    const headerBg = isSemiAuto ? '#7c3aed' : '#0284c7';
+                    const borderColor = isSemiAuto ? '#a855f7' : '#38bdf8';
+                    const panelBg = isSemiAuto ? '#1e1b4b' : '#0f172a';
 
-                const isCrossOrigin = validationReasonStr === 'EXTERNAL_CROSS_ORIGIN_FORM';
-                const isNoForm = validationReasonStr === 'NO_ACCESSIBLE_INQUIRY_FORM' || !form;
-                const isUnavailable = fieldCount === 0 || isCrossOrigin || isNoForm;
+                    const validationSummary = isValidationHold
+                        ? `<div id="xpider-manual-validation-banner" style="background:rgba(245,158,11,0.18);border:1px solid #f59e0b;color:#fde68a;border-radius:6px;padding:6px 8px;margin-bottom:8px;font-size:11px;line-height:1.4;">⚠️ <strong>Operator Action Needed:</strong> ${validationReasonStr || 'REQUIRED_FIELDS_UNRESOLVED'} — please review/complete remaining fields on the page before submitting.</div>`
+                        : '';
 
-                let fieldSummaryHtml = '';
-                if (isUnavailable) {
-                    fieldSummaryHtml = `
-                    <div id="xpider-hold-field-summary">
-                        <div style="background:rgba(239,68,68,0.18);border:1px solid #ef4444;border-radius:6px;padding:8px;margin-bottom:10px;font-size:11px;line-height:1.5;">
-                            <div style="color:#fca5a5;font-weight:700;">🚫 Auto-Fill Unavailable: 0 fields verified</div>
-                            <div style="color:#fecaca;font-size:10px;margin-top:2px;">${isCrossOrigin ? 'Form is hosted in an external cross-origin frame and cannot be automated.' : (validationReasonStr || 'No automatable form found.')} Please review or submit manually.</div>
-                            <div style="margin-top:4px;">🧩 <strong>Challenge Status:</strong> <span id="xpider-manual-challenge-status" style="color:#fbbf24;">${challengeStatusStr}</span></div>
-                        </div>
-                    </div>`;
-                } else {
-                    fieldSummaryHtml = `
-                    <div id="xpider-hold-field-summary">
-                        <div style="background:rgba(30,41,59,0.8);border:1px solid rgba(148,163,184,0.2);border-radius:6px;padding:8px;margin-bottom:10px;font-size:11px;line-height:1.5;">
-                            <div>📋 <strong>Fields Prepared:</strong> <span style="color:${isValidationHold ? '#fbbf24' : '#4ade80'};">${isValidationHold ? `${fieldCount} fields prepared (attention needed)` : `${fieldCount} fields verified ✓`}</span></div>
-                            <div>🧩 <strong>Challenge Status:</strong> <span id="xpider-manual-challenge-status" style="color:#fbbf24;">${challengeStatusStr}</span></div>
-                            <div style="color:#cbd5e1;font-size:10px;margin-top:4px;">${isSemiAuto ? 'Review and resolve page status, then select an action below.' : 'Submit the form on the page when ready, then click <strong>I Registered — Continue</strong>.'}</div>
-                        </div>
-                    </div>`;
-                }
-
-                const buttonGrid = isSemiAuto
-                    ? `
-                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-                        <button type="button" id="xpider-manual-autofill-btn" style="grid-column:span 2;background:linear-gradient(135deg, #0ea5e9, #0284c7);color:#fff;border:none;border-radius:6px;padding:7px 10px;font-size:11px;font-weight:700;cursor:pointer;margin-bottom:2px;" title="Auto-fill form fields with message template values without submitting">🪄 Auto-Fill Form Now / Apply Template</button>
-                        <button type="button" id="xpider-manual-registered-btn" style="grid-column:span 2;background:#10b981;color:#fff;border:none;border-radius:6px;padding:8px 10px;font-size:12px;font-weight:700;cursor:pointer;">✅ Confirm Verified Receipt</button>
-                        <button type="button" id="xpider-manual-retry-btn" style="background:#3b82f6;color:#fff;border:none;border-radius:6px;padding:6px 8px;font-size:11px;font-weight:600;cursor:pointer;">🔄 Recheck / Retry (0/3)</button>
-                        <button type="button" id="xpider-manual-unknown-btn" style="background:#d97706;color:#fff;border:none;border-radius:6px;padding:6px 8px;font-size:11px;font-weight:600;cursor:pointer;">❓ Mark Delivery Unknown</button>
-                        <button type="button" id="xpider-manual-skip-btn" style="grid-column:span 2;background:#64748b;color:#fff;border:none;border-radius:6px;padding:6px 8px;font-size:11px;font-weight:600;cursor:pointer;">⏭️ Skip Target</button>
-                        <button type="button" id="xpider-manual-stop-save-btn" style="grid-column:span 2;background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid #f59e0b;border-radius:6px;padding:6px 8px;font-size:11px;font-weight:600;cursor:pointer;">⏸️ Stop & Save Checkpoint</button>
-                    </div>`
-                    : `
-                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-                        <button type="button" id="xpider-manual-autofill-btn" style="grid-column:span 2;background:linear-gradient(135deg, #0ea5e9, #0284c7);color:#fff;border:none;border-radius:6px;padding:7px 10px;font-size:11px;font-weight:700;cursor:pointer;margin-bottom:2px;" title="Auto-fill form fields with message template values without submitting">🪄 Auto-Fill Form Now / Apply Template</button>
-                        <button type="button" id="xpider-manual-registered-btn" style="grid-column:span 2;background:#10b981;color:#fff;border:none;border-radius:6px;padding:8px 10px;font-size:12px;font-weight:700;cursor:pointer;">✅ I Registered — Continue</button>
-                        <button type="button" id="xpider-manual-retry-btn" style="background:#3b82f6;color:#fff;border:none;border-radius:6px;padding:6px 8px;font-size:11px;font-weight:600;cursor:pointer;">🔄 Retry / Edit (0/3)</button>
-                        <button type="button" id="xpider-manual-skip-btn" style="background:#64748b;color:#fff;border:none;border-radius:6px;padding:6px 8px;font-size:11px;font-weight:600;cursor:pointer;">⏭️ Skip</button>
-                        <button type="button" id="xpider-manual-stop-save-btn" style="grid-column:span 2;background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid #f59e0b;border-radius:6px;padding:6px 8px;font-size:11px;font-weight:600;cursor:pointer;">⏸️ Stop & Save Checkpoint</button>
-                    </div>`;
-
-                const panel = document.createElement('div');
-                panel.id = 'xpider-v7-manual-hold-panel';
-                panel.setAttribute('data-xpider-ui', 'true');
-                panel.setAttribute('data-validation-failed', isValidationHold ? 'true' : 'false');
-                panel.setAttribute('data-mode', isSemiAuto ? 'SEMI_AUTO' : 'MANUAL');
-                panel.style.cssText = `position:fixed;bottom:16px;right:16px;width:380px;max-width:94vw;z-index:2147483647;background:${panelBg};color:#f8fafc;border:2px solid ${borderColor};border-radius:10px;padding:14px 16px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;box-shadow:0 10px 30px rgba(0,0,0,0.65);`;
-                panel.innerHTML = `
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-                        <span style="background:${headerBg};color:#fff;font-weight:700;padding:3px 8px;border-radius:4px;font-size:11px;">${headerBadge}</span>
-                        <span style="color:#94a3b8;font-size:10px;font-family:monospace;">${hostLabel}</span>
-                    </div>
-                    ${validationSummary}
-                    ${fieldSummaryHtml}
-                    ${buttonGrid}
-                `;
-                document.body.appendChild(panel);
-
-                panel.querySelector('#xpider-manual-autofill-btn')?.addEventListener('click', async () => {
-                    const btn = panel.querySelector('#xpider-manual-autofill-btn');
-                    if (btn) {
-                        btn.disabled = true;
-                        btn.textContent = '⏳ Applying Template...';
+                    let fieldSummaryHtml = '';
+                    if (isUnavailable) {
+                        fieldSummaryHtml = `
+                        <div id="xpider-hold-field-summary">
+                            <div style="background:rgba(239,68,68,0.18);border:1px solid #ef4444;border-radius:6px;padding:8px;margin-bottom:10px;font-size:11px;line-height:1.5;">
+                                <div style="color:#fca5a5;font-weight:700;">🚫 Auto-Fill Unavailable: 0 fields verified</div>
+                                <div style="color:#fecaca;font-size:10px;margin-top:2px;">${isCrossOrigin ? 'Form is hosted in an external cross-origin frame and cannot be automated.' : (validationReasonStr || 'No automatable form found.')} Please review or submit manually.</div>
+                                <div style="margin-top:4px;">🧩 <strong>Challenge Status:</strong> <span id="xpider-manual-challenge-status" style="color:#fbbf24;">${challengeStatusStr}</span></div>
+                            </div>
+                        </div>`;
+                    } else {
+                        fieldSummaryHtml = `
+                        <div id="xpider-hold-field-summary">
+                            <div style="background:rgba(30,41,59,0.8);border:1px solid rgba(148,163,184,0.2);border-radius:6px;padding:8px;margin-bottom:10px;font-size:11px;line-height:1.5;">
+                                <div>📋 <strong>Fields Prepared:</strong> <span style="color:${isValidationHold ? '#fbbf24' : '#4ade80'};">${isValidationHold ? `${fieldCount} fields prepared (attention needed)` : `${fieldCount} fields verified ✓`}</span></div>
+                                <div>🧩 <strong>Challenge Status:</strong> <span id="xpider-manual-challenge-status" style="color:#fbbf24;">${challengeStatusStr}</span></div>
+                                <div style="color:#cbd5e1;font-size:10px;margin-top:4px;">${isSemiAuto ? 'Review and resolve page status, then select an action below.' : 'Submit the form on the page when ready, then click <strong>I Registered — Continue</strong>.'}</div>
+                            </div>
+                        </div>`;
                     }
-                    const fillRes = await executeAutoFillNow(form, template);
-                    if (btn) {
-                        btn.disabled = false;
-                        btn.textContent = '🪄 Auto-Fill Form Now / Apply Template';
-                    }
-                    const summaryEl = panel.querySelector('#xpider-hold-field-summary');
-                    if (summaryEl) {
-                        if (fillRes.isCrossOrigin || fillRes.fieldsDetected === 0) {
-                            summaryEl.innerHTML = `
-                                <div style="background:rgba(239,68,68,0.18);border:1px solid #ef4444;border-radius:6px;padding:8px;margin-bottom:10px;font-size:11px;line-height:1.5;">
-                                    <div style="color:#fca5a5;font-weight:700;">🚫 Auto-Fill Unavailable: 0 fields verified</div>
-                                    <div style="color:#fecaca;font-size:10px;margin-top:2px;">${fillRes.reason || 'Form is hosted in an external cross-origin frame.'}</div>
-                                </div>`;
-                        } else if (fillRes.fieldsFilled > 0) {
-                            summaryEl.innerHTML = `
-                                <div style="background:rgba(16,185,129,0.18);border:1px solid #10b981;border-radius:6px;padding:8px;margin-bottom:10px;font-size:11px;line-height:1.5;">
-                                    <div style="color:#4ade80;font-weight:700;">✅ Applied Template: ${fillRes.fieldsFilled} filled, ${fillRes.fieldsSkipped || 0} skipped, ${fillRes.fieldsBlocked || 0} blocked</div>
-                                    <div style="color:#a7f3d0;font-size:10px;margin-top:2px;">Form has NOT been submitted. Review and submit when ready.</div>
-                                </div>`;
-                        } else {
-                            summaryEl.innerHTML = `
-                                <div style="background:rgba(245,158,11,0.18);border:1px solid #f59e0b;border-radius:6px;padding:8px;margin-bottom:10px;font-size:11px;line-height:1.5;">
-                                    <div style="color:#fbbf24;font-weight:700;">⚠️ Fill Incomplete</div>
-                                    <div style="color:#fef08a;font-size:10px;margin-top:2px;">${fillRes.reason || 'No compatible fields matched.'}</div>
-                                </div>`;
+
+                    const buttonGrid = isSemiAuto
+                        ? `
+                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+                            <button type="button" id="xpider-manual-autofill-btn" style="grid-column:span 2;background:linear-gradient(135deg, #0ea5e9, #0284c7);color:#fff;border:none;border-radius:6px;padding:7px 10px;font-size:11px;font-weight:700;cursor:pointer;margin-bottom:2px;" title="Auto-fill form fields with message template values without submitting">🪄 Auto-Fill Form Now / Apply Template</button>
+                            <button type="button" id="xpider-manual-registered-btn" style="grid-column:span 2;background:#10b981;color:#fff;border:none;border-radius:6px;padding:8px 10px;font-size:12px;font-weight:700;cursor:pointer;">✅ Confirm Verified Receipt</button>
+                            <button type="button" id="xpider-manual-retry-btn" style="background:#3b82f6;color:#fff;border:none;border-radius:6px;padding:6px 8px;font-size:11px;font-weight:600;cursor:pointer;">🔄 Recheck / Retry (0/3)</button>
+                            <button type="button" id="xpider-manual-unknown-btn" style="background:#d97706;color:#fff;border:none;border-radius:6px;padding:6px 8px;font-size:11px;font-weight:600;cursor:pointer;">❓ Mark Delivery Unknown</button>
+                            <button type="button" id="xpider-manual-skip-btn" style="grid-column:span 2;background:#64748b;color:#fff;border:none;border-radius:6px;padding:6px 8px;font-size:11px;font-weight:600;cursor:pointer;">⏭️ Skip Target</button>
+                            <button type="button" id="xpider-manual-stop-save-btn" style="grid-column:span 2;background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid #f59e0b;border-radius:6px;padding:6px 8px;font-size:11px;font-weight:600;cursor:pointer;">⏸️ Stop & Save Checkpoint</button>
+                        </div>`
+                        : `
+                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+                            <button type="button" id="xpider-manual-autofill-btn" style="grid-column:span 2;background:linear-gradient(135deg, #0ea5e9, #0284c7);color:#fff;border:none;border-radius:6px;padding:7px 10px;font-size:11px;font-weight:700;cursor:pointer;margin-bottom:2px;" title="Auto-fill form fields with message template values without submitting">🪄 Auto-Fill Form Now / Apply Template</button>
+                            <button type="button" id="xpider-manual-registered-btn" style="grid-column:span 2;background:#10b981;color:#fff;border:none;border-radius:6px;padding:8px 10px;font-size:12px;font-weight:700;cursor:pointer;">✅ I Registered — Continue</button>
+                            <button type="button" id="xpider-manual-retry-btn" style="background:#3b82f6;color:#fff;border:none;border-radius:6px;padding:6px 8px;font-size:11px;font-weight:600;cursor:pointer;">🔄 Retry / Edit (0/3)</button>
+                            <button type="button" id="xpider-manual-skip-btn" style="background:#64748b;color:#fff;border:none;border-radius:6px;padding:6px 8px;font-size:11px;font-weight:600;cursor:pointer;">⏭️ Skip</button>
+                            <button type="button" id="xpider-manual-stop-save-btn" style="grid-column:span 2;background:rgba(245,158,11,0.2);color:#fbbf24;border:1px solid #f59e0b;border-radius:6px;padding:6px 8px;font-size:11px;font-weight:600;cursor:pointer;">⏸️ Stop & Save Checkpoint</button>
+                        </div>`;
+
+                    const panel = document.createElement('div');
+                    panel.id = 'xpider-v7-manual-hold-panel';
+                    panel.setAttribute('data-xpider-ui', 'true');
+                    panel.setAttribute('data-validation-failed', isValidationHold ? 'true' : 'false');
+                    panel.setAttribute('data-mode', isSemiAuto ? 'SEMI_AUTO' : 'MANUAL');
+                    panel.style.cssText = `position:fixed;bottom:16px;right:16px;width:380px;max-width:94vw;z-index:2147483647;background:${panelBg};color:#f8fafc;border:2px solid ${borderColor};border-radius:10px;padding:14px 16px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;box-shadow:0 10px 30px rgba(0,0,0,0.65);`;
+                    panel.innerHTML = `
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                            <span style="background:${headerBg};color:#fff;font-weight:700;padding:3px 8px;border-radius:4px;font-size:11px;">${headerBadge}</span>
+                            <span style="color:#94a3b8;font-size:10px;font-family:monospace;">${hostLabel}</span>
+                        </div>
+                        ${validationSummary}
+                        ${fieldSummaryHtml}
+                        ${buttonGrid}
+                    `;
+                    document.body.appendChild(panel);
+
+                    panel.querySelector('#xpider-manual-autofill-btn')?.addEventListener('click', async () => {
+                        const btn = panel.querySelector('#xpider-manual-autofill-btn');
+                        if (btn) {
+                            btn.disabled = true;
+                            btn.textContent = '⏳ Applying Template...';
                         }
-                    }
-                });
+                        const fillRes = await executeAutoFillNow(form, template);
+                        if (btn) {
+                            btn.disabled = false;
+                            btn.textContent = '🪄 Auto-Fill Form Now / Apply Template';
+                        }
+                        const summaryEl = panel.querySelector('#xpider-hold-field-summary');
+                        if (summaryEl) {
+                            if (fillRes.isCrossOrigin || fillRes.fieldsDetected === 0) {
+                                summaryEl.innerHTML = `
+                                    <div style="background:rgba(239,68,68,0.18);border:1px solid #ef4444;border-radius:6px;padding:8px;margin-bottom:10px;font-size:11px;line-height:1.5;">
+                                        <div style="color:#fca5a5;font-weight:700;">🚫 Auto-Fill Unavailable: 0 fields verified</div>
+                                        <div style="color:#fecaca;font-size:10px;margin-top:2px;">${fillRes.reason || 'Form is hosted in an external cross-origin frame.'}</div>
+                                    </div>`;
+                            } else if (fillRes.fieldsFilled > 0) {
+                                summaryEl.innerHTML = `
+                                    <div style="background:rgba(16,185,129,0.18);border:1px solid #10b981;border-radius:6px;padding:8px;margin-bottom:10px;font-size:11px;line-height:1.5;">
+                                        <div style="color:#4ade80;font-weight:700;">✅ Applied Template: ${fillRes.fieldsFilled} filled, ${fillRes.fieldsSkipped || 0} skipped, ${fillRes.fieldsBlocked || 0} blocked</div>
+                                        <div style="color:#a7f3d0;font-size:10px;margin-top:2px;">Form has NOT been submitted. Review and submit when ready.</div>
+                                    </div>`;
+                            } else {
+                                summaryEl.innerHTML = `
+                                    <div style="background:rgba(245,158,11,0.18);border:1px solid #f59e0b;border-radius:6px;padding:8px;margin-bottom:10px;font-size:11px;line-height:1.5;">
+                                        <div style="color:#fbbf24;font-weight:700;">⚠️ Fill Incomplete</div>
+                                        <div style="color:#fef08a;font-size:10px;margin-top:2px;">${fillRes.reason || 'No compatible fields matched.'}</div>
+                                    </div>`;
+                            }
+                        }
+                    });
 
-                panel.querySelector('#xpider-manual-registered-btn')?.addEventListener('click', () => executeManualAction('REGISTERED_CONTINUE'));
-                panel.querySelector('#xpider-manual-retry-btn')?.addEventListener('click', () => executeManualAction('RETRY_EDIT'));
-                panel.querySelector('#xpider-manual-unknown-btn')?.addEventListener('click', () => executeManualAction('MARK_UNKNOWN'));
-                panel.querySelector('#xpider-manual-skip-btn')?.addEventListener('click', () => executeManualAction('SKIP'));
-                panel.querySelector('#xpider-manual-stop-save-btn')?.addEventListener('click', () => executeManualAction('STOP_AND_SAVE'));
+                    panel.querySelector('#xpider-manual-registered-btn')?.addEventListener('click', () => executeManualAction('REGISTERED_CONTINUE'));
+                    panel.querySelector('#xpider-manual-retry-btn')?.addEventListener('click', () => executeManualAction('RETRY_EDIT'));
+                    panel.querySelector('#xpider-manual-unknown-btn')?.addEventListener('click', () => executeManualAction('MARK_UNKNOWN'));
+                    panel.querySelector('#xpider-manual-skip-btn')?.addEventListener('click', () => executeManualAction('SKIP'));
+                    panel.querySelector('#xpider-manual-stop-save-btn')?.addEventListener('click', () => executeManualAction('STOP_AND_SAVE'));
+                }
             }
         });
     }
@@ -6030,6 +6057,16 @@
             chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 if (msg && (msg.action === 'EXECUTE_AUTOFILL_NOW' || msg.action === 'AUTO_FILL_ACTIVE_TAB')) {
                     executeAutoFillNow(null, msg.template).then(res => {
+                        if (typeof window !== 'undefined' && window.__xpider_manual_hold_active && typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+                            try {
+                                chrome.runtime.sendMessage({
+                                    action: 'MANUAL_HOLD_STATE_UPDATE',
+                                    fillFeedback: res,
+                                    fieldCount: res && (res.fieldsFilled || res.fieldsDetected || 0),
+                                    isUnavailable: Boolean(res && (res.isCrossOrigin || res.fieldsDetected === 0))
+                                }, () => { });
+                            } catch (_) { }
+                        }
                         if (sendResponse) sendResponse(res);
                     }).catch(err => {
                         if (sendResponse) sendResponse({ success: false, reason: err.message, fieldsDetected: 0, fieldsFilled: 0 });
