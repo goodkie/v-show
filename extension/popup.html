@@ -1469,6 +1469,71 @@
                 </div>
             </div>
 
+            <!-- [RC49] Master Workspace Save & Restore (Local File + PC Vault + Private Cloud) -->
+            <div id="master-workspace-panel" style="margin: 10px 0; padding: 10px; background: linear-gradient(135deg, rgba(15, 23, 42, 0.92), rgba(30, 41, 59, 0.85)); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.25);">
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 6px;">
+                    <div style="font-size: 11.5px; font-weight: 800; color: #38bdf8; letter-spacing: 0.2px;">💾 마스터 저장 · 이어하기 (Master Save)</div>
+                    <button id="master-drawer-toggle-btn" type="button" style="padding: 3px 8px; font-size: 10px; font-weight: 700; background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.4); color: #bae6fd; border-radius: 5px; cursor: pointer;">📋 볼트·클라우드 ▾</button>
+                </div>
+                <div style="font-size: 10px; color: #94a3b8; line-height: 1.35; margin-bottom: 7px;">
+                    캠페인 상태·URL 리스트·메시지 템플릿·히스토리·수집 이메일 전체를 한 번에 저장하고 로컬 또는 프라이빗 클라우드에서 언제든 다시 열어 이어서 재시작합니다.
+                </div>
+                <input type="text" id="master-snapshot-name" placeholder="스냅샷 이름 (비우면 날짜·시간으로 자동 생성)" maxlength="120" style="width: 100%; box-sizing: border-box; padding: 6px 8px; margin-bottom: 7px; font-size: 11px; background: rgba(2, 6, 23, 0.7); border: 1px solid rgba(148, 163, 184, 0.3); color: #f8fafc; border-radius: 6px; outline: none;">
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 5px;">
+                    <button id="master-save-file-btn" type="button" style="padding: 7px 6px; font-size: 10.5px; font-weight: 700; background: rgba(16, 185, 129, 0.18); border: 1px solid #10b981; color: #6ee7b7; border-radius: 6px; cursor: pointer;" title="현재 전체 워크스페이스를 .xpider-master.json 로컬 파일로 다운로드">💾 로컬 파일 저장</button>
+                    <button id="master-open-file-btn" type="button" style="padding: 7px 6px; font-size: 10.5px; font-weight: 700; background: rgba(59, 130, 246, 0.18); border: 1px solid #3b82f6; color: #93c5fd; border-radius: 6px; cursor: pointer;" title="로컬 .xpider-master.json 파일을 열어 캠페인·템플릿·히스토리·이메일 전체 복원">📂 로컬 파일 열기</button>
+                    <button id="master-save-vault-btn" type="button" style="padding: 7px 6px; font-size: 10.5px; font-weight: 700; background: rgba(245, 158, 11, 0.16); border: 1px solid #f59e0b; color: #fcd34d; border-radius: 6px; cursor: pointer;" title="PC 내부 마스터 볼트에 즉시 저장 (오프라인 가능)">🗄️ PC 볼트 저장</button>
+                    <button id="master-save-cloud-btn" type="button" style="padding: 7px 6px; font-size: 10.5px; font-weight: 700; background: rgba(168, 85, 247, 0.2); border: 1px solid #a855f7; color: #e9d5ff; border-radius: 6px; cursor: pointer;" title="설정된 프라이빗 클라우드(GitHub Secret Gist / Private Repo / HTTPS)에 암호화 인증으로 저장">☁️ 클라우드 저장</button>
+                </div>
+                <input type="file" id="master-open-file-input" accept=".json,.xpider-master.json" style="display: none;">
+                <div id="master-workspace-status" style="display: none; margin-top: 7px; padding: 6px 8px; border-radius: 6px; font-size: 10.5px; line-height: 1.4; white-space: pre-wrap; word-break: break-word;"></div>
+
+                <!-- Expandable Vault & Private Cloud Drawer -->
+                <div id="master-vault-drawer" class="hidden" style="margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(148, 163, 184, 0.2);">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 6px;">
+                        <div style="display: flex; gap: 4px;">
+                            <button id="master-tab-local-btn" type="button" data-master-tab="local" style="padding: 4px 8px; font-size: 10px; font-weight: 700; border-radius: 5px; cursor: pointer; background: rgba(56, 189, 248, 0.25); border: 1px solid #38bdf8; color: #e0f2fe;">🗄️ PC 볼트 (<span id="master-local-count">0</span>)</button>
+                            <button id="master-tab-cloud-btn" type="button" data-master-tab="cloud" style="padding: 4px 8px; font-size: 10px; font-weight: 700; border-radius: 5px; cursor: pointer; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(148,163,184,0.3); color: #94a3b8;">☁️ 클라우드 (<span id="master-cloud-count">0</span>)</button>
+                        </div>
+                        <button id="master-refresh-list-btn" type="button" style="padding: 4px 7px; font-size: 10px; background: rgba(148,163,184,0.14); border: 1px solid rgba(148,163,184,0.35); color: #cbd5e1; border-radius: 5px; cursor: pointer;" title="볼트 및 클라우드 목록 새로고침">🔄 새로고침</button>
+                    </div>
+                    <div id="master-snapshot-list" style="display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; margin-bottom: 8px;">
+                        <div style="font-size: 10.5px; color: #64748b; text-align: center; padding: 10px 4px;">저장된 마스터 스냅샷이 없습니다.</div>
+                    </div>
+
+                    <!-- Private Cloud Setup (DPAPI Protected) -->
+                    <details id="master-cloud-config-details" style="background: rgba(2, 6, 23, 0.55); border: 1px solid rgba(168, 85, 247, 0.3); border-radius: 7px; padding: 7px 8px;">
+                        <summary style="font-size: 10.5px; font-weight: 700; color: #d8b4fe; cursor: pointer; user-select: none;">☁️ 프라이빗 클라우드 연결 설정 <span id="master-cloud-badge" style="margin-left: 4px; font-size: 9.5px; padding: 1px 5px; border-radius: 4px; background: rgba(148,163,184,0.2); color: #cbd5e1;">미설정</span></summary>
+                        <div style="margin-top: 7px; display: flex; flex-direction: column; gap: 6px;">
+                            <div style="font-size: 9.5px; color: #94a3b8; line-height: 1.35;">
+                                🔒 보안 원칙: API 키·프록시 비밀번호는 스냅샷에 절대 포함되지 않으며, 클라우드 토큰은 Windows DPAPI로 로컬 암호화 저장됩니다. 공개 GitHub 저장소로의 업로드는 코드 레벨에서 차단됩니다.
+                            </div>
+                            <select id="master-cloud-provider" style="width: 100%; padding: 5px 7px; font-size: 10.5px; background: #0f172a; border: 1px solid #475569; color: #f8fafc; border-radius: 5px;">
+                                <option value="GITHUB_PRIVATE_GIST">GitHub Private Gist (추천 · 비공개 Secret Gist 전용)</option>
+                                <option value="GITHUB_PRIVATE_REPO">GitHub Private Repo (비공개 저장소 전용 · 공개 차단)</option>
+                                <option value="CUSTOM_HTTPS">Custom HTTPS Endpoint (개인 서버 · HTTPS 전용)</option>
+                            </select>
+                            <input type="password" id="master-cloud-token" placeholder="GitHub Token (gist 또는 repo 권한) / Bearer Token" autocomplete="off" style="width: 100%; box-sizing: border-box; padding: 5px 7px; font-size: 10.5px; background: #0f172a; border: 1px solid #475569; color: #f8fafc; border-radius: 5px;">
+                            <div id="master-cloud-repo-fields" class="hidden" style="display: flex; flex-direction: column; gap: 5px;">
+                                <input type="text" id="master-cloud-repo-slug" placeholder="비공개 저장소 (예: username/my-private-xpider-vault)" style="width: 100%; box-sizing: border-box; padding: 5px 7px; font-size: 10.5px; background: #0f172a; border: 1px solid #475569; color: #f8fafc; border-radius: 5px;">
+                                <div style="display: flex; gap: 5px;">
+                                    <input type="text" id="master-cloud-branch" value="main" placeholder="브랜치 (main)" style="flex: 1; padding: 5px 7px; font-size: 10.5px; background: #0f172a; border: 1px solid #475569; color: #f8fafc; border-radius: 5px;">
+                                    <input type="text" id="master-cloud-path-prefix" value="xpider-master-snapshots" placeholder="폴더 경로" style="flex: 2; padding: 5px 7px; font-size: 10.5px; background: #0f172a; border: 1px solid #475569; color: #f8fafc; border-radius: 5px;">
+                                </div>
+                            </div>
+                            <div id="master-cloud-https-fields" class="hidden">
+                                <input type="url" id="master-cloud-endpoint-url" placeholder="https://your-private-vault.example.com/api/snapshots" style="width: 100%; box-sizing: border-box; padding: 5px 7px; font-size: 10.5px; background: #0f172a; border: 1px solid #475569; color: #f8fafc; border-radius: 5px;">
+                            </div>
+                            <div style="display: flex; gap: 5px;">
+                                <button id="master-cloud-save-cfg-btn" type="button" style="flex: 1; padding: 6px; font-size: 10.5px; font-weight: 700; background: rgba(168, 85, 247, 0.25); border: 1px solid #a855f7; color: #f3e8ff; border-radius: 5px; cursor: pointer;">💾 설정 저장</button>
+                                <button id="master-cloud-test-btn" type="button" style="flex: 1; padding: 6px; font-size: 10.5px; font-weight: 700; background: rgba(6, 182, 212, 0.2); border: 1px solid #06b6d4; color: #cffafe; border-radius: 5px; cursor: pointer;">🔍 연결 테스트</button>
+                            </div>
+                            <div id="master-cloud-config-msg" style="font-size: 10px; color: #cbd5e1; line-height: 1.35;"></div>
+                        </div>
+                    </details>
+                </div>
+            </div>
+
             <div id="status-box" class="hidden">
                 <div class="status-header">
                     <span id="status-title" data-i18n="status_title">Live Progress</span>
@@ -1521,6 +1586,28 @@
                         <div id="failure-breakdown-list" style="display: flex; flex-direction: column; gap: 2px; color: #cbd5e1; font-family: monospace;">
                             <div class="empty-breakdown" style="color: #64748b;">No failures recorded.</div>
                         </div>
+                    </div>
+                </div>
+                <!-- [RC49] Retry Excluding Success Panel (Auto / Semi-Auto / Manual) -->
+                <div id="retry-excluding-success-panel" style="margin: 10px 0 8px 0; padding: 9px 10px; background: linear-gradient(135deg, rgba(15, 23, 42, 0.92), rgba(30, 27, 75, 0.72)); border: 1px solid rgba(250, 204, 21, 0.45); border-radius: 9px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 5px;">
+                        <span style="font-size: 11px; font-weight: 800; color: #fde047;">🔁 성공 제외 재시작 (Retry Non-Success)</span>
+                        <button id="retry-excl-refresh-btn" type="button" style="padding: 2px 6px; font-size: 9.5px; background: rgba(250,204,21,0.12); border: 1px solid rgba(250,204,21,0.35); color: #fef08a; border-radius: 4px; cursor: pointer;" title="재시도 대상 수량 다시 계산">↻</button>
+                    </div>
+                    <div id="retry-excl-summary" style="font-size: 10.5px; color: #e2e8f0; margin-bottom: 6px; line-height: 1.35;">
+                        성공 제외 대상 계산 중...
+                    </div>
+                    <div id="retry-excl-buckets" style="display: flex; flex-wrap: wrap; gap: 6px 8px; margin-bottom: 7px; font-size: 10px; color: #cbd5e1;">
+                        <label style="display: inline-flex; align-items: center; gap: 3px; cursor: pointer;"><input type="checkbox" id="retry-bucket-failure" checked style="accent-color: #ef4444;"> 실패(<span id="retry-b-fail-cnt">0</span>)</label>
+                        <label style="display: inline-flex; align-items: center; gap: 3px; cursor: pointer;"><input type="checkbox" id="retry-bucket-timeout" checked style="accent-color: #f97316;"> 타임아웃(<span id="retry-b-timeout-cnt">0</span>)</label>
+                        <label style="display: inline-flex; align-items: center; gap: 3px; cursor: pointer;"><input type="checkbox" id="retry-bucket-unknown" checked style="accent-color: #c084fc;"> 미확인(<span id="retry-b-unknown-cnt">0</span>)</label>
+                        <label style="display: inline-flex; align-items: center; gap: 3px; cursor: pointer;"><input type="checkbox" id="retry-bucket-skipped" checked style="accent-color: #94a3b8;"> 스킵(<span id="retry-b-skipped-cnt">0</span>)</label>
+                        <label style="display: inline-flex; align-items: center; gap: 3px; cursor: pointer;"><input type="checkbox" id="retry-bucket-remaining" checked style="accent-color: #fde047;"> 대기(<span id="retry-b-rem-cnt">0</span>)</label>
+                    </div>
+                    <div style="display: flex; gap: 5px; width: 100%;">
+                        <button id="retry-excl-auto-btn" type="button" data-retry-mode="AUTO" style="flex: 1; padding: 7px 4px; font-size: 10.5px; font-weight: 800; background: linear-gradient(135deg, #0891b2, #0e7490); border: 1px solid #22d3ee; color: #fff; border-radius: 6px; cursor: pointer;" title="성공한 URL을 제외하고 자동(AUTO) 모드로 다시 시작">🚀 자동 재시작</button>
+                        <button id="retry-excl-semi-btn" type="button" data-retry-mode="SEMI_AUTO" style="flex: 1; padding: 7px 4px; font-size: 10.5px; font-weight: 800; background: linear-gradient(135deg, #7c3aed, #6d28d9); border: 1px solid #a78bfa; color: #fff; border-radius: 6px; cursor: pointer;" title="성공한 URL을 제외하고 반자동(SEMI_AUTO) 모드로 다시 시작">⚡ 반자동 재시작</button>
+                        <button id="retry-excl-manual-btn" type="button" data-retry-mode="MANUAL" style="flex: 1; padding: 7px 4px; font-size: 10.5px; font-weight: 800; background: linear-gradient(135deg, #0284c7, #0369a1); border: 1px solid #38bdf8; color: #fff; border-radius: 6px; cursor: pointer;" title="성공한 URL을 제외하고 수동(MANUAL) 모드로 다시 시작">🖐️ 수동 재시작</button>
                     </div>
                 </div>
                 <!-- [P2A-5 Report & Reset Control Bar] -->

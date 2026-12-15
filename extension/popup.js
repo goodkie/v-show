@@ -5790,6 +5790,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (typeof window.checkAndRefreshPrivacyReadinessHUD === 'function') {
                         window.checkAndRefreshPrivacyReadinessHUD();
                     }
+                    if (typeof window.refreshRetryExcludingSuccessPreview === 'function') {
+                        window.refreshRetryExcludingSuccessPreview();
+                    }
+                } else if (request.action === 'MASTER_WORKSPACE_RESTORED') {
+                    if (typeof window.refreshRetryExcludingSuccessPreview === 'function') {
+                        window.refreshRetryExcludingSuccessPreview();
+                    }
                 } else if (request.action === 'OWNER_TEST_PRECONDITION_FAILED_ALL_FILTERED') {
                     if (typeof _restoreStartButton === 'function') _restoreStartButton();
                     updateAutoSetupUI('READY');
@@ -6306,6 +6313,9 @@ function updateRealTimeStatus(data) {
     if (totalTargets > 0 || completedCount > 0 || successCount > 0 || failedCount > 0 || remainingTargets > 0 || campaignActive) {
         const statusBox = document.getElementById('status-box');
         if (statusBox) statusBox.classList.remove('hidden');
+    }
+    if (typeof window.scheduleRetryExcludingSuccessPreviewRefresh === 'function') {
+        window.scheduleRetryExcludingSuccessPreviewRefresh();
     }
 
     // 8. CAPTCHA Solver Counters [R6.9F.3]
@@ -9254,6 +9264,21 @@ async function launchCampaign(options = {}) {
         const isTestKeyLab = (source === 'CLOUDFLARE_TESTKEY_LAB');
         const isNormalRun = (source === 'USER_START_BUTTON' || (!isExplicitTest && !isLiveOwnerCf));
 
+        if (Array.isArray(options.overrideQueue) && options.overrideQueue.length > 0) {
+            campaignQueue = [...options.overrideQueue];
+            totalTargets = campaignQueue.length;
+            try { renderUrlsPreview(campaignQueue); } catch (_) { }
+            const countDisplay = document.getElementById('url-count-display');
+            if (countDisplay) {
+                countDisplay.textContent = options.retryExcludingSuccess
+                    ? `${totalTargets} URLs loaded (Retry Excluding Success)`
+                    : `${totalTargets} URLs loaded`;
+            }
+            try {
+                await chrome.storage.local.set({ xpider_queue: campaignQueue, xpider_total: totalTargets });
+            } catch (_) { }
+        }
+
         if ((!campaignQueue || campaignQueue.length === 0) && (!options.fixtures || options.fixtures.length === 0)) {
             try {
                 const qSt = await chrome.storage.local.get(['xpider_queue', 'xpider_total']);
@@ -9326,7 +9351,8 @@ async function launchCampaign(options = {}) {
 
             // [Directive E] Rebase current-run counters & generate fresh normal campaignRunId
             const oldRunId = curSt.xpider_active_campaign_run_id || 'none';
-            assignedNormalRunId = `normal_run_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+            const runPrefix = options.retryExcludingSuccess ? 'retry_run_' : 'normal_run_';
+            assignedNormalRunId = `${runPrefix}${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
 
             await chrome.storage.local.set({
                 xpider_active_campaign_run_id: assignedNormalRunId,
@@ -9582,7 +9608,7 @@ async function launchCampaign(options = {}) {
         const fillMode = fillModeEl ? fillModeEl.value : 'instant';
 
         const skipAttemptedEl = document.getElementById('skip-attempted-toggle');
-        const skipPreviouslyAttempted = isTestModeActive ? false : (skipAttemptedEl ? skipAttemptedEl.checked : true);
+        const skipPreviouslyAttempted = (isTestModeActive || options.retryExcludingSuccess) ? false : (skipAttemptedEl ? skipAttemptedEl.checked : true);
 
         const activeRunStorage = await chrome.storage.local.get(['xpider_active_campaign_run_id']);
         const resolvedRunId = isTestModeActive ? activeRunStorage.xpider_active_campaign_run_id : (assignedNormalRunId || activeRunStorage.xpider_active_campaign_run_id);
@@ -9624,6 +9650,7 @@ async function launchCampaign(options = {}) {
             templateVersion: currentTpl.templateVersion || 1,
             skipPreviouslyAttempted,
             overrideSkipAttempted: isTestModeActive ? true : false,
+            retryExcludingSuccess: Boolean(options.retryExcludingSuccess),
             ownerFunctionTestMode: isTestModeActive ? true : false,
             campaignRunId: resolvedRunId,
             campaignMode: requestedCampaignMode,
@@ -9741,6 +9768,7 @@ async function launchCampaign(options = {}) {
                 templateVersion: startPayload.templateVersion,
                 skipPreviouslyAttempted: startPayload.skipPreviouslyAttempted,
                 overrideSkipAttempted: startPayload.overrideSkipAttempted,
+                retryExcludingSuccess: Boolean(startPayload.retryExcludingSuccess),
                 ownerFunctionTestMode: startPayload.ownerFunctionTestMode,
                 campaignRunId: startPayload.campaignRunId,
                 campaignMode: startPayload.campaignMode,
@@ -12605,5 +12633,652 @@ if (typeof document !== 'undefined') {
         document.addEventListener('DOMContentLoaded', initSidePanelVersionAndUpdater);
     } else {
         initSidePanelVersionAndUpdater();
+    }
+
+    // ==================== [RC49] RETRY EXCLUDING SUCCESS & MASTER WORKSPACE SAVE/RESTORE ====================
+    const initRetryAndMasterWorkspaceUI = () => {
+        if (window.__xpiderRetryMasterInitDone) return;
+        window.__xpiderRetryMasterInitDone = true;
+
+        const sendBgSafe = (msg, timeoutMs = 45000) => new Promise((resolve) => {
+            if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.sendMessage) {
+                return resolve({ ok: false, success: false, error: 'CHROME_RUNTIME_UNAVAILABLE' });
+            }
+            let settled = false;
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                resolve({ ok: false, success: false, error: `BG_TIMEOUT_${timeoutMs}MS` });
+            }, timeoutMs);
+            try {
+                chrome.runtime.sendMessage(msg, (res) => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    if (chrome.runtime.lastError) {
+                        return resolve({ ok: false, success: false, error: chrome.runtime.lastError.message });
+                    }
+                    resolve(res || { ok: false, success: false, error: 'EMPTY_RESPONSE' });
+                });
+            } catch (err) {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve({ ok: false, success: false, error: (err && err.message) || String(err) });
+            }
+        });
+
+        const escapeHtmlSafe = (str) => String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+
+        // ---------- 1. RETRY EXCLUDING SUCCESS (AUTO / SEMI_AUTO / MANUAL) ----------
+        const getSelectedRetryBuckets = () => ({
+            failure: Boolean(document.getElementById('retry-bucket-failure')?.checked ?? true),
+            timeout: Boolean(document.getElementById('retry-bucket-timeout')?.checked ?? true),
+            unknown: Boolean(document.getElementById('retry-bucket-unknown')?.checked ?? true),
+            skipped: Boolean(document.getElementById('retry-bucket-skipped')?.checked ?? true),
+            remaining: Boolean(document.getElementById('retry-bucket-remaining')?.checked ?? true)
+        });
+
+        let lastRetryPreview = null;
+        let retryRefreshTimer = null;
+
+        const setRetryButtonsDisabled = (disabled, titleMsg = '') => {
+            ['retry-excl-auto-btn', 'retry-excl-semi-btn', 'retry-excl-manual-btn'].forEach(id => {
+                const btn = document.getElementById(id);
+                if (!btn) return;
+                btn.disabled = Boolean(disabled);
+                btn.style.opacity = disabled ? '0.45' : '1';
+                btn.style.cursor = disabled ? 'not-allowed' : 'pointer';
+                if (titleMsg) btn.title = titleMsg;
+            });
+        };
+
+        const refreshRetryExcludingSuccessPreview = async () => {
+            const summaryEl = document.getElementById('retry-excl-summary');
+            if (!summaryEl) return null;
+            const buckets = getSelectedRetryBuckets();
+            const res = await sendBgSafe({
+                action: 'PREVIEW_RETRY_EXCLUDING_SUCCESS',
+                includeBuckets: buckets,
+                extraUrls: Array.isArray(campaignQueue) ? campaignQueue : []
+            }, 10000);
+            if (!res || !res.success || !res.preview) {
+                summaryEl.textContent = '재시도 대상 집계 대기 중...';
+                setRetryButtonsDisabled(true, '대상 목록을 불러오는 중입니다.');
+                return null;
+            }
+            const p = res.preview;
+            lastRetryPreview = p;
+            const b = p.breakdown || {};
+            const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v ?? 0); };
+            setTxt('retry-b-fail-cnt', b.failure || 0);
+            setTxt('retry-b-timeout-cnt', b.timeout || 0);
+            setTxt('retry-b-unknown-cnt', b.unknown || 0);
+            setTxt('retry-b-skipped-cnt', b.skipped || 0);
+            setTxt('retry-b-rem-cnt', b.remaining || 0);
+
+            const isRunningNow = Boolean(res.isActive && !res.isPaused);
+            if (p.retryCount > 0) {
+                summaryEl.innerHTML = `<span style="color:#4ade80;font-weight:700;">성공 ${p.excludedSuccessCount || 0}건 제외</span> · <span style="color:#fde047;font-weight:800;">재시도 대상 ${p.retryCount}건</span>${isRunningNow ? ' <span style="color:#38bdf8;">(실행 중 — 일시정지/종료 후 재시작)</span>' : ' — 모드를 선택해 바로 재시작하세요.'}`;
+                setRetryButtonsDisabled(isRunningNow, isRunningNow ? '현재 실행 중인 캠페인을 일시정지하거나 종료한 뒤 실행하세요.' : '');
+            } else {
+                summaryEl.innerHTML = `<span style="color:#4ade80;font-weight:700;">성공 ${p.excludedSuccessCount || 0}건 제외</span> · 재시도할 미성공 URL이 없습니다 (0건).`;
+                setRetryButtonsDisabled(true, '재시도할 미성공 URL이 없습니다.');
+            }
+            return p;
+        };
+
+        window.refreshRetryExcludingSuccessPreview = refreshRetryExcludingSuccessPreview;
+        window.scheduleRetryExcludingSuccessPreviewRefresh = () => {
+            if (retryRefreshTimer) clearTimeout(retryRefreshTimer);
+            retryRefreshTimer = setTimeout(() => {
+                retryRefreshTimer = null;
+                refreshRetryExcludingSuccessPreview().catch(() => {});
+            }, 350);
+        };
+
+        ['retry-bucket-failure', 'retry-bucket-timeout', 'retry-bucket-unknown', 'retry-bucket-skipped', 'retry-bucket-remaining'].forEach(id => {
+            const cb = document.getElementById(id);
+            if (cb && !cb.dataset.bound) {
+                cb.dataset.bound = 'true';
+                cb.addEventListener('change', () => { refreshRetryExcludingSuccessPreview().catch(() => {}); });
+            }
+        });
+        const retryRefreshBtn = document.getElementById('retry-excl-refresh-btn');
+        if (retryRefreshBtn && !retryRefreshBtn.dataset.bound) {
+            retryRefreshBtn.dataset.bound = 'true';
+            retryRefreshBtn.addEventListener('click', () => { refreshRetryExcludingSuccessPreview().catch(() => {}); });
+        }
+
+        const handleRetryExcludingSuccessLaunch = async (targetMode) => {
+            const modeLabel = targetMode === 'SEMI_AUTO' ? '반자동(SEMI_AUTO)' : (targetMode === 'MANUAL' ? '수동(MANUAL)' : '자동(AUTO)');
+            const preview = await refreshRetryExcludingSuccessPreview();
+            if (!preview || !Array.isArray(preview.retryUrls) || preview.retryUrls.length === 0) {
+                alert(`성공한 ${preview?.excludedSuccessCount || 0}건을 제외하면 재시도할 URL이 없습니다.\n체크박스 필터를 확인하세요.`);
+                return;
+            }
+            if (typeof addLog === 'function') {
+                addLog(`🔁 [RETRY_EXCLUDING_SUCCESS] 성공 ${preview.excludedSuccessCount}건 제외 · 재시도 ${preview.retryUrls.length}건 · 모드=${modeLabel} 시작`, 'info');
+            }
+            setRetryButtonsDisabled(true, '재시작 중...');
+            try {
+                await launchCampaign({
+                    source: 'USER_RETRY_EXCLUDING_SUCCESS',
+                    campaignMode: targetMode,
+                    retryExcludingSuccess: true,
+                    overrideQueue: preview.retryUrls
+                });
+            } catch (err) {
+                console.error('[RETRY_EXCLUDING_SUCCESS_ERROR]', err);
+                if (typeof addLog === 'function') addLog(`❌ 성공 제외 재시작 오류: ${(err && err.message) || err}`, 'error');
+            } finally {
+                setTimeout(() => { refreshRetryExcludingSuccessPreview().catch(() => {}); }, 800);
+            }
+        };
+
+        [
+            { id: 'retry-excl-auto-btn', mode: 'AUTO' },
+            { id: 'retry-excl-semi-btn', mode: 'SEMI_AUTO' },
+            { id: 'retry-excl-manual-btn', mode: 'MANUAL' }
+        ].forEach(({ id, mode }) => {
+            const btn = document.getElementById(id);
+            if (btn && !btn.dataset.bound) {
+                btn.dataset.bound = 'true';
+                btn.addEventListener('click', () => { handleRetryExcludingSuccessLaunch(mode); });
+            }
+        });
+
+        // ---------- 2. MASTER WORKSPACE SAVE & RESTORE (LOCAL FILE + PC VAULT + PRIVATE CLOUD) ----------
+        const statusEl = document.getElementById('master-workspace-status');
+        const nameInput = document.getElementById('master-snapshot-name');
+        const drawerEl = document.getElementById('master-vault-drawer');
+        const drawerToggleBtn = document.getElementById('master-drawer-toggle-btn');
+        const listEl = document.getElementById('master-snapshot-list');
+        const tabLocalBtn = document.getElementById('master-tab-local-btn');
+        const tabCloudBtn = document.getElementById('master-tab-cloud-btn');
+        const refreshListBtn = document.getElementById('master-refresh-list-btn');
+        const providerSel = document.getElementById('master-cloud-provider');
+        const repoFieldsEl = document.getElementById('master-cloud-repo-fields');
+        const httpsFieldsEl = document.getElementById('master-cloud-https-fields');
+        const cloudBadgeEl = document.getElementById('master-cloud-badge');
+        const cloudCfgMsgEl = document.getElementById('master-cloud-config-msg');
+
+        let activeMasterTab = 'local';
+        let cachedMasterList = { local: [], cloud: [], cloudStatus: null, cloudError: null };
+
+        const setMasterStatus = (text, kind = 'info') => {
+            if (!statusEl) return;
+            statusEl.style.display = 'block';
+            statusEl.textContent = text;
+            if (kind === 'ok') {
+                statusEl.style.background = 'rgba(16, 185, 129, 0.14)';
+                statusEl.style.border = '1px solid rgba(16, 185, 129, 0.45)';
+                statusEl.style.color = '#a7f3d0';
+            } else if (kind === 'err') {
+                statusEl.style.background = 'rgba(239, 68, 68, 0.14)';
+                statusEl.style.border = '1px solid rgba(239, 68, 68, 0.45)';
+                statusEl.style.color = '#fecaca';
+            } else {
+                statusEl.style.background = 'rgba(56, 189, 248, 0.12)';
+                statusEl.style.border = '1px solid rgba(56, 189, 248, 0.35)';
+                statusEl.style.color = '#bae6fd';
+            }
+        };
+
+        const downloadSnapshotAsFile = (snapshot) => {
+            const safeName = String(snapshot.name || snapshot.id || 'xpider_master')
+                .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
+                .replace(/\s+/g, '_')
+                .slice(0, 60);
+            const filename = `${safeName}.xpider-master.json`;
+            const jsonStr = JSON.stringify(snapshot, null, 2);
+            const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(() => {
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+            }, 400);
+            return { filename, bytes: jsonStr.length };
+        };
+
+        const rehydrateAllPopupViewsAfterMasterRestore = async () => {
+            try { if (typeof hydrateSettings === 'function') await hydrateSettings(); } catch (_) { }
+            try { if (typeof rehydrateTemplateUI === 'function') await rehydrateTemplateUI('master_restore'); } catch (_) { }
+            try { if (typeof updateSavedListsUI === 'function') await updateSavedListsUI(); } catch (_) { }
+            try {
+                const st = await chrome.storage.local.get(['xpider_queue', 'xpider_paused_checkpoint', 'xpider_total', 'xpider_counters', 'xpider_campaign_mode', 'xpider_include_forms_without_message']);
+                const q = Array.isArray(st.xpider_paused_checkpoint?.remainingQueue) && st.xpider_paused_checkpoint.remainingQueue.length > 0
+                    ? st.xpider_paused_checkpoint.remainingQueue
+                    : (Array.isArray(st.xpider_queue) ? st.xpider_queue : []);
+                campaignQueue = [...q];
+                totalTargets = Number(st.xpider_total || st.xpider_paused_checkpoint?.totalTargets || campaignQueue.length || 0);
+                try { if (typeof renderUrlsPreview === 'function') renderUrlsPreview(campaignQueue); } catch (_) { }
+                const countDisplay = document.getElementById('url-count-display');
+                if (countDisplay) countDisplay.textContent = `${campaignQueue.length} URLs loaded (Restored)`;
+                const optNoMsg = document.getElementById('xpider-opt-include-no-message');
+                if (optNoMsg && typeof st.xpider_include_forms_without_message === 'boolean') {
+                    optNoMsg.checked = st.xpider_include_forms_without_message;
+                }
+            } catch (_) { }
+            try { if (typeof hydrateCampaignState === 'function') await hydrateCampaignState(); } catch (_) { }
+            try {
+                if (typeof getPopupHistoryStore === 'function') {
+                    const phs = getPopupHistoryStore();
+                    if (phs && typeof phs.load === 'function') await phs.load();
+                }
+                if (typeof filterHistoryRecords === 'function') await filterHistoryRecords();
+            } catch (_) { }
+            try { if (typeof renderEmailCollectorUI === 'function') await renderEmailCollectorUI(); } catch (_) { }
+            try {
+                const statusBox = document.getElementById('status-box');
+                if (statusBox) statusBox.classList.remove('hidden');
+                await refreshRetryExcludingSuccessPreview();
+            } catch (_) { }
+        };
+
+        const applyRestoredSnapshot = async (snapshot, sourceLabel = '파일') => {
+            const sum = snapshot?.summary || {};
+            const confirmMsg =
+                `[${sourceLabel}] 마스터 스냅샷을 현재 워크스페이스로 복원할까요?\n\n` +
+                `• 이름: ${snapshot?.name || snapshot?.id || '-'}\n` +
+                `• 저장시각: ${snapshot?.savedAt ? String(snapshot.savedAt).replace('T', ' ').slice(0, 19) : '-'}\n` +
+                `• URL 리스트/대기: ${sum.queueCount ?? '-'}개 (남은대기 ${sum.remainingCount ?? '-'}개)\n` +
+                `• 메시지 템플릿: ${sum.templateCount ?? '-'}개 · 히스토리: ${sum.historyAttemptsCount ?? '-'}건 · 이메일: ${sum.emailCount ?? '-'}건\n\n` +
+                `※ 현재 확장 프로그램의 진행 목록·히스토리·템플릿·이메일이 스냅샷 상태로 교체되며, 프록시/API 키 설정은 그대로 보존됩니다.`;
+            if (typeof window.confirm === 'function' && !window.confirm(confirmMsg)) return false;
+
+            setMasterStatus(`⏳ [${sourceLabel}] 마스터 스냅샷 SHA-256 검증 및 복원 중...`, 'info');
+            const res = await sendBgSafe({
+                action: 'RESTORE_MASTER_WORKSPACE_SNAPSHOT',
+                snapshot
+            }, 30000);
+            if (!res || !res.success) {
+                setMasterStatus(`❌ 복원 실패: ${res?.reason || res?.error || 'UNKNOWN_ERROR'}`, 'err');
+                return false;
+            }
+            await rehydrateAllPopupViewsAfterMasterRestore();
+            setMasterStatus(
+                `✅ 마스터 스냅샷 복원 완료! (${snapshot.name || snapshot.id})\n` +
+                `• 대기 URL ${res.queueCount}개 · 모드 ${res.campaignMode || 'AUTO'}${res.isPaused ? ' (일시정지 체크포인트 복원됨)' : ''}\n` +
+                `• 상단 시작/이어하기 버튼 또는 하단 [성공 제외 재시작]으로 즉시 이어서 실행할 수 있습니다.`,
+                'ok'
+            );
+            if (typeof addLog === 'function') {
+                addLog(`📂 [MASTER_WORKSPACE] 복원 완료: ${snapshot.name || snapshot.id} (queue=${res.queueCount})`, 'success');
+            }
+            return true;
+        };
+
+        const updateCloudProviderFieldsVisibility = () => {
+            const p = providerSel ? providerSel.value : 'GITHUB_PRIVATE_GIST';
+            if (repoFieldsEl) {
+                repoFieldsEl.classList.toggle('hidden', p !== 'GITHUB_PRIVATE_REPO');
+                repoFieldsEl.style.display = p === 'GITHUB_PRIVATE_REPO' ? 'flex' : 'none';
+            }
+            if (httpsFieldsEl) {
+                httpsFieldsEl.classList.toggle('hidden', p !== 'CUSTOM_HTTPS');
+                httpsFieldsEl.style.display = p === 'CUSTOM_HTTPS' ? 'block' : 'none';
+            }
+            const tokEl = document.getElementById('master-cloud-token');
+            if (tokEl) {
+                tokEl.placeholder = p === 'GITHUB_PRIVATE_GIST'
+                    ? 'GitHub Token (gist 권한 · 비워두면 기존 토큰 유지)'
+                    : (p === 'GITHUB_PRIVATE_REPO'
+                        ? 'GitHub Token (repo 권한 · 비워두면 기존 토큰 유지)'
+                        : 'Bearer Token (선택 · 비워두면 기존 토큰 유지)');
+            }
+        };
+
+        const applyCloudStatusUI = (st) => {
+            if (!st) return;
+            if (providerSel && st.provider) providerSel.value = st.provider;
+            const slugEl = document.getElementById('master-cloud-repo-slug');
+            if (slugEl && st.owner && st.repo) slugEl.value = `${st.owner}/${st.repo}`;
+            const brEl = document.getElementById('master-cloud-branch');
+            if (brEl && st.branch) brEl.value = st.branch;
+            const prefEl = document.getElementById('master-cloud-path-prefix');
+            if (prefEl && st.pathPrefix) prefEl.value = st.pathPrefix;
+            const epEl = document.getElementById('master-cloud-endpoint-url');
+            if (epEl && st.endpointUrl) epEl.value = st.endpointUrl;
+            updateCloudProviderFieldsVisibility();
+
+            if (cloudBadgeEl) {
+                if (st.configured) {
+                    const shortLabel = st.provider === 'GITHUB_PRIVATE_GIST' ? 'Secret Gist' : (st.provider === 'GITHUB_PRIVATE_REPO' ? 'Private Repo' : 'HTTPS');
+                    cloudBadgeEl.textContent = `연결됨 (${shortLabel}${st.tokenHint ? ' · ' + st.tokenHint : ''})`;
+                    cloudBadgeEl.style.background = 'rgba(16, 185, 129, 0.25)';
+                    cloudBadgeEl.style.color = '#6ee7b7';
+                } else {
+                    cloudBadgeEl.textContent = '미설정';
+                    cloudBadgeEl.style.background = 'rgba(148,163,184,0.2)';
+                    cloudBadgeEl.style.color = '#cbd5e1';
+                }
+            }
+        };
+
+        const renderMasterSnapshotList = () => {
+            if (!listEl) return;
+            const localCntEl = document.getElementById('master-local-count');
+            const cloudCntEl = document.getElementById('master-cloud-count');
+            if (localCntEl) localCntEl.textContent = String((cachedMasterList.local || []).length);
+            if (cloudCntEl) cloudCntEl.textContent = String((cachedMasterList.cloud || []).length);
+
+            if (tabLocalBtn && tabCloudBtn) {
+                const isLocal = activeMasterTab === 'local';
+                tabLocalBtn.style.background = isLocal ? 'rgba(56, 189, 248, 0.25)' : 'rgba(15, 23, 42, 0.6)';
+                tabLocalBtn.style.borderColor = isLocal ? '#38bdf8' : 'rgba(148,163,184,0.3)';
+                tabLocalBtn.style.color = isLocal ? '#e0f2fe' : '#94a3b8';
+                tabCloudBtn.style.background = !isLocal ? 'rgba(168, 85, 247, 0.25)' : 'rgba(15, 23, 42, 0.6)';
+                tabCloudBtn.style.borderColor = !isLocal ? '#a855f7' : 'rgba(148,163,184,0.3)';
+                tabCloudBtn.style.color = !isLocal ? '#f3e8ff' : '#94a3b8';
+            }
+
+            const items = activeMasterTab === 'cloud' ? (cachedMasterList.cloud || []) : (cachedMasterList.local || []);
+            if (activeMasterTab === 'cloud' && (!cachedMasterList.cloudStatus || !cachedMasterList.cloudStatus.configured)) {
+                listEl.innerHTML = `<div style="font-size: 10.5px; color: #d8b4fe; text-align: center; padding: 10px 6px;">☁️ 프라이빗 클라우드가 아직 연결되지 않았습니다.<br>아래 [프라이빗 클라우드 연결 설정]에서 GitHub Token을 저장하세요.</div>`;
+                return;
+            }
+            if (activeMasterTab === 'cloud' && cachedMasterList.cloudError) {
+                listEl.innerHTML = `<div style="font-size: 10.5px; color: #fca5a5; text-align: center; padding: 10px 6px;">⚠️ 클라우드 목록 조회 오류: ${escapeHtmlSafe(cachedMasterList.cloudError)}</div>`;
+                return;
+            }
+            if (!items || items.length === 0) {
+                listEl.innerHTML = `<div style="font-size: 10.5px; color: #64748b; text-align: center; padding: 10px 4px;">${activeMasterTab === 'cloud' ? '클라우드에 저장된 스냅샷이 없습니다.' : 'PC 볼트에 저장된 스냅샷이 없습니다.'}</div>`;
+                return;
+            }
+
+            listEl.innerHTML = items.map(it => {
+                const dt = it.savedAt ? String(it.savedAt).replace('T', ' ').slice(0, 16) : '-';
+                const kb = it.sizeBytes ? `${Math.max(1, Math.round(it.sizeBytes / 1024))}KB` : '';
+                const s = it.summary || null;
+                const sumLine = s
+                    ? `URL ${s.queueCount ?? 0} · 기록 ${s.historyAttemptsCount ?? 0} · 템플릿 ${s.templateCount ?? 0} · 이메일 ${s.emailCount ?? 0}`
+                    : (it.provider || 'Master Snapshot');
+                const srcKey = activeMasterTab === 'cloud' ? 'cloud' : 'local';
+                return `
+                    <div style="padding: 7px 8px; background: rgba(2, 6, 23, 0.65); border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 7px;">
+                        <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 6px;">
+                            <div style="font-size: 11px; font-weight: 700; color: #f8fafc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${escapeHtmlSafe(it.name)}">${escapeHtmlSafe(it.name)}</div>
+                            <div style="font-size: 9.5px; color: #94a3b8; flex-shrink: 0;">${escapeHtmlSafe(dt)}${kb ? ' · ' + kb : ''}</div>
+                        </div>
+                        <div style="font-size: 9.5px; color: #7dd3fc; margin: 3px 0 6px 0;">${escapeHtmlSafe(sumLine)}</div>
+                        <div style="display: flex; gap: 4px;">
+                            <button type="button" class="master-item-restore-btn" data-src="${srcKey}" data-id="${escapeHtmlSafe(it.id)}" style="flex: 2; padding: 4px 6px; font-size: 10px; font-weight: 700; background: rgba(16, 185, 129, 0.2); border: 1px solid #10b981; color: #6ee7b7; border-radius: 5px; cursor: pointer;">📂 열기(복원)</button>
+                            <button type="button" class="master-item-download-btn" data-src="${srcKey}" data-id="${escapeHtmlSafe(it.id)}" style="flex: 1; padding: 4px 6px; font-size: 10px; font-weight: 700; background: rgba(59, 130, 246, 0.18); border: 1px solid #3b82f6; color: #93c5fd; border-radius: 5px; cursor: pointer;">💾 파일</button>
+                            <button type="button" class="master-item-delete-btn" data-src="${srcKey}" data-id="${escapeHtmlSafe(it.id)}" data-name="${escapeHtmlSafe(it.name)}" style="padding: 4px 7px; font-size: 10px; background: rgba(239, 68, 68, 0.16); border: 1px solid #ef4444; color: #fca5a5; border-radius: 5px; cursor: pointer;">🗑️</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            listEl.querySelectorAll('.master-item-restore-btn').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const src = btn.getAttribute('data-src');
+                    const id = btn.getAttribute('data-id');
+                    btn.disabled = true;
+                    setMasterStatus(`⏳ ${src === 'cloud' ? '클라우드' : 'PC 볼트'}에서 스냅샷 불러오는 중...`, 'info');
+                    try {
+                        const r = await sendBgSafe({ action: 'LOAD_MASTER_SNAPSHOT', sidecarPort: 18990, payload: { source: src, id } }, 65000);
+                        if (!r || !r.ok || !r.data || !r.data.ok || !r.data.snapshot) {
+                            setMasterStatus(`❌ 스냅샷 불러오기 실패: ${(r && r.data && (r.data.message || r.data.reason)) || (r && r.error) || 'LOAD_FAILED'}`, 'err');
+                            return;
+                        }
+                        await applyRestoredSnapshot(r.data.snapshot, src === 'cloud' ? '프라이빗 클라우드' : 'PC 볼트');
+                    } finally {
+                        btn.disabled = false;
+                    }
+                });
+            });
+
+            listEl.querySelectorAll('.master-item-download-btn').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const src = btn.getAttribute('data-src');
+                    const id = btn.getAttribute('data-id');
+                    btn.disabled = true;
+                    try {
+                        const r = await sendBgSafe({ action: 'LOAD_MASTER_SNAPSHOT', sidecarPort: 18990, payload: { source: src, id } }, 65000);
+                        if (!r || !r.ok || !r.data || !r.data.ok || !r.data.snapshot) {
+                            setMasterStatus(`❌ 다운로드 실패: ${(r && r.data && r.data.reason) || (r && r.error) || 'LOAD_FAILED'}`, 'err');
+                            return;
+                        }
+                        const dl = downloadSnapshotAsFile(r.data.snapshot);
+                        setMasterStatus(`✅ 로컬 파일 다운로드 완료: ${dl.filename}`, 'ok');
+                    } finally {
+                        btn.disabled = false;
+                    }
+                });
+            });
+
+            listEl.querySelectorAll('.master-item-delete-btn').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const src = btn.getAttribute('data-src');
+                    const id = btn.getAttribute('data-id');
+                    const nm = btn.getAttribute('data-name') || id;
+                    if (typeof window.confirm === 'function' && !window.confirm(`[${src === 'cloud' ? '클라우드' : 'PC 볼트'}] "${nm}" 스냅샷을 삭제할까요?`)) return;
+                    btn.disabled = true;
+                    try {
+                        const r = await sendBgSafe({ action: 'DELETE_MASTER_SNAPSHOT', sidecarPort: 18990, payload: { source: src, id } }, 30000);
+                        if (!r || !r.ok || !r.data || !r.data.ok) {
+                            setMasterStatus(`❌ 삭제 실패: ${(r && r.data && r.data.reason) || (r && r.error) || 'DELETE_FAILED'}`, 'err');
+                            return;
+                        }
+                        setMasterStatus(`🗑️ 삭제 완료: ${nm}`, 'info');
+                        await refreshMasterSnapshotList();
+                    } finally {
+                        btn.disabled = false;
+                    }
+                });
+            });
+        };
+
+        const refreshMasterSnapshotList = async () => {
+            if (listEl) listEl.innerHTML = `<div style="font-size: 10.5px; color: #94a3b8; text-align: center; padding: 10px 4px;">⏳ 볼트·클라우드 목록 조회 중...</div>`;
+            const r = await sendBgSafe({ action: 'LIST_MASTER_SNAPSHOTS', sidecarPort: 18990, source: 'all' }, 45000);
+            if (!r || !r.ok || !r.data || !r.data.ok) {
+                if (listEl) listEl.innerHTML = `<div style="font-size: 10.5px; color: #fca5a5; text-align: center; padding: 10px 4px;">⚠️ Sidecar 연결 대기 중 (${escapeHtmlSafe((r && r.error) || 'SIDECAR_OFFLINE')}). 로컬 파일 저장/열기는 오프라인에서도 바로 사용 가능합니다.</div>`;
+                return null;
+            }
+            cachedMasterList = {
+                local: Array.isArray(r.data.local) ? r.data.local : [],
+                cloud: Array.isArray(r.data.cloud) ? r.data.cloud : [],
+                cloudStatus: r.data.cloudStatus || null,
+                cloudError: r.data.cloudError || null
+            };
+            applyCloudStatusUI(cachedMasterList.cloudStatus);
+            renderMasterSnapshotList();
+            return cachedMasterList;
+        };
+
+        // Bind quick buttons
+        const saveFileBtn = document.getElementById('master-save-file-btn');
+        if (saveFileBtn) {
+            saveFileBtn.addEventListener('click', async () => {
+                saveFileBtn.disabled = true;
+                setMasterStatus('⏳ 전체 캠페인·템플릿·히스토리·이메일 스냅샷 생성 중...', 'info');
+                try {
+                    const exp = await sendBgSafe({ action: 'EXPORT_MASTER_WORKSPACE_SNAPSHOT', name: nameInput?.value || '' }, 30000);
+                    if (!exp || !exp.success || !exp.snapshot) {
+                        setMasterStatus(`❌ 마스터 스냅샷 생성 실패: ${exp?.error || 'EXPORT_FAILED'}`, 'err');
+                        return;
+                    }
+                    const dl = downloadSnapshotAsFile(exp.snapshot);
+                    const s = exp.snapshot.summary || {};
+                    setMasterStatus(
+                        `✅ 로컬 파일 저장 완료: ${dl.filename} (${Math.max(1, Math.round(dl.bytes / 1024))}KB)\n` +
+                        `• URL ${s.queueCount || 0}개 · 템플릿 ${s.templateCount || 0}개 · 히스토리 ${s.historyAttemptsCount || 0}건 · 이메일 ${s.emailCount || 0}건`,
+                        'ok'
+                    );
+                } finally {
+                    saveFileBtn.disabled = false;
+                }
+            });
+        }
+
+        const openFileBtn = document.getElementById('master-open-file-btn');
+        const openFileInput = document.getElementById('master-open-file-input');
+        if (openFileBtn && openFileInput) {
+            openFileBtn.addEventListener('click', () => {
+                openFileInput.value = '';
+                openFileInput.click();
+            });
+            openFileInput.addEventListener('change', async (ev) => {
+                const file = ev.target && ev.target.files && ev.target.files[0];
+                if (!file) return;
+                try {
+                    const text = await file.text();
+                    const parsed = JSON.parse(text);
+                    await applyRestoredSnapshot(parsed, `로컬 파일: ${file.name}`);
+                } catch (err) {
+                    setMasterStatus(`❌ 파일 읽기/파싱 실패: ${(err && err.message) || err}`, 'err');
+                }
+            });
+        }
+
+        const saveToSidecarVault = async (target) => {
+            const btn = target === 'cloud' ? document.getElementById('master-save-cloud-btn') : document.getElementById('master-save-vault-btn');
+            if (btn) btn.disabled = true;
+            try {
+                if (target === 'cloud') {
+                    const stRes = await sendBgSafe({ action: 'GET_MASTER_CLOUD_STATUS', sidecarPort: 18990 }, 15000);
+                    const st = stRes?.data || null;
+                    if (st) applyCloudStatusUI(st);
+                    if (!st || !st.configured) {
+                        if (drawerEl) drawerEl.classList.remove('hidden');
+                        const det = document.getElementById('master-cloud-config-details');
+                        if (det) det.open = true;
+                        setMasterStatus('☁️ 먼저 아래 [프라이빗 클라우드 연결 설정]에서 GitHub Token(또는 HTTPS)을 저장해 주세요.\n(로컬 파일 저장 / PC 볼트 저장은 지금 바로 사용 가능합니다.)', 'info');
+                        return;
+                    }
+                }
+                setMasterStatus(`⏳ ${target === 'cloud' ? '프라이빗 클라우드' : 'PC 볼트'}에 마스터 스냅샷 저장 중...`, 'info');
+                const exp = await sendBgSafe({ action: 'EXPORT_MASTER_WORKSPACE_SNAPSHOT', name: nameInput?.value || '' }, 30000);
+                if (!exp || !exp.success || !exp.snapshot) {
+                    setMasterStatus(`❌ 스냅샷 추출 실패: ${exp?.error || 'EXPORT_FAILED'}`, 'err');
+                    return;
+                }
+                const saveRes = await sendBgSafe({
+                    action: 'SAVE_MASTER_SNAPSHOT',
+                    sidecarPort: 18990,
+                    payload: {
+                        target,
+                        name: exp.snapshot.name,
+                        snapshot: exp.snapshot
+                    }
+                }, 65000);
+                if (!saveRes || !saveRes.ok || !saveRes.data || !saveRes.data.ok) {
+                    const reason = (saveRes && saveRes.data && (saveRes.data.message || saveRes.data.reason)) || (saveRes && saveRes.error) || 'SAVE_FAILED';
+                    setMasterStatus(`❌ ${target === 'cloud' ? '클라우드' : 'PC 볼트'} 저장 실패: ${reason}`, 'err');
+                    return;
+                }
+                const savedObj = target === 'cloud' ? saveRes.data.cloud : saveRes.data.local;
+                const s = exp.snapshot.summary || {};
+                setMasterStatus(
+                    `✅ ${target === 'cloud' ? '프라이빗 클라우드 저장 완료 (비공개 검증됨)' : 'PC 볼트 저장 완료'}: ${savedObj?.name || exp.snapshot.name}\n` +
+                    `• URL ${s.queueCount || 0}개 · 템플릿 ${s.templateCount || 0}개 · 히스토리 ${s.historyAttemptsCount || 0}건 · 이메일 ${s.emailCount || 0}건`,
+                    'ok'
+                );
+                if (drawerEl && !drawerEl.classList.contains('hidden')) {
+                    activeMasterTab = target === 'cloud' ? 'cloud' : 'local';
+                    await refreshMasterSnapshotList();
+                }
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        };
+
+        const saveVaultBtn = document.getElementById('master-save-vault-btn');
+        if (saveVaultBtn) saveVaultBtn.addEventListener('click', () => { saveToSidecarVault('local'); });
+        const saveCloudBtn = document.getElementById('master-save-cloud-btn');
+        if (saveCloudBtn) saveCloudBtn.addEventListener('click', () => { saveToSidecarVault('cloud'); });
+
+        if (drawerToggleBtn && drawerEl) {
+            drawerToggleBtn.addEventListener('click', () => {
+                const willOpen = drawerEl.classList.contains('hidden');
+                drawerEl.classList.toggle('hidden', !willOpen);
+                drawerToggleBtn.textContent = willOpen ? '📋 볼트·클라우드 ▴' : '📋 볼트·클라우드 ▾';
+                if (willOpen) {
+                    refreshMasterSnapshotList().catch(() => {});
+                }
+            });
+        }
+        if (tabLocalBtn) tabLocalBtn.addEventListener('click', () => { activeMasterTab = 'local'; renderMasterSnapshotList(); });
+        if (tabCloudBtn) tabCloudBtn.addEventListener('click', () => { activeMasterTab = 'cloud'; renderMasterSnapshotList(); });
+        if (refreshListBtn) refreshListBtn.addEventListener('click', () => { refreshMasterSnapshotList().catch(() => {}); });
+        if (providerSel) providerSel.addEventListener('change', updateCloudProviderFieldsVisibility);
+
+        const saveCloudCfgBtn = document.getElementById('master-cloud-save-cfg-btn');
+        if (saveCloudCfgBtn) {
+            saveCloudCfgBtn.addEventListener('click', async () => {
+                saveCloudCfgBtn.disabled = true;
+                if (cloudCfgMsgEl) cloudCfgMsgEl.textContent = '⏳ DPAPI 암호화 저장 중...';
+                try {
+                    const payload = {
+                        provider: providerSel ? providerSel.value : 'GITHUB_PRIVATE_GIST',
+                        token: document.getElementById('master-cloud-token')?.value || '',
+                        repoSlug: document.getElementById('master-cloud-repo-slug')?.value || '',
+                        branch: document.getElementById('master-cloud-branch')?.value || 'main',
+                        pathPrefix: document.getElementById('master-cloud-path-prefix')?.value || 'xpider-master-snapshots',
+                        endpointUrl: document.getElementById('master-cloud-endpoint-url')?.value || ''
+                    };
+                    const r = await sendBgSafe({ action: 'SAVE_MASTER_CLOUD_CONFIG', sidecarPort: 18990, payload }, 20000);
+                    if (!r || !r.ok || !r.data || !r.data.ok) {
+                        const msg = (r && r.data && (r.data.message || r.data.reason)) || (r && r.error) || 'CONFIG_SAVE_FAILED';
+                        if (cloudCfgMsgEl) { cloudCfgMsgEl.style.color = '#fca5a5'; cloudCfgMsgEl.textContent = `❌ 저장 실패: ${msg}`; }
+                        return;
+                    }
+                    const tokInput = document.getElementById('master-cloud-token');
+                    if (tokInput) tokInput.value = '';
+                    applyCloudStatusUI(r.data.status);
+                    if (cloudCfgMsgEl) { cloudCfgMsgEl.style.color = '#6ee7b7'; cloudCfgMsgEl.textContent = '✅ 프라이빗 클라우드 설정이 DPAPI로 안전하게 저장되었습니다.'; }
+                    await refreshMasterSnapshotList();
+                } finally {
+                    saveCloudCfgBtn.disabled = false;
+                }
+            });
+        }
+
+        const testCloudBtn = document.getElementById('master-cloud-test-btn');
+        if (testCloudBtn) {
+            testCloudBtn.addEventListener('click', async () => {
+                testCloudBtn.disabled = true;
+                if (cloudCfgMsgEl) { cloudCfgMsgEl.style.color = '#bae6fd'; cloudCfgMsgEl.textContent = '⏳ 클라우드 연결 및 비공개 여부 검증 중...'; }
+                try {
+                    const r = await sendBgSafe({ action: 'TEST_MASTER_CLOUD_CONNECTION', sidecarPort: 18990, payload: {} }, 30000);
+                    if (!r || !r.ok || !r.data || !r.data.ok) {
+                        const msg = (r && r.data && (r.data.message || r.data.reason)) || (r && r.error) || 'CLOUD_TEST_FAILED';
+                        if (cloudCfgMsgEl) { cloudCfgMsgEl.style.color = '#fca5a5'; cloudCfgMsgEl.textContent = `❌ 연결 실패: ${msg}`; }
+                        return;
+                    }
+                    if (cloudCfgMsgEl) { cloudCfgMsgEl.style.color = '#6ee7b7'; cloudCfgMsgEl.textContent = `✅ ${r.data.message || '연결 확인 완료'}`; }
+                    await refreshMasterSnapshotList();
+                } finally {
+                    testCloudBtn.disabled = false;
+                }
+            });
+        }
+
+        // Initial hydration of retry counts & cloud badge
+        setTimeout(() => {
+            refreshRetryExcludingSuccessPreview().catch(() => {});
+            sendBgSafe({ action: 'GET_MASTER_CLOUD_STATUS', sidecarPort: 18990 }, 10000)
+                .then(r => { if (r && r.ok && r.data && r.data.ok) applyCloudStatusUI(r.data); })
+                .catch(() => {});
+        }, 600);
+    };
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initRetryAndMasterWorkspaceUI);
+    } else {
+        initRetryAndMasterWorkspaceUI();
     }
 }

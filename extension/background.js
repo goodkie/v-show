@@ -608,6 +608,7 @@ let campaignState = {
     visitedUrls: [],
     visitedSiteKeys: [],
     skipPreviouslyAttempted: true,
+    retryExcludingSuccess: false,
     successfulUrls: [],
     sessionId: 0,
     isLoopRunning: false,
@@ -3115,6 +3116,7 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     await startCampaignOrchestrator(request.queue, request.template, request.delayMs, request.fillDelayMs, request.submitDelayMs, {
                         skipPreviouslyAttempted: request.skipPreviouslyAttempted,
                         overrideSkipAttempted: request.overrideSkipAttempted,
+                        retryExcludingSuccess: Boolean(request.retryExcludingSuccess || request.options?.retryExcludingSuccess),
                         ownerFunctionTestMode: isTestMode,
                         ownerTestSource: request.source || null,
                         campaignRunId: assignedRunId,
@@ -3127,6 +3129,491 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                 } catch (e) {
                     console.error("[StartError]", e);
                     logBg(null, `❌ Engine failed to start: ${e.message}`, "error");
+                }
+            })();
+            return true;
+        }
+
+        case 'PREVIEW_RETRY_EXCLUDING_SUCCESS': {
+            (async () => {
+                try {
+                    const hs = await getHistoryStoreInstance();
+                    if (!hs || typeof hs.buildRetryQueueExcludingSuccess !== 'function') {
+                        sendResponse({ success: false, error: 'HISTORY_STORE_UNAVAILABLE' });
+                        return;
+                    }
+                    const stored = await chrome.storage.local.get(['xpider_queue', 'xpider_paused_checkpoint', 'xpider_active_campaign_run_id']);
+                    const extraUrls = [];
+                    if (Array.isArray(request.extraUrls)) extraUrls.push(...request.extraUrls);
+                    if (Array.isArray(campaignState.queue) && campaignState.queue.length > 0) extraUrls.push(...campaignState.queue);
+                    if (Array.isArray(stored.xpider_paused_checkpoint?.remainingQueue)) extraUrls.push(...stored.xpider_paused_checkpoint.remainingQueue);
+                    if (Array.isArray(stored.xpider_queue)) extraUrls.push(...stored.xpider_queue);
+
+                    const runId = request.campaignRunId || campaignState.campaignRunId || stored.xpider_active_campaign_run_id || hs.activeCampaignRunId || null;
+                    const preview = hs.buildRetryQueueExcludingSuccess(extraUrls, {
+                        scope: request.scope || 'auto',
+                        campaignRunId: runId,
+                        includeBuckets: request.includeBuckets || undefined
+                    });
+                    sendResponse({
+                        success: true,
+                        preview,
+                        isActive: Boolean(campaignState.isActive),
+                        isPaused: Boolean(campaignState.isPaused),
+                        campaignMode: campaignState.campaignMode || 'AUTO'
+                    });
+                } catch (err) {
+                    sendResponse({ success: false, error: err?.message || 'PREVIEW_RETRY_FAILED' });
+                }
+            })();
+            return true;
+        }
+
+        case 'RETRY_EXCLUDING_SUCCESS': {
+            (async () => {
+                try {
+                    if (campaignState.isActive && !campaignState.isPaused) {
+                        sendResponse({
+                            success: false,
+                            error: 'CAMPAIGN_ALREADY_ACTIVE',
+                            reason: '현재 캠페인이 실행 중입니다. 먼저 일시정지하거나 종료한 뒤 성공 제외 재시작을 실행하세요.'
+                        });
+                        return;
+                    }
+                    const hs = await getHistoryStoreInstance();
+                    if (!hs || typeof hs.buildRetryQueueExcludingSuccess !== 'function') {
+                        sendResponse({ success: false, error: 'HISTORY_STORE_UNAVAILABLE' });
+                        return;
+                    }
+                    const stored = await chrome.storage.local.get(['xpider_queue', 'xpider_paused_checkpoint', 'xpider_active_campaign_run_id']);
+                    const extraUrls = [];
+                    if (Array.isArray(request.extraUrls)) extraUrls.push(...request.extraUrls);
+                    if (Array.isArray(campaignState.queue) && campaignState.queue.length > 0) extraUrls.push(...campaignState.queue);
+                    if (Array.isArray(stored.xpider_paused_checkpoint?.remainingQueue)) extraUrls.push(...stored.xpider_paused_checkpoint.remainingQueue);
+                    if (Array.isArray(stored.xpider_queue)) extraUrls.push(...stored.xpider_queue);
+
+                    const runId = request.campaignRunId || campaignState.campaignRunId || stored.xpider_active_campaign_run_id || hs.activeCampaignRunId || null;
+                    const preview = hs.buildRetryQueueExcludingSuccess(extraUrls, {
+                        scope: request.scope || 'auto',
+                        campaignRunId: runId,
+                        includeBuckets: request.includeBuckets || undefined
+                    });
+
+                    if (!preview.retryUrls || preview.retryUrls.length === 0) {
+                        sendResponse({
+                            success: false,
+                            error: 'NO_RETRYABLE_TARGETS',
+                            reason: `성공한 ${preview.excludedSuccessCount}건을 제외하면 재시도할 URL이 없습니다.`,
+                            preview
+                        });
+                        return;
+                    }
+
+                    const rawMode = request.campaignMode || request.options?.campaignMode;
+                    const resolvedMode = (rawMode === 'MANUAL' || rawMode === 'SEMI_AUTO') ? rawMode : 'AUTO';
+                    const newRetryRunId = 'retry_run_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
+
+                    // Persist prepared retry queue for popup synchronization
+                    await chrome.storage.local.set({
+                        xpider_queue: preview.retryUrls,
+                        xpider_total: preview.retryUrls.length,
+                        xpider_campaign_mode: resolvedMode
+                    });
+
+                    if (request.prepareOnly) {
+                        sendResponse({
+                            success: true,
+                            prepared: true,
+                            campaignRunId: newRetryRunId,
+                            campaignMode: resolvedMode,
+                            preview
+                        });
+                        return;
+                    }
+
+                    const tpl = request.template || campaignState.template || stored.xpider_paused_checkpoint?.template || null;
+                    if (!tpl || !tpl.message) {
+                        sendResponse({
+                            success: false,
+                            error: 'TEMPLATE_REQUIRED',
+                            reason: '메시지 템플릿이 비어 있습니다. 템플릿을 먼저 확인하세요.',
+                            preview
+                        });
+                        return;
+                    }
+
+                    const startOut = await startCampaignOrchestrator(
+                        preview.retryUrls,
+                        tpl,
+                        request.delayMs || campaignState.delayMs || 6000,
+                        request.fillDelayMs || campaignState.fillDelayMs || 300,
+                        request.submitDelayMs || campaignState.submitDelayMs || 1500,
+                        {
+                            skipPreviouslyAttempted: false,
+                            overrideSkipAttempted: false,
+                            retryExcludingSuccess: true,
+                            ownerFunctionTestMode: false,
+                            campaignRunId: newRetryRunId,
+                            campaignMode: resolvedMode,
+                            targetTimeoutMs: request.targetTimeoutMs || campaignState.targetTimeoutMs || 180000,
+                            includeFormsWithoutMessage: (typeof request.includeFormsWithoutMessage === 'boolean')
+                                ? request.includeFormsWithoutMessage
+                                : Boolean(campaignState.includeFormsWithoutMessage)
+                        }
+                    );
+                    sendResponse({
+                        success: Boolean(startOut && startOut.success !== false),
+                        ...(startOut || {}),
+                        campaignRunId: newRetryRunId,
+                        campaignMode: resolvedMode,
+                        preview
+                    });
+                } catch (err) {
+                    sendResponse({ success: false, error: err?.message || 'RETRY_EXCLUDING_SUCCESS_FAILED' });
+                }
+            })();
+            return true;
+        }
+
+        case 'EXPORT_MASTER_WORKSPACE_SNAPSHOT': {
+            (async () => {
+                try {
+                    const hs = await getHistoryStoreInstance();
+                    if (hs && typeof hs.persist === 'function') {
+                        await hs.persist().catch(() => {});
+                    }
+                    const MASTER_CAMPAIGN_KEYS = Array.from(new Set([
+                        ...LIST_DATA_KEYS.autoform,
+                        'xpider_active_campaign_run_id',
+                        'xpider_include_forms_without_message'
+                    ]));
+                    const MASTER_SAFE_SETTINGS_KEYS = [
+                        'xpider_lang',
+                        'xpider_delay',
+                        'xpider_delay_collect',
+                        'xpider_delay_fill',
+                        'xpider_delay_submit',
+                        'xpider_random_delay',
+                        'xpider_fill_mode',
+                        'xpider_stealth_mode',
+                        'xpider_double_submit',
+                        'xpider_auto_recovery_first',
+                        'xpider_show_manual_form_assist_popup',
+                        'xpider_default_captcha_handling',
+                        'xpider_show_captcha_choice_popup',
+                        'xpider_show_autofill_visual_confirm',
+                        'xpider_automatic_provider_fallback',
+                        'xpider_include_forms_without_message',
+                        'xpider_campaign_mode'
+                    ];
+                    const MASTER_TEMPLATE_KEYS = ['templates_v2', 'xpider_tpl', 'tplLibrary'];
+                    const MASTER_HISTORY_KEYS = Array.from(new Set([
+                        ...LIST_DATA_KEYS.history,
+                        'xpider_active_campaign_run_id'
+                    ]));
+                    const MASTER_EMAIL_KEYS = [...LIST_DATA_KEYS.emailCollector];
+
+                    const allKeys = Array.from(new Set([
+                        ...MASTER_CAMPAIGN_KEYS,
+                        ...MASTER_SAFE_SETTINGS_KEYS,
+                        ...MASTER_TEMPLATE_KEYS,
+                        ...MASTER_HISTORY_KEYS,
+                        ...MASTER_EMAIL_KEYS
+                    ]));
+                    const raw = await chrome.storage.local.get(allKeys);
+
+                    const secretRe = /(api[_-]?key|password|passwd|secret|token|credential|dpapi|authorization|private[_-]?key|clientSecret|refreshToken|accessToken|witKey|audioSttKey)/i;
+                    const forbiddenSet = new Set([
+                        'xpider_privacy_config',
+                        'xpider_captcha_api_key',
+                        'xpider_captcha_api_key_nopecha',
+                        'xpider_captcha_api_key_2captcha',
+                        'xpider_stt_api_key',
+                        'audioSttKey',
+                        'witKey'
+                    ]);
+                    const sanitizeDeep = (val, depth = 0) => {
+                        if (depth > 16 || val === null || val === undefined || typeof val !== 'object') return val;
+                        if (Array.isArray(val)) return val.map(v => sanitizeDeep(v, depth + 1));
+                        const o = {};
+                        for (const [k, v] of Object.entries(val)) {
+                            if (forbiddenSet.has(k) || secretRe.test(k)) continue;
+                            o[k] = sanitizeDeep(v, depth + 1);
+                        }
+                        return o;
+                    };
+                    const pickKeys = (keys) => {
+                        const out = {};
+                        for (const k of keys) {
+                            if (raw[k] !== undefined) out[k] = raw[k];
+                        }
+                        return out;
+                    };
+
+                    const campaignSection = pickKeys(MASTER_CAMPAIGN_KEYS);
+                    // Merge live in-memory campaign state if newer and ensure restored snapshot never auto-fires
+                    if (Array.isArray(campaignState.queue) && campaignState.queue.length > 0 && (!Array.isArray(campaignSection.xpider_queue) || campaignSection.xpider_queue.length === 0)) {
+                        campaignSection.xpider_queue = [...campaignState.queue];
+                    }
+                    if (!campaignSection.xpider_paused_checkpoint && campaignState.pausedCheckpoint) {
+                        campaignSection.xpider_paused_checkpoint = { ...campaignState.pausedCheckpoint };
+                    }
+                    // If campaign has remaining items in queue and no explicit pausedCheckpoint, capture a clean resumable checkpoint
+                    const liveQueue = Array.isArray(campaignState.queue) && campaignState.queue.length > 0
+                        ? [...campaignState.queue]
+                        : (Array.isArray(campaignSection.xpider_queue) ? [...campaignSection.xpider_queue] : []);
+                    if (!campaignSection.xpider_paused_checkpoint && liveQueue.length > 0 && (campaignState.isActive || campaignState.isPaused || (campaignState.visitedUrls && campaignState.visitedUrls.length > 0))) {
+                        campaignSection.xpider_paused_checkpoint = {
+                            campaignRunId: campaignState.campaignRunId || raw.xpider_active_campaign_run_id || null,
+                            remainingQueue: liveQueue,
+                            visitedUrls: [...(campaignState.visitedUrls || [])],
+                            visitedSiteKeys: [...(campaignState.visitedSiteKeys || [])],
+                            skipPreviouslyAttempted: campaignState.skipPreviouslyAttempted !== false,
+                            retryExcludingSuccess: Boolean(campaignState.retryExcludingSuccess),
+                            successfulUrls: [...(campaignState.successfulUrls || [])],
+                            successCount: campaignState.successCount || 0,
+                            totalTargets: campaignState.totalTargets || liveQueue.length,
+                            targetTimeoutMs: campaignState.targetTimeoutMs || 180000,
+                            template: campaignState.template || raw.xpider_tpl || null,
+                            templateId: campaignState.templateId || 'default',
+                            templateVersion: campaignState.templateVersion || 1,
+                            delayMs: campaignState.delayMs || 6000,
+                            fillDelayMs: campaignState.fillDelayMs || 300,
+                            submitDelayMs: campaignState.submitDelayMs || 1500,
+                            pausedAt: Date.now(),
+                            pausedByOperator: true,
+                            counters: { ...(campaignState.counters || {}) },
+                            campaignMode: campaignState.campaignMode || raw.xpider_campaign_mode || 'AUTO',
+                            includeFormsWithoutMessage: Boolean(campaignState.includeFormsWithoutMessage || raw.xpider_include_forms_without_message)
+                        };
+                    }
+                    campaignSection.xpider_isActive = false;
+                    campaignSection.xpider_isPaused = Boolean(campaignSection.xpider_paused_checkpoint && Array.isArray(campaignSection.xpider_paused_checkpoint.remainingQueue) && campaignSection.xpider_paused_checkpoint.remainingQueue.length > 0);
+                    campaignSection.xpider_campaign_mode = campaignState.campaignMode || campaignSection.xpider_campaign_mode || 'AUTO';
+                    if (campaignState.counters) {
+                        campaignSection.xpider_counters = { ...(campaignSection.xpider_counters || {}), ...campaignState.counters };
+                    }
+
+                    const payload = sanitizeDeep({
+                        campaign: campaignSection,
+                        settings: pickKeys(MASTER_SAFE_SETTINGS_KEYS),
+                        templates: pickKeys(MASTER_TEMPLATE_KEYS),
+                        history: pickKeys(MASTER_HISTORY_KEYS),
+                        emailCollector: pickKeys(MASTER_EMAIL_KEYS)
+                    });
+
+                    // Compute canonical SHA-256 over JSON.stringify(payload)
+                    const payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
+                    const digestBuf = await crypto.subtle.digest('SHA-256', payloadBytes);
+                    const sha256 = Array.from(new Uint8Array(digestBuf)).map(b => b.toString(16).padStart(2, '0')).join('');
+
+                    const ledgerStats = (hs && typeof hs.getLedgerStats === 'function')
+                        ? hs.getLedgerStats(campaignState.campaignRunId ? 'currentRun' : 'currentGeneration', campaignState.campaignRunId)
+                        : null;
+                    const emailRecs = payload.emailCollector?.xpider_email_records;
+                    const emailObj = payload.emailCollector?.xpider_email_collector_v1?.emails;
+                    const emailCount = Array.isArray(emailRecs)
+                        ? emailRecs.length
+                        : (emailObj && typeof emailObj === 'object' ? Object.keys(emailObj).length : 0);
+                    const tplMap = payload.templates?.templates_v2?.templates;
+                    const templateCount = (tplMap && typeof tplMap === 'object') ? Object.keys(tplMap).length : (payload.templates?.xpider_tpl ? 1 : 0);
+                    const queueCount = Array.isArray(payload.campaign?.xpider_queue) ? payload.campaign.xpider_queue.length : 0;
+                    const cpRemaining = Array.isArray(payload.campaign?.xpider_paused_checkpoint?.remainingQueue)
+                        ? payload.campaign.xpider_paused_checkpoint.remainingQueue.length
+                        : queueCount;
+
+                    const nowIso = new Date().toISOString();
+                    const snapName = String(request.name || '').trim() || `XPIDER Master ${nowIso.replace('T', ' ').slice(0, 16)}`;
+                    const snapId = `master_${nowIso.replace(/[-:T.Z]/g, '').slice(0, 14)}_${Math.random().toString(36).slice(2, 8)}`;
+                    const manifestVer = (chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '7.1.0';
+
+                    const snapshot = {
+                        schemaVersion: 'xpider-master-workspace-v1',
+                        id: snapId,
+                        name: snapName.slice(0, 120),
+                        notes: String(request.notes || '').trim().slice(0, 500),
+                        savedAt: nowIso,
+                        appVersion: manifestVer,
+                        summary: {
+                            queueCount,
+                            remainingCount: cpRemaining,
+                            savedListsCount: Array.isArray(payload.campaign?.xpider_saved_lists) ? payload.campaign.xpider_saved_lists.length : 0,
+                            templateCount,
+                            historyAttemptsCount: Array.isArray(payload.history?.xpider_history_attempts) ? payload.history.xpider_history_attempts.length : 0,
+                            historySuccessCount: ledgerStats?.success || 0,
+                            historyFailureCount: ledgerStats?.failure || 0,
+                            historyTimeoutCount: ledgerStats?.timeout || 0,
+                            historyUnknownCount: ledgerStats?.unknown || 0,
+                            historySkippedCount: ledgerStats?.skipped || 0,
+                            emailCount,
+                            campaignMode: payload.campaign?.xpider_campaign_mode || 'AUTO',
+                            isPaused: Boolean(payload.campaign?.xpider_isPaused)
+                        },
+                        payload,
+                        integrity: {
+                            alg: 'sha256',
+                            sha256
+                        }
+                    };
+
+                    logBg(null, `💾 [MASTER_WORKSPACE] Exported snapshot "${snapshot.name}" (urls=${queueCount}, history=${snapshot.summary.historyAttemptsCount}, emails=${emailCount}, templates=${templateCount}, sha256=${sha256.slice(0, 12)}...)`, 'success');
+                    sendResponse({ success: true, snapshot });
+                } catch (err) {
+                    sendResponse({ success: false, error: err?.message || 'EXPORT_MASTER_SNAPSHOT_FAILED' });
+                }
+            })();
+            return true;
+        }
+
+        case 'RESTORE_MASTER_WORKSPACE_SNAPSHOT': {
+            (async () => {
+                try {
+                    if (campaignState.isActive && !campaignState.isPaused) {
+                        sendResponse({
+                            success: false,
+                            error: 'CAMPAIGN_ACTIVE_STOP_FIRST',
+                            reason: '캠페인이 실행 중일 때는 마스터 스냅샷을 복원할 수 없습니다. 먼저 일시정지 또는 종료하세요.'
+                        });
+                        return;
+                    }
+                    const snapshot = request.snapshot;
+                    if (!snapshot || typeof snapshot !== 'object' || snapshot.schemaVersion !== 'xpider-master-workspace-v1' || !snapshot.payload || typeof snapshot.payload !== 'object') {
+                        sendResponse({
+                            success: false,
+                            error: 'INVALID_MASTER_SNAPSHOT',
+                            reason: '유효한 XPIDER 마스터 스냅샷(xpider-master-workspace-v1) 파일이 아닙니다.'
+                        });
+                        return;
+                    }
+
+                    // Fail-closed SHA-256 verification when integrity block is present
+                    const expectedSha = String(snapshot.integrity?.sha256 || '').trim().toLowerCase();
+                    if (expectedSha) {
+                        const payloadBytes = new TextEncoder().encode(JSON.stringify(snapshot.payload));
+                        const digestBuf = await crypto.subtle.digest('SHA-256', payloadBytes);
+                        const actualSha = Array.from(new Uint8Array(digestBuf)).map(b => b.toString(16).padStart(2, '0')).join('');
+                        if (actualSha !== expectedSha) {
+                            sendResponse({
+                                success: false,
+                                error: 'SNAPSHOT_SHA256_MISMATCH',
+                                reason: `스냅샷 무결성(SHA-256) 검증에 실패했습니다. 파일이 손상되었거나 변조되었습니다.`
+                            });
+                            return;
+                        }
+                    }
+
+                    // Defensive secret stripping before writing anything to chrome.storage.local
+                    const secretRe = /(api[_-]?key|password|passwd|secret|token|credential|dpapi|authorization|private[_-]?key|clientSecret|refreshToken|accessToken|witKey|audioSttKey)/i;
+                    const forbiddenSet = new Set([
+                        'xpider_privacy_config',
+                        'xpider_captcha_api_key',
+                        'xpider_captcha_api_key_nopecha',
+                        'xpider_captcha_api_key_2captcha',
+                        'xpider_stt_api_key',
+                        'audioSttKey',
+                        'witKey'
+                    ]);
+                    const sanitizeDeep = (val, depth = 0) => {
+                        if (depth > 16 || val === null || val === undefined || typeof val !== 'object') return val;
+                        if (Array.isArray(val)) return val.map(v => sanitizeDeep(v, depth + 1));
+                        const o = {};
+                        for (const [k, v] of Object.entries(val)) {
+                            if (forbiddenSet.has(k) || secretRe.test(k)) continue;
+                            o[k] = sanitizeDeep(v, depth + 1);
+                        }
+                        return o;
+                    };
+
+                    const cleanPayload = sanitizeDeep(snapshot.payload);
+                    const keysToRemove = Array.from(new Set([
+                        ...LIST_DATA_KEYS.autoform,
+                        ...LIST_DATA_KEYS.history,
+                        ...LIST_DATA_KEYS.emailCollector,
+                        'xpider_active_campaign_run_id'
+                    ]));
+                    await chrome.storage.local.remove(keysToRemove);
+
+                    const toWrite = {};
+                    const mergeSection = (sec) => {
+                        if (!sec || typeof sec !== 'object') return;
+                        for (const [k, v] of Object.entries(sec)) {
+                            if (forbiddenSet.has(k) || secretRe.test(k)) continue;
+                            if (v !== undefined) toWrite[k] = v;
+                        }
+                    };
+                    mergeSection(cleanPayload.settings);
+                    mergeSection(cleanPayload.templates);
+                    mergeSection(cleanPayload.history);
+                    mergeSection(cleanPayload.emailCollector);
+                    mergeSection(cleanPayload.campaign);
+
+                    // Always restore safely in non-running state
+                    toWrite.xpider_isActive = false;
+                    const restoredCp = toWrite.xpider_paused_checkpoint || null;
+                    toWrite.xpider_isPaused = Boolean(restoredCp && Array.isArray(restoredCp.remainingQueue) && restoredCp.remainingQueue.length > 0);
+                    await chrome.storage.local.set(toWrite);
+
+                    // Re-hydrate in-memory campaignState & HistoryStore
+                    campaignState.isActive = false;
+                    campaignState.isLoopRunning = false;
+                    campaignState.isPaused = Boolean(toWrite.xpider_isPaused);
+                    campaignState.pausedByOperator = Boolean(toWrite.xpider_isPaused);
+                    campaignState.pausedCheckpoint = restoredCp;
+                    campaignState.queue = Array.isArray(restoredCp?.remainingQueue)
+                        ? [...restoredCp.remainingQueue]
+                        : (Array.isArray(toWrite.xpider_queue) ? [...toWrite.xpider_queue] : []);
+                    campaignState.visitedUrls = Array.isArray(restoredCp?.visitedUrls)
+                        ? [...restoredCp.visitedUrls]
+                        : (Array.isArray(toWrite.xpider_visited_urls) ? [...toWrite.xpider_visited_urls] : []);
+                    campaignState.visitedSiteKeys = Array.isArray(restoredCp?.visitedSiteKeys) ? [...restoredCp.visitedSiteKeys] : [];
+                    campaignState.successfulUrls = Array.isArray(restoredCp?.successfulUrls)
+                        ? [...restoredCp.successfulUrls]
+                        : (Array.isArray(toWrite.xpider_successful) ? [...toWrite.xpider_successful] : []);
+                    campaignState.campaignMode = toWrite.xpider_campaign_mode || restoredCp?.campaignMode || 'AUTO';
+                    campaignState.includeFormsWithoutMessage = Boolean(toWrite.xpider_include_forms_without_message || restoredCp?.includeFormsWithoutMessage);
+                    campaignState.campaignRunId = toWrite.xpider_active_campaign_run_id || restoredCp?.campaignRunId || null;
+                    campaignState.template = restoredCp?.template || toWrite.xpider_tpl || campaignState.template;
+                    campaignState.totalTargets = Number(toWrite.xpider_total || restoredCp?.totalTargets || campaignState.queue.length || 0);
+                    campaignState.isNetworkDegraded = false;
+                    campaignState.networkRecoveryPhase = null;
+                    campaignState.networkCheckpoint = null;
+
+                    if (toWrite.xpider_counters && typeof toWrite.xpider_counters === 'object') {
+                        campaignState.counters = { ...campaignState.counters, ...toWrite.xpider_counters };
+                    }
+
+                    // Reload authoritative HistoryStore from restored storage
+                    if (!self.__xpiderHistoryStore && typeof self.HistoryStore === 'function') {
+                        self.__xpiderHistoryStore = new self.HistoryStore(chrome.storage.local);
+                    }
+                    if (self.__xpiderHistoryStore && typeof self.__xpiderHistoryStore.load === 'function') {
+                        await self.__xpiderHistoryStore.load();
+                        if (campaignState.campaignRunId) {
+                            self.__xpiderHistoryStore.activeCampaignRunId = campaignState.campaignRunId;
+                        }
+                        await syncCampaignCountersFromLedger(self.__xpiderHistoryStore);
+                    }
+
+                    await saveCampaignState().catch(() => {});
+                    broadcastCounters();
+                    chrome.runtime.sendMessage({
+                        action: 'MASTER_WORKSPACE_RESTORED',
+                        name: snapshot.name || snapshot.id,
+                        summary: snapshot.summary || null
+                    }).catch(() => {});
+
+                    logBg(null, `📂 [MASTER_WORKSPACE] Restored snapshot "${snapshot.name || snapshot.id}" cleanly (queue=${campaignState.queue.length}, paused=${campaignState.isPaused}).`, 'success');
+                    sendResponse({
+                        success: true,
+                        name: snapshot.name || snapshot.id,
+                        id: snapshot.id || null,
+                        queueCount: campaignState.queue.length,
+                        isPaused: campaignState.isPaused,
+                        campaignMode: campaignState.campaignMode,
+                        summary: snapshot.summary || null
+                    });
+                } catch (err) {
+                    sendResponse({ success: false, error: err?.message || 'RESTORE_MASTER_SNAPSHOT_FAILED' });
                 }
             })();
             return true;
@@ -5251,7 +5738,14 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
         case 'INSTALL_APP_UPDATE':
         case 'GRAND_RESET_EMAIL_STUDIO':
         case 'LIST_UPLOADED_EMAIL_IMAGES':
-        case 'DELETE_UPLOADED_EMAIL_IMAGE': {
+        case 'DELETE_UPLOADED_EMAIL_IMAGE':
+        case 'GET_MASTER_CLOUD_STATUS':
+        case 'SAVE_MASTER_CLOUD_CONFIG':
+        case 'TEST_MASTER_CLOUD_CONNECTION':
+        case 'LIST_MASTER_SNAPSHOTS':
+        case 'SAVE_MASTER_SNAPSHOT':
+        case 'LOAD_MASTER_SNAPSHOT':
+        case 'DELETE_MASTER_SNAPSHOT': {
             (async () => {
                 const bgT0 = Date.now();
                 const reqPort = Number(request.sidecarPort);
@@ -5277,7 +5771,7 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                         return r.token || null;
                     };
                     let token = explicitToken || await pairTok(false);
-                    const isPost = request.action === 'SYNC_EMAIL_PRODUCTION_RECIPIENTS' || request.action === 'RUN_EMAIL_PRODUCTION_QUEUE' || request.action === 'STOP_EMAIL_PRODUCTION_QUEUE' || request.action === 'SEND_REAL_TEST_EMAIL' || request.action === 'RECONCILE_CAMPAIGN_RESEND' || request.action === 'PREVIEW_SECOND_WAVE' || request.action === 'START_SECOND_WAVE' || request.action === 'SAVE_GEMINI_COPY_API_KEY' || request.action === 'TEST_GEMINI_COPY_CONNECTION' || request.action === 'REQUEST_EMAIL_COPY_SUGGESTION' || request.action === 'VERIFY_RECIPIENT_DOMAINS_DNS' || request.action === 'SAVE_IMAGE_HOST_CONFIG' || request.action === 'UPLOAD_EMAIL_IMAGE' || request.action === 'DELETE_UPLOADED_EMAIL_IMAGE' || request.action === 'SAVE_UNSUBSCRIBE_CONFIG' || request.action === 'SAVE_GMAIL_OAUTH_CLIENT' || request.action === 'START_GMAIL_OAUTH' || request.action === 'UPDATE_GMAIL_ACCOUNT' || request.action === 'DISCONNECT_GMAIL_ACCOUNT' || request.action === 'SEND_GMAIL_SELF_TEST' || request.action === 'PREPARE_GMAIL_QUEUE' || request.action === 'RUN_GMAIL_PRODUCTION_QUEUE' || request.action === 'STOP_GMAIL_PRODUCTION_QUEUE' || request.action === 'CHECK_GMAIL_HYGIENE' || request.action === 'OPTIMIZE_GMAIL_DELIVERABILITY' || request.action === 'OPTIMIZE_EMAIL_DELIVERABILITY' || request.action === 'SAVE_GMAIL_DOMAIN_CONFIG' || request.action === 'CHECK_GMAIL_DOMAIN_ALIGNMENT' || request.action === 'SAVE_FULL_CAMPAIGN' || request.action === 'DELETE_SAVED_CAMPAIGN' || request.action === 'SAVE_GMAIL_WEB_COMPOSE_ACCOUNT' || request.action === 'DELETE_GMAIL_WEB_COMPOSE_ACCOUNT' || request.action === 'PREPARE_GMAIL_WEB_COMPOSE_QUEUE' || request.action === 'NEXT_GMAIL_WEB_COMPOSE_BATCH' || request.action === 'MARK_GMAIL_WEB_COMPOSE_ITEM' || request.action === 'PAUSE_GMAIL_WEB_COMPOSE_QUEUE' || request.action === 'REMOVE_GMAIL_WEB_COMPOSE_ITEM' || request.action === 'RESET_GMAIL_WEB_COMPOSE_HISTORY' || request.action === 'INSTALL_APP_UPDATE' || request.action === 'GRAND_RESET_EMAIL_STUDIO';
+                    const isPost = request.action === 'SYNC_EMAIL_PRODUCTION_RECIPIENTS' || request.action === 'RUN_EMAIL_PRODUCTION_QUEUE' || request.action === 'STOP_EMAIL_PRODUCTION_QUEUE' || request.action === 'SEND_REAL_TEST_EMAIL' || request.action === 'RECONCILE_CAMPAIGN_RESEND' || request.action === 'PREVIEW_SECOND_WAVE' || request.action === 'START_SECOND_WAVE' || request.action === 'SAVE_GEMINI_COPY_API_KEY' || request.action === 'TEST_GEMINI_COPY_CONNECTION' || request.action === 'REQUEST_EMAIL_COPY_SUGGESTION' || request.action === 'VERIFY_RECIPIENT_DOMAINS_DNS' || request.action === 'SAVE_IMAGE_HOST_CONFIG' || request.action === 'UPLOAD_EMAIL_IMAGE' || request.action === 'DELETE_UPLOADED_EMAIL_IMAGE' || request.action === 'SAVE_UNSUBSCRIBE_CONFIG' || request.action === 'SAVE_GMAIL_OAUTH_CLIENT' || request.action === 'START_GMAIL_OAUTH' || request.action === 'UPDATE_GMAIL_ACCOUNT' || request.action === 'DISCONNECT_GMAIL_ACCOUNT' || request.action === 'SEND_GMAIL_SELF_TEST' || request.action === 'PREPARE_GMAIL_QUEUE' || request.action === 'RUN_GMAIL_PRODUCTION_QUEUE' || request.action === 'STOP_GMAIL_PRODUCTION_QUEUE' || request.action === 'CHECK_GMAIL_HYGIENE' || request.action === 'OPTIMIZE_GMAIL_DELIVERABILITY' || request.action === 'OPTIMIZE_EMAIL_DELIVERABILITY' || request.action === 'SAVE_GMAIL_DOMAIN_CONFIG' || request.action === 'CHECK_GMAIL_DOMAIN_ALIGNMENT' || request.action === 'SAVE_FULL_CAMPAIGN' || request.action === 'DELETE_SAVED_CAMPAIGN' || request.action === 'SAVE_GMAIL_WEB_COMPOSE_ACCOUNT' || request.action === 'DELETE_GMAIL_WEB_COMPOSE_ACCOUNT' || request.action === 'PREPARE_GMAIL_WEB_COMPOSE_QUEUE' || request.action === 'NEXT_GMAIL_WEB_COMPOSE_BATCH' || request.action === 'MARK_GMAIL_WEB_COMPOSE_ITEM' || request.action === 'PAUSE_GMAIL_WEB_COMPOSE_QUEUE' || request.action === 'REMOVE_GMAIL_WEB_COMPOSE_ITEM' || request.action === 'RESET_GMAIL_WEB_COMPOSE_HISTORY' || request.action === 'INSTALL_APP_UPDATE' || request.action === 'GRAND_RESET_EMAIL_STUDIO' || request.action === 'SAVE_MASTER_CLOUD_CONFIG' || request.action === 'TEST_MASTER_CLOUD_CONNECTION' || request.action === 'SAVE_MASTER_SNAPSHOT' || request.action === 'LOAD_MASTER_SNAPSHOT' || request.action === 'DELETE_MASTER_SNAPSHOT';
                     const cid = encodeURIComponent(String(request.campaignId || 'default'));
                     const cutoff = encodeURIComponent(String(request.cutoffHours ?? 24));
                     const logLimit = Math.max(10, Math.min(300, Number(request.limit || 150)));
@@ -5340,18 +5834,25 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                         GET_APP_VERSION_INFO: '/app/update/current',
                         CHECK_APP_UPDATE: '/app/update/check',
                         INSTALL_APP_UPDATE: '/app/update/install',
-                        GRAND_RESET_EMAIL_STUDIO: '/email/grand-reset'
+                        GRAND_RESET_EMAIL_STUDIO: '/email/grand-reset',
+                        GET_MASTER_CLOUD_STATUS: '/master-workspace/cloud/status',
+                        SAVE_MASTER_CLOUD_CONFIG: '/master-workspace/cloud/config',
+                        TEST_MASTER_CLOUD_CONNECTION: '/master-workspace/cloud/test',
+                        LIST_MASTER_SNAPSHOTS: `/master-workspace/list?source=${encodeURIComponent(String(request.source || 'all'))}`,
+                        SAVE_MASTER_SNAPSHOT: '/master-workspace/save',
+                        LOAD_MASTER_SNAPSHOT: '/master-workspace/load',
+                        DELETE_MASTER_SNAPSHOT: '/master-workspace/delete'
                     };
                     const url = `http://127.0.0.1:${ctrlPort}${routeMap[request.action]}`;
                     const timeoutMs = request.action === 'INSTALL_APP_UPDATE'
                         ? 120000
                         : (request.action === 'RECONCILE_CAMPAIGN_RESEND'
                         ? 90000
-                        : (request.action === 'UPLOAD_EMAIL_IMAGE'
+                        : (request.action === 'UPLOAD_EMAIL_IMAGE' || request.action === 'SAVE_MASTER_SNAPSHOT' || request.action === 'LOAD_MASTER_SNAPSHOT'
                             ? 65000
                             : (request.action === 'SYNC_EMAIL_PRODUCTION_RECIPIENTS'
                                 ? 45000
-                                : (request.action === 'PREPARE_GMAIL_QUEUE' || request.action === 'LIST_UPLOADED_EMAIL_IMAGES' || request.action === 'DELETE_UPLOADED_EMAIL_IMAGE'
+                                : (request.action === 'PREPARE_GMAIL_QUEUE' || request.action === 'LIST_UPLOADED_EMAIL_IMAGES' || request.action === 'DELETE_UPLOADED_EMAIL_IMAGE' || request.action === 'LIST_MASTER_SNAPSHOTS' || request.action === 'DELETE_MASTER_SNAPSHOT' || request.action === 'TEST_MASTER_CLOUD_CONNECTION'
                                     ? 45000
                                     : ((request.action === 'SEND_REAL_TEST_EMAIL' || request.action === 'RUN_EMAIL_PRODUCTION_QUEUE' || request.action === 'RESUME_EMAIL_PRODUCTION_QUEUE' || request.action === 'SEND_GMAIL_SELF_TEST' || request.action === 'RUN_GMAIL_PRODUCTION_QUEUE')
                                         ? 35000
@@ -8068,8 +8569,9 @@ async function startCampaignOrchestrator(queue, template, delayMs, fillDelayMs =
         // [Directive B & C Authoritative Owner Test Override]
         // In Owner Test Mode on test-only builds with loopback fixtures, always bypass prior attempts!
         const allowOwnerTestBypass = isTestOnlyBuild && isOwnerTestMode && allLoopback && Boolean(options.overrideSkipAttempted);
+        const retryExcludingSuccess = Boolean(options.retryExcludingSuccess);
 
-        const shouldSkipAttempted = allowOwnerTestBypass ? false : ((options.skipPreviouslyAttempted !== false) && (!options.overrideSkipAttempted));
+        const shouldSkipAttempted = (allowOwnerTestBypass || retryExcludingSuccess) ? false : ((options.skipPreviouslyAttempted !== false) && (!options.overrideSkipAttempted));
 
         for (const rawUrl of (Array.isArray(queue) ? queue : [])) {
             if (!rawUrl || typeof rawUrl !== 'string') continue;
@@ -8088,7 +8590,8 @@ async function startCampaignOrchestrator(queue, template, delayMs, fillDelayMs =
                 if (typeof hs.checkDuplicateOrSuppressed === 'function') {
                     const dupCheck = hs.checkDuplicateOrSuppressed(rawUrl, {
                         skipPreviouslyAttempted: shouldSkipAttempted,
-                        matchBySiteHost: true
+                        matchBySiteHost: true,
+                        retryExcludingSuccess
                     });
                     if (dupCheck && dupCheck.blocked) {
                         if (dupCheck.reason === 'PREVIOUSLY_ATTEMPTED') {
@@ -8116,6 +8619,9 @@ async function startCampaignOrchestrator(queue, template, delayMs, fillDelayMs =
             executableQueue.push(rawUrl);
         }
 
+        if (retryExcludingSuccess) {
+            logBg(null, `🔁 [RETRY_EXCLUDING_SUCCESS] 성공 URL 제외 재시작 활성화 | 입력=${originalInputCount} | 성공제외=${suppressedCount} | 중복=${dupCount} | 실행대상=${executableQueue.length}`, "info");
+        }
         logBg(null, `📊 [Queue Filter] Input: ${originalInputCount} | Duplicates: ${dupCount} | Already-Registered/Suppressed: ${suppressedCount} | History-Attempted: ${historySkippedCount} | Executable: ${executableQueue.length}`, "info");
         if (executableQueue.length === 0 && originalInputCount > 0) {
             logBg(null, `⚠️ [Queue Filter] All ${originalInputCount} targets were skipped (duplicates=${dupCount}, registered/suppressed=${suppressedCount}, historySkipped=${historySkippedCount}). If intentionally re-sending, disable 'Skip Previously Attempted' or reset history suppression.`, "warning");
@@ -8189,6 +8695,7 @@ async function startCampaignOrchestrator(queue, template, delayMs, fillDelayMs =
         campaignState.counters.completed = 0;
         campaignState.counters.skippedHistory = dupCount + suppressedCount + historySkippedCount;
         campaignState.skipPreviouslyAttempted = shouldSkipAttempted;
+        campaignState.retryExcludingSuccess = retryExcludingSuccess;
         campaignState.visitedUrls = [];
         campaignState.visitedSiteKeys = [];
         campaignState.successfulUrls = [];
@@ -8481,6 +8988,7 @@ async function pauseCampaignOrchestrator(saveCheckpoint = true) {
             visitedUrls: [...campaignState.visitedUrls],
             visitedSiteKeys: [...(campaignState.visitedSiteKeys || [])],
             skipPreviouslyAttempted: campaignState.skipPreviouslyAttempted !== false,
+            retryExcludingSuccess: Boolean(campaignState.retryExcludingSuccess),
             successfulUrls: [...campaignState.successfulUrls],
             successCount: campaignState.successCount,
             totalTargets: campaignState.totalTargets,
@@ -8578,6 +9086,7 @@ async function resumeCampaignOrchestrator(options = {}) {
     campaignState.visitedUrls = [...(checkpoint.visitedUrls || [])].filter(u => !requeuedNorms.has(normalizeUrl(u)));
     campaignState.visitedSiteKeys = [...(checkpoint.visitedSiteKeys || [])].filter(k => !requeuedSiteKeys.has(k));
     campaignState.skipPreviouslyAttempted = checkpoint.skipPreviouslyAttempted !== undefined ? Boolean(checkpoint.skipPreviouslyAttempted) : true;
+    campaignState.retryExcludingSuccess = Boolean(checkpoint.retryExcludingSuccess);
     campaignState.successfulUrls = [...(checkpoint.successfulUrls || [])];
     campaignState.successCount = checkpoint.successCount || 0;
     campaignState.totalTargets = checkpoint.totalTargets || campaignState.queue.length;
@@ -9097,8 +9606,9 @@ async function processNextCampaignTarget(loopSessionId, loopGeneration) {
                 runtimeSkipDetail = `already processed in current run (key=${siteKey || normalized})`;
             } else if (!campaignState.ownerFunctionTestMode && hsPreCheck && typeof hsPreCheck.checkDuplicateOrSuppressed === 'function') {
                 const liveDup = hsPreCheck.checkDuplicateOrSuppressed(targetUrl, {
-                    skipPreviouslyAttempted: campaignState.skipPreviouslyAttempted !== false,
-                    matchBySiteHost: true
+                    skipPreviouslyAttempted: campaignState.retryExcludingSuccess ? false : (campaignState.skipPreviouslyAttempted !== false),
+                    matchBySiteHost: true,
+                    retryExcludingSuccess: Boolean(campaignState.retryExcludingSuccess)
                 });
                 if (liveDup && liveDup.blocked) {
                     runtimeSkipReason = liveDup.reason === 'PREVIOUSLY_ATTEMPTED'

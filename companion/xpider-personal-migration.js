@@ -52,7 +52,8 @@ const SENSITIVE_ACL_FILES = new Set([
   '.suppressed_recipient_hashes.json',
   '.email_saved_campaigns.json',
   '.gmail_oauth_client.dpapi.json',
-  '.gmail_accounts_vault.dpapi.json'
+  '.gmail_accounts_vault.dpapi.json',
+  '.master_cloud_config.dpapi.json'
 ]);
 
 function repairSidecarFileAcls({ targetStateDir, trustedTestMode = false } = {}) {
@@ -184,6 +185,31 @@ function packPersonalSeed({
     }
   }
 
+  // Unwrap DPAPI Master Workspace Private Cloud Config (.master_cloud_config.dpapi.json -> tokenRef)
+  let masterCloudConfig = null;
+  const masterCloudPath = path.join(sourceStateDir, '.master_cloud_config.dpapi.json');
+  if (fs.existsSync(masterCloudPath)) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(masterCloudPath, 'utf8'));
+      const plainToken = raw.tokenRef ? tryDecryptField(raw.tokenRef, box) : '';
+      masterCloudConfig = {
+        version: raw.version || 1,
+        provider: raw.provider || 'GITHUB_PRIVATE_GIST',
+        owner: raw.owner || '',
+        repo: raw.repo || '',
+        branch: raw.branch || 'main',
+        pathPrefix: raw.pathPrefix || 'xpider-master-snapshots',
+        endpointUrl: raw.endpointUrl || '',
+        tokenHint: raw.tokenHint || '',
+        token: plainToken,
+        updatedAt: raw.updatedAt || new Date().toISOString()
+      };
+      includedNames.push('.master_cloud_config.dpapi.json(re-sealable)');
+    } catch (err) {
+      throw new Error(`FAILED_TO_UNWRAP_MASTER_CLOUD_DPAPI: ${err.message}`);
+    }
+  }
+
   // Unwrap Privacy Relay config & DPAPI node credentials (%LOCALAPPDATA%\XPIDER_Privacy_Relay)
   let privacyRelay = null;
   if (sourcePrivacyDir && fs.existsSync(sourcePrivacyDir)) {
@@ -255,6 +281,7 @@ function packPersonalSeed({
     files,
     gmailOAuthClient,
     gmailAccountsVault,
+    masterCloudConfig,
     privacyRelay
   };
 
@@ -415,6 +442,33 @@ function applyPersonalSeed({
       };
       writeFileSafe(destPath, JSON.stringify(resealedVault, null, 2) + '\n', true);
       applied.push(`.gmail_accounts_vault.dpapi.json(${resealedAccounts.length} accounts resealed)`);
+    }
+  }
+
+  // Re-seal Master Workspace Private Cloud Config (.master_cloud_config.dpapi.json)
+  if (payload.masterCloudConfig && payload.masterCloudConfig.provider) {
+    const destPath = path.join(targetStateDir, '.master_cloud_config.dpapi.json');
+    if (!overwriteExisting && fs.existsSync(destPath)) {
+      skippedExisting.push('.master_cloud_config.dpapi.json');
+    } else {
+      const mc = payload.masterCloudConfig;
+      const tokenRef = mc.token ? box.encrypt(mc.token) : null;
+      const resealedMc = {
+        version: mc.version || 1,
+        provider: mc.provider,
+        owner: mc.owner || '',
+        repo: mc.repo || '',
+        branch: mc.branch || 'main',
+        pathPrefix: mc.pathPrefix || 'xpider-master-snapshots',
+        endpointUrl: mc.endpointUrl || '',
+        hasToken: Boolean(tokenRef),
+        tokenHint: mc.tokenHint || '',
+        tokenRef,
+        updatedAt: mc.updatedAt || new Date().toISOString(),
+        migratedAt: new Date().toISOString()
+      };
+      writeFileSafe(destPath, JSON.stringify(resealedMc, null, 2) + '\n', true);
+      applied.push('.master_cloud_config.dpapi.json(resealed)');
     }
   }
 

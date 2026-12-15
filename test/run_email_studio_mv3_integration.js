@@ -29,5 +29,6 @@ check('production queue truthful workerState and resume resilience verified',()=
   assert(!js.includes("d.finishedAt ? 'FINISHED' : 'ACTIVE'"));
   execFileSync(process.execPath, [path.join(__dirname, 'test_email_queue_resilience.js')], { stdio: 'inherit' });
   execFileSync(process.execPath, [path.join(__dirname, 'test_residential_multiprovider_socks5.js')], { stdio: 'inherit' });
+  execFileSync(process.execPath, [path.join(__dirname, 'test_retry_and_master_workspace.js')], { stdio: 'inherit' });
 });
 console.log(checks+'/'+checks+' PASS');

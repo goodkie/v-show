@@ -442,7 +442,8 @@
         checkDuplicateOrSuppressed(rawUrl, options = {}) {
             const normId = this.normalizeTargetIdentity(rawUrl) || (rawUrl || '').trim();
             const siteKey = this.getSiteDedupeKey(rawUrl);
-            const skipPreviouslyAttempted = options.skipPreviouslyAttempted !== false;
+            const retryExcludingSuccess = Boolean(options.retryExcludingSuccess);
+            const skipPreviouslyAttempted = retryExcludingSuccess ? false : (options.skipPreviouslyAttempted !== false);
             const matchBySiteHost = Boolean(siteKey && siteKey.startsWith('host:'));
             const curGen = this.currentGeneration || 1;
 
@@ -456,18 +457,21 @@
                 exactTarget && !exactTarget.isSuppressed && Number(exactTarget.effectiveGeneration) > curGen
             );
 
-            // 1. Exact canonical target suppression (CONFIRMED_SUCCESS / DELIVERY_UNKNOWN)
+            // 1. Exact canonical target suppression (CONFIRMED_SUCCESS; plus DELIVERY_UNKNOWN unless retryExcludingSuccess)
             if (this.isSuppressed(normId)) {
-                return {
-                    blocked: true,
-                    reason: exactTarget?.suppressionReason === 'DELIVERY_UNKNOWN'
-                        ? 'ALREADY_DELIVERY_UNKNOWN_SUPPRESSED'
-                        : 'ALREADY_REGISTERED_SUPPRESSED',
-                    matchType: 'EXACT_SUPPRESSED',
-                    matchedTargetIdentity: normId,
-                    normalizedId: normId,
-                    siteKey
-                };
+                const isDeliveryUnknownSup = exactTarget?.suppressionReason === 'DELIVERY_UNKNOWN';
+                if (!retryExcludingSuccess || !isDeliveryUnknownSup) {
+                    return {
+                        blocked: true,
+                        reason: isDeliveryUnknownSup
+                            ? 'ALREADY_DELIVERY_UNKNOWN_SUPPRESSED'
+                            : 'ALREADY_REGISTERED_SUPPRESSED',
+                        matchType: 'EXACT_SUPPRESSED',
+                        matchedTargetIdentity: normId,
+                        normalizedId: normId,
+                        siteKey
+                    };
+                }
             }
 
             // 2. Same-business-site suppression across targets (e.g. site.com/ succeeded -> site.com/contact blocked)
@@ -475,6 +479,7 @@
                 for (const [identity, tgt] of this.targets.entries()) {
                     if (!tgt || !tgt.isSuppressed) continue;
                     if (tgt.effectiveGeneration > curGen) continue;
+                    if (retryExcludingSuccess && tgt.suppressionReason === 'DELIVERY_UNKNOWN') continue;
                     if (this.getSiteDedupeKey(identity) === siteKey) {
                         return {
                             blocked: true,
@@ -490,9 +495,14 @@
                 }
             }
 
-            // 3. Durable attempts check (always block CONFIRMED_SUCCESS / DELIVERY_UNKNOWN / SUBMIT_PENDING in current gen;
-            //    also block FAILURE / PREPARING when skipPreviouslyAttempted is enabled)
-            const registeredStatuses = ['CONFIRMED_SUCCESS', 'SUCCESS', 'DELIVERY_UNKNOWN', 'SUBMIT_PENDING'];
+            // 3. Durable attempts check
+            //    - Standard mode: always block CONFIRMED_SUCCESS / DELIVERY_UNKNOWN / SUBMIT_PENDING in current gen,
+            //      plus FAILURE / PREPARING when skipPreviouslyAttempted is enabled.
+            //    - retryExcludingSuccess mode: strictly block ONLY CONFIRMED_SUCCESS / SUCCESS (exact & same-site),
+            //      so FAILURE / TIMEOUT / DELIVERY_UNKNOWN / SKIPPED / PREPARING targets can be retried cleanly.
+            const registeredStatuses = retryExcludingSuccess
+                ? ['CONFIRMED_SUCCESS', 'SUCCESS']
+                : ['CONFIRMED_SUCCESS', 'SUCCESS', 'DELIVERY_UNKNOWN', 'SUBMIT_PENDING'];
             const attemptedStatuses = options.statuses || [
                 'PREPARING', 'SUBMIT_PENDING', 'CONFIRMED_SUCCESS', 'SUCCESS', 'FAILURE', 'DELIVERY_UNKNOWN'
             ];
@@ -1839,6 +1849,213 @@
 
         getFailedTargetIdentities() {
             return this.getRetryableFailedIdentities();
+        }
+
+        /**
+         * [RC49] Build deduplicated retry queue excluding all CONFIRMED_SUCCESS targets (exact & same-site host).
+         * Includes FAILURE, TIMEOUT_LOCAL/TIMEOUT_GLOBAL, DELIVERY_UNKNOWN, SKIPPED, and unattempted REMAINING URLs
+         * according to includeBuckets (all enabled by default).
+         */
+        buildRetryQueueExcludingSuccess(extraCandidateUrls = [], options = {}) {
+            const curGen = this.currentGeneration || 1;
+            const requestedScope = options.scope || 'auto';
+            const targetRunId = options.campaignRunId || this.activeCampaignRunId || null;
+            const bucketsOpt = options.includeBuckets && typeof options.includeBuckets === 'object'
+                ? options.includeBuckets
+                : {};
+            const includeBuckets = {
+                failure: bucketsOpt.failure !== false,
+                timeout: bucketsOpt.timeout !== false,
+                unknown: bucketsOpt.unknown !== false,
+                skipped: bucketsOpt.skipped !== false,
+                remaining: bucketsOpt.remaining !== false
+            };
+
+            const toCleanUrl = (raw) => {
+                if (!raw) return '';
+                const s = String(typeof raw === 'string' ? raw : (raw.url || raw.sourceUrl || raw.rawUrl || raw.targetIdentity || '')).trim();
+                if (!s) return '';
+                return /^https?:\/\//i.test(s) ? s : `https://${s}`;
+            };
+
+            const isTargetSelectivelyReleased = (normId) => {
+                const t = normId ? this.targets.get(normId) : null;
+                return Boolean(t && !t.isSuppressed && Number(t.effectiveGeneration) > curGen);
+            };
+
+            // 1. Collect ALL CONFIRMED_SUCCESS identities and site-hosts in currentGeneration (fail-safe exclusion)
+            const successNorms = new Set();
+            const successSiteKeys = new Set();
+            const recordSuccessIdentity = (u) => {
+                if (!u) return;
+                const norm = this.normalizeTargetIdentity(u) || String(u).trim();
+                if (!norm || isTargetSelectivelyReleased(norm)) return;
+                successNorms.add(norm);
+                const sk = this.getSiteDedupeKey(u);
+                if (sk && sk.startsWith('host:')) successSiteKeys.add(sk);
+            };
+
+            for (const [identity, tgt] of this.targets.entries()) {
+                if (!tgt || !tgt.isSuppressed) continue;
+                if (Number(tgt.effectiveGeneration) > curGen) continue;
+                if (tgt.suppressionReason === 'DELIVERY_UNKNOWN') continue;
+                recordSuccessIdentity(identity);
+            }
+            for (const att of this.attempts) {
+                if (!att) continue;
+                const attGen = att.generation !== undefined ? att.generation : (att.generationId !== undefined ? att.generationId : curGen);
+                if (attGen < curGen) continue;
+                const normStatus = this.normalizeTerminalStatus(att.status);
+                if (normStatus === 'CONFIRMED_SUCCESS') {
+                    const attNorm = this.normalizeTargetIdentity(att.targetIdentity || att.sourceUrl) || att.targetIdentity;
+                    if (!isTargetSelectivelyReleased(attNorm)) {
+                        recordSuccessIdentity(att.targetIdentity);
+                        if (att.sourceUrl) recordSuccessIdentity(att.sourceUrl);
+                        if (att.contactPageUrl) recordSuccessIdentity(att.contactPageUrl);
+                        if (att.formPageUrl) recordSuccessIdentity(att.formPageUrl);
+                    }
+                }
+            }
+
+            const isExcludedSuccess = (rawUrl) => {
+                const norm = this.normalizeTargetIdentity(rawUrl) || String(rawUrl || '').trim();
+                if (!norm) return false;
+                if (isTargetSelectivelyReleased(norm)) return false;
+                if (successNorms.has(norm)) return true;
+                const sk = this.getSiteDedupeKey(rawUrl);
+                if (sk && sk.startsWith('host:') && successSiteKeys.has(sk)) return true;
+                return false;
+            };
+
+            // 2. Resolve scope: prefer currentRun if it has attempts/rows, else currentGeneration
+            let scopedAttempts = [];
+            let scopedRows = [];
+            let resolvedScope = 'currentGeneration';
+            const runAttempts = targetRunId
+                ? this.attempts.filter(a => a && a.campaignRunId === targetRunId)
+                : [];
+            const runRows = targetRunId
+                ? this.importRows.filter(r => r && (r.importId === targetRunId || r.campaignRunId === targetRunId))
+                : [];
+
+            if (requestedScope === 'currentRun' || (requestedScope === 'auto' && (runAttempts.length > 0 || runRows.length > 0))) {
+                resolvedScope = 'currentRun';
+                scopedAttempts = runAttempts;
+                scopedRows = runRows;
+            } else {
+                resolvedScope = 'currentGeneration';
+                scopedAttempts = this.attempts.filter(a => a && (a.generation === curGen || a.generationId === curGen || (!a.generation && !a.generationId)));
+                scopedRows = this.importRows.filter(r => r && (r.generation === curGen || r.generationId === curGen || (!r.generation && !r.generationId)));
+            }
+
+            // 3. Latest attempt per normalized identity in scope
+            const latestByNorm = new Map();
+            for (const att of scopedAttempts) {
+                if (!att) continue;
+                if (att.status === 'INVALID_INPUT' || att.reasonCode === 'INVALID_INPUT') continue;
+                const candidateUrl = toCleanUrl(att.sourceUrl || att.rawUrl || att.targetIdentity);
+                const norm = this.normalizeTargetIdentity(att.targetIdentity || candidateUrl) || candidateUrl;
+                if (!norm) continue;
+                latestByNorm.set(norm, { attempt: att, url: candidateUrl });
+            }
+
+            const bucketMap = {
+                failure: [],
+                timeout: [],
+                unknown: [],
+                skipped: [],
+                remaining: []
+            };
+            const seenNorms = new Set();
+            const seenSiteKeys = new Set();
+            const excludedSuccessNorms = new Set();
+
+            const tryEnqueue = (rawUrl, bucket) => {
+                const cleanUrl = toCleanUrl(rawUrl);
+                if (!cleanUrl) return;
+                const norm = this.normalizeTargetIdentity(cleanUrl) || cleanUrl;
+                const sk = this.getSiteDedupeKey(cleanUrl);
+                if (isExcludedSuccess(cleanUrl)) {
+                    excludedSuccessNorms.add(norm);
+                    return;
+                }
+                if (seenNorms.has(norm)) return;
+                if (sk && sk.startsWith('host:') && seenSiteKeys.has(sk)) return;
+                seenNorms.add(norm);
+                if (sk && sk.startsWith('host:')) seenSiteKeys.add(sk);
+                if (bucketMap[bucket]) {
+                    bucketMap[bucket].push(cleanUrl);
+                }
+            };
+
+            // Classify attempts from latestByNorm
+            for (const [norm, entry] of latestByNorm.entries()) {
+                const s = this.normalizeTerminalStatus(entry.attempt.status);
+                if (s === 'CONFIRMED_SUCCESS') {
+                    excludedSuccessNorms.add(norm);
+                    continue;
+                }
+                if (s === 'FAILURE') {
+                    tryEnqueue(entry.url, 'failure');
+                } else if (s === 'TIMEOUT_LOCAL' || s === 'TIMEOUT_GLOBAL') {
+                    tryEnqueue(entry.url, 'timeout');
+                } else if (s === 'DELIVERY_UNKNOWN') {
+                    tryEnqueue(entry.url, 'unknown');
+                } else if (s === 'SKIPPED') {
+                    tryEnqueue(entry.url, 'skipped');
+                } else {
+                    // PAUSED_UNKNOWN, NON_TERMINAL, PREPARING, etc.
+                    tryEnqueue(entry.url, 'remaining');
+                }
+            }
+
+            // Include unattempted/pending importRows in scope
+            for (const row of scopedRows) {
+                if (!row || row.status === 'INVALID_INPUT') continue;
+                const u = toCleanUrl(row.rawUrl || row.sourceUrl || row.targetIdentity);
+                if (!u) continue;
+                tryEnqueue(u, 'remaining');
+            }
+
+            // Include any extra candidate URLs (e.g., loaded queue / paused checkpoint remainingQueue)
+            for (const extra of (Array.isArray(extraCandidateUrls) ? extraCandidateUrls : [])) {
+                const u = toCleanUrl(extra);
+                if (!u) continue;
+                tryEnqueue(u, 'remaining');
+            }
+
+            const retryUrls = [];
+            const selectedBreakdown = { failure: 0, timeout: 0, unknown: 0, skipped: 0, remaining: 0 };
+            for (const bucketKey of ['remaining', 'failure', 'timeout', 'unknown', 'skipped']) {
+                if (includeBuckets[bucketKey]) {
+                    retryUrls.push(...bucketMap[bucketKey]);
+                    selectedBreakdown[bucketKey] = bucketMap[bucketKey].length;
+                }
+            }
+
+            return {
+                scope: resolvedScope,
+                campaignRunId: targetRunId,
+                excludedSuccessCount: excludedSuccessNorms.size,
+                totalSuccessInGeneration: successNorms.size,
+                retryCount: retryUrls.length,
+                retryUrls,
+                includeBuckets,
+                breakdown: {
+                    failure: bucketMap.failure.length,
+                    timeout: bucketMap.timeout.length,
+                    unknown: bucketMap.unknown.length,
+                    skipped: bucketMap.skipped.length,
+                    remaining: bucketMap.remaining.length
+                },
+                selectedBreakdown,
+                totalCandidates: excludedSuccessNorms.size +
+                    bucketMap.failure.length +
+                    bucketMap.timeout.length +
+                    bucketMap.unknown.length +
+                    bucketMap.skipped.length +
+                    bucketMap.remaining.length
+            };
         }
 
         /**

@@ -25,6 +25,7 @@ const { GmailWebComposeEngine } = require('./gmail-web-compose-engine');
 const { optimizeAndScoreEmailMessage } = require('./gmail-deliverability-optimizer');
 const { EmailCampaignStore } = require('./email-campaign-store');
 const { XpiderAppUpdater } = require('./xpider-app-updater');
+const { MasterWorkspaceStore } = require('./master-workspace-store');
 
 const DEFAULT_SIDECAR_PORT = 18990;
 const SIDECAR_BUILD_ID = 'V7.0.0-OWNER-BETA-TEST-SEND-SIDECAR-20261116-LOCKED17';
@@ -58,6 +59,7 @@ class EmailTestSidecar {
         'apiKeyOverride', 'transportImpl', 'token', 'stateDir', 'tokenFile', 'pidFile', 'ledgerFile', 'localKeyFile', 'fsImpl',
         'gmailFetchImpl', 'gmailSyncFetchImpl', 'gmailCryptoBox', 'gmailNowFn', 'gmailDnsResolver',
         'updaterFetchImpl', 'updaterSpawnImpl',
+        'masterWorkspaceHttpRequest', 'masterWorkspaceCryptoBox',
         'disableAutoResumeOnStart', 'autoResumeDelayMs', 'autoResumeMaxAgeMs', 'autoResumeSyncFetchImpl'
       ];
       for (const k of forbiddenKeys) {
@@ -136,6 +138,12 @@ class EmailTestSidecar {
       trustedTestMode: this.trustedTestMode,
       fetchImpl: this.trustedTestMode ? options.updaterFetchImpl : null,
       spawnImpl: this.trustedTestMode ? options.updaterSpawnImpl : null
+    });
+    this.masterWorkspace = new MasterWorkspaceStore({
+      stateDir: this.stateDir,
+      trustedTestMode: this.trustedTestMode,
+      httpRequest: this.trustedTestMode ? options.masterWorkspaceHttpRequest : null,
+      cryptoBox: this.trustedTestMode ? options.masterWorkspaceCryptoBox : null
     });
     this.diagLogs = [];
     this._diagSeq = 0;
@@ -1106,6 +1114,153 @@ class EmailTestSidecar {
         if (pathname === '/email/campaigns/saved' && req.method === 'GET') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(this.campaignStore.listCampaigns()));
+          return;
+        }
+
+        // ==================== MASTER WORKSPACE SAVE & RESTORE (LOCAL VAULT + PRIVATE CLOUD) ====================
+        if (pathname === '/master-workspace/cloud/status' && req.method === 'GET') {
+          const st = this.masterWorkspace.getCloudStatus();
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(st));
+          return;
+        }
+
+        if (pathname === '/master-workspace/cloud/config' && req.method === 'POST') {
+          let raw = '';
+          let tooLarge = false;
+          req.on('data', c => { raw += c; if (raw.length > 65536) { tooLarge = true; req.destroy(); } });
+          req.on('end', () => {
+            if (tooLarge) return;
+            try {
+              const payload = raw ? JSON.parse(raw) : {};
+              const out = this.masterWorkspace.saveCloudConfig(payload);
+              this._recordDiag(out.ok ? 'INFO' : 'WARN', 'MASTER_WORKSPACE', 'CLOUD_CONFIG_SAVE', { ok: out.ok, provider: payload.provider || null, reason: out.reason || null });
+              res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify(out));
+            } catch (err) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, reason: err?.message || 'INVALID_JSON' }));
+            }
+          });
+          return;
+        }
+
+        if (pathname === '/master-workspace/cloud/test' && req.method === 'POST') {
+          const out = await this.masterWorkspace.testCloudConnection();
+          this._recordDiag(out.ok ? 'INFO' : 'WARN', 'MASTER_WORKSPACE', 'CLOUD_TEST', { ok: out.ok, provider: out.provider || null, reason: out.reason || null });
+          res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(out));
+          return;
+        }
+
+        if (pathname === '/master-workspace/list' && req.method === 'GET') {
+          const source = String(urlObj.searchParams.get('source') || 'all').toLowerCase();
+          const cloudStatus = this.masterWorkspace.getCloudStatus();
+          const localRes = (source === 'cloud') ? { ok: true, items: [], count: 0 } : this.masterWorkspace.listLocal();
+          let cloudRes = { ok: true, items: [], count: 0, skipped: true };
+          if (source === 'cloud' || (source === 'all' && cloudStatus.configured)) {
+            cloudRes = await this.masterWorkspace.listCloud();
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            ok: true,
+            local: localRes.items || [],
+            cloud: cloudRes.items || [],
+            cloudOk: Boolean(cloudRes.ok),
+            cloudError: cloudRes.ok ? null : (cloudRes.reason || 'CLOUD_LIST_FAILED'),
+            cloudStatus
+          }));
+          return;
+        }
+
+        if (pathname === '/master-workspace/save' && req.method === 'POST') {
+          let raw = '';
+          let tooLarge = false;
+          const maxBytes = 25 * 1024 * 1024;
+          req.on('data', c => { raw += c; if (raw.length > maxBytes) { tooLarge = true; req.destroy(); } });
+          req.on('end', async () => {
+            if (tooLarge) return;
+            try {
+              const body = raw ? JSON.parse(raw) : {};
+              const target = String(body.target || 'local').toLowerCase();
+              const reqArgs = { name: body.name, notes: body.notes, snapshot: body.snapshot, id: body.id };
+              let localResult = null;
+              let cloudResult = null;
+              if (target === 'local' || target === 'both') {
+                localResult = this.masterWorkspace.saveLocal(reqArgs);
+              }
+              if (target === 'cloud' || target === 'both') {
+                cloudResult = await this.masterWorkspace.saveCloud({
+                  ...reqArgs,
+                  id: localResult?.id || reqArgs.id
+                });
+              }
+              const ok = target === 'both'
+                ? Boolean(localResult?.ok && cloudResult?.ok)
+                : Boolean(target === 'cloud' ? cloudResult?.ok : localResult?.ok);
+              const statusCode = ok ? 200 : (cloudResult?.statusCode || localResult?.statusCode || 400);
+              const reason = ok ? null : (cloudResult?.reason || localResult?.reason || 'MASTER_SAVE_FAILED');
+              this._recordDiag(ok ? 'INFO' : 'WARN', 'MASTER_WORKSPACE', 'SAVE', { ok, target, id: localResult?.id || cloudResult?.id || null, reason });
+              res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({
+                ok,
+                target,
+                reason,
+                message: cloudResult?.message || localResult?.message || null,
+                local: localResult,
+                cloud: cloudResult
+              }));
+            } catch (err) {
+              res.writeHead(err?.statusCode || 400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, reason: err?.code || err?.message || 'MASTER_SAVE_EXCEPTION' }));
+            }
+          });
+          return;
+        }
+
+        if (pathname === '/master-workspace/load' && req.method === 'POST') {
+          let raw = '';
+          let tooLarge = false;
+          req.on('data', c => { raw += c; if (raw.length > 65536) { tooLarge = true; req.destroy(); } });
+          req.on('end', async () => {
+            if (tooLarge) return;
+            try {
+              const body = raw ? JSON.parse(raw) : {};
+              const source = String(body.source || 'local').toLowerCase();
+              const out = source === 'cloud'
+                ? await this.masterWorkspace.loadCloud(body.id)
+                : this.masterWorkspace.loadLocal(body.id);
+              this._recordDiag(out.ok ? 'INFO' : 'WARN', 'MASTER_WORKSPACE', 'LOAD', { ok: out.ok, source, id: body.id || null, reason: out.reason || null });
+              res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify(out));
+            } catch (err) {
+              res.writeHead(err?.statusCode || 400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, reason: err?.code || err?.message || 'MASTER_LOAD_EXCEPTION' }));
+            }
+          });
+          return;
+        }
+
+        if (pathname === '/master-workspace/delete' && req.method === 'POST') {
+          let raw = '';
+          let tooLarge = false;
+          req.on('data', c => { raw += c; if (raw.length > 65536) { tooLarge = true; req.destroy(); } });
+          req.on('end', async () => {
+            if (tooLarge) return;
+            try {
+              const body = raw ? JSON.parse(raw) : {};
+              const source = String(body.source || 'local').toLowerCase();
+              const out = source === 'cloud'
+                ? await this.masterWorkspace.deleteCloud(body.id)
+                : this.masterWorkspace.deleteLocal(body.id);
+              this._recordDiag(out.ok ? 'INFO' : 'WARN', 'MASTER_WORKSPACE', 'DELETE', { ok: out.ok, source, id: body.id || null, reason: out.reason || null });
+              res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify(out));
+            } catch (err) {
+              res.writeHead(err?.statusCode || 400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, reason: err?.code || err?.message || 'MASTER_DELETE_EXCEPTION' }));
+            }
+          });
           return;
         }
 
