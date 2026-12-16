@@ -688,14 +688,24 @@
         const possibleTriggers = queryAllDeep('button, a, div[role="button"], span.btn, .contact-btn, #contact-trigger, [class*="chat"], [id*="chat"], .support-trigger, .lightbox-handle, .sqs-block-button, .sqs-editable-button, a[href="#contact"], [data-elementor-open-lightbox], .elementor-button, [class*="modal-trigger"], [data-toggle="modal"], [data-target*="modal"], [class*="maonrails"], [attr-gym], #jjf-form-modal');
 
         for (const btn of possibleTriggers) {
-            // [Safety Guard] Skip elements that trigger downloads or external application protocols (e.g. Outlook/vCard/PDF)
+            // [Safety Guard + RC50 P0 Fix] Skip elements that trigger downloads, external apps, new tabs,
+            // or ANY full-page navigation/reload anchor (including bare relative paths like "contact.html" or "?page_id=348").
+            // Full-page contact link navigation is safely handled by Track A (findBestContactLink + safeNavigate).
             if (btn.hasAttribute && btn.hasAttribute('download')) continue;
-            if (btn.tagName === 'A' || (btn.hasAttribute && btn.hasAttribute('href'))) {
-                const href = (btn.getAttribute('href') || '').toLowerCase().trim();
-                if (/^(mailto:|tel:|callto:|sms:|javascript:)/i.test(href)) continue;
+            const anchorEl = (btn.tagName === 'A') ? btn : (typeof btn.closest === 'function' ? btn.closest('a[href]') : null);
+            if (anchorEl) {
+                if (anchorEl.hasAttribute && anchorEl.hasAttribute('download')) continue;
+                const targetAttr = (anchorEl.getAttribute('target') || '').toLowerCase().trim();
+                if (targetAttr === '_blank') continue;
+                const rawHref = (anchorEl.getAttribute('href') || '').trim();
+                const href = rawHref.toLowerCase();
+                if (/^(mailto:|tel:|callto:|sms:|blob:|data:)/i.test(href)) continue;
                 if (NON_HTML_DOWNLOADABLE_EXTENSIONS.test(href)) continue;
-                // In-page contact modal triggers must not perform full-page anchor navigation
-                if (href.startsWith('http') || href.startsWith('/') || href.startsWith('.')) continue;
+                // Only allow empty, "#", pure in-page "#hash" (outside nav/header/footer), or "javascript:" modal handlers
+                if (rawHref && rawHref !== '#' && !href.startsWith('javascript:')) {
+                    if (!rawHref.startsWith('#')) continue;
+                    if (typeof anchorEl.closest === 'function' && anchorEl.closest('nav, header, footer, [role="navigation"]')) continue;
+                }
             }
             const text = (btn.textContent || btn.ariaLabel || '').toLowerCase().trim();
             const cls = (btn.className || '').toString().toLowerCase();
@@ -2784,12 +2794,22 @@
             return scoredContainers.sort((a, b) => b.score - a.score);
         }
 
-        // D3. Dynamic form reveal (click contact button once, then rescan)
+        // D3. Dynamic form reveal (click in-page contact button once, then rescan; NEVER click page-nav anchors)
         async dynamicFormReveal(root = document) {
             if (!root || !root.querySelectorAll) return false;
             const triggers = Array.from(root.querySelectorAll('button, a, [role="button"], span.btn'));
             const revealKeywords = ['contact us', 'send us a message', 'ask a question', 'request info', 'chat', '문의하기', '상담신청'];
             for (const btn of triggers) {
+                const anchorEl = (btn.tagName === 'A') ? btn : (typeof btn.closest === 'function' ? btn.closest('a[href]') : null);
+                if (anchorEl) {
+                    const rawHref = (anchorEl.getAttribute ? (anchorEl.getAttribute('href') || '') : '').trim();
+                    const lowerHref = rawHref.toLowerCase();
+                    if (anchorEl.hasAttribute?.('download') || (anchorEl.getAttribute?.('target') || '').toLowerCase() === '_blank') continue;
+                    if (rawHref && rawHref !== '#' && !lowerHref.startsWith('javascript:')) {
+                        if (!rawHref.startsWith('#')) continue;
+                        if (typeof anchorEl.closest === 'function' && anchorEl.closest('nav, header, footer, [role="navigation"]')) continue;
+                    }
+                }
                 const txt = (btn.textContent || btn.getAttribute('aria-label') || '').toLowerCase().trim();
                 if (revealKeywords.some(k => txt.includes(k))) {
                     try {

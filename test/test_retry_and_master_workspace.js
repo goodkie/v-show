@@ -631,6 +631,85 @@ function httpJson({ port, method = 'GET', reqPath, headers = {}, body = null }) 
       }
     });
 
+    // ------------------------------------------------------------------
+    // 6. [RC50] Semi-Auto Mass-Timeout Root Cause Regression Guards
+    // ------------------------------------------------------------------
+    await runTest('RC50 FormDiscoveryEngineR2.dynamicFormReveal never clicks navigation anchors (preventing same-URL reload hangs) and F8/timeout guards are wired', async () => {
+      const { FormDiscoveryEngineR2 } = require(path.join(root, 'extension', 'modules', 'form-discovery-engine-r2.js'));
+      const engine = new FormDiscoveryEngineR2({ pass2WaitMs: 0, pass3WaitMs: 0 });
+      const clicked = [];
+      const makeEl = ({ tagName, href = null, text = 'Contact Us', target = null, inNav = false, download = false }) => ({
+        tagName,
+        disabled: false,
+        textContent: text,
+        offsetWidth: 100,
+        offsetHeight: 30,
+        getBoundingClientRect: () => ({ width: 100, height: 30, top: 10, left: 10 }),
+        hasAttribute: (k) => (k === 'download' ? download : (k === 'href' ? href !== null : false)),
+        getAttribute: (k) => {
+          if (k === 'href') return href;
+          if (k === 'target') return target;
+          return null;
+        },
+        closest: (sel) => {
+          if (sel === 'a[href]') return (tagName === 'A' && href !== null) ? { tagName: 'A', hasAttribute: (k) => k === 'download' && download, getAttribute: (k) => (k === 'href' ? href : (k === 'target' ? target : null)), closest: (s2) => (inNav && s2.includes('nav') ? {} : null) } : null;
+          if (inNav && sel.includes('nav')) return {};
+          return null;
+        },
+        click: () => { clicked.push(`${tagName}:${href || text}`); }
+      });
+
+      // All page-nav links MUST be rejected by _isNavigationAnchor
+      assert.equal(engine._isNavigationAnchor(makeEl({ tagName: 'A', href: '/contact/' })), true);
+      assert.equal(engine._isNavigationAnchor(makeEl({ tagName: 'A', href: '/contact-us/' })), true);
+      assert.equal(engine._isNavigationAnchor(makeEl({ tagName: 'A', href: 'contact.html' })), true);
+      assert.equal(engine._isNavigationAnchor(makeEl({ tagName: 'A', href: '?page_id=348' })), true);
+      assert.equal(engine._isNavigationAnchor(makeEl({ tagName: 'A', href: 'https://example.com/contact' })), true);
+      assert.equal(engine._isNavigationAnchor(makeEl({ tagName: 'A', href: '#contact', inNav: true })), true);
+      assert.equal(engine._isNavigationAnchor(makeEl({ tagName: 'A', href: '#modal', target: '_blank' })), true);
+
+      // Genuine in-page reveal buttons / modal triggers MUST be allowed
+      assert.equal(engine._isNavigationAnchor(makeEl({ tagName: 'BUTTON', text: 'Contact Us' })), false);
+      assert.equal(engine._isNavigationAnchor(makeEl({ tagName: 'A', href: '#contact-modal', inNav: false })), false);
+      assert.equal(engine._isNavigationAnchor(makeEl({ tagName: 'A', href: '#', inNav: false })), false);
+
+      // Verify dynamicFormReveal skips navbar links and only clicks genuine <button>
+      const fakeRoot = {
+        querySelectorAll: (sel) => {
+          if (sel.includes('button')) {
+            return [
+              makeEl({ tagName: 'A', href: '/contact-us/', text: 'Contact Us', inNav: true }),
+              makeEl({ tagName: 'A', href: 'contact.html', text: 'Contact Us' }),
+              makeEl({ tagName: 'BUTTON', text: 'Send Us a Message' })
+            ];
+          }
+          return [];
+        }
+      };
+      const origWin = global.window;
+      global.window = { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }) };
+      try {
+        const revealed = await engine.dynamicFormReveal(fakeRoot);
+        assert.equal(revealed, true);
+        assert.deepEqual(clicked, ['BUTTON:Send Us a Message']);
+      } finally {
+        if (origWin === undefined) delete global.window;
+        else global.window = origWin;
+      }
+
+      // Verify content-script.js, background.js, and build-meta.js RC50 fixes are in place
+      const csJs = fs.readFileSync(path.join(root, 'extension', 'content-script.js'), 'utf8');
+      const bgJs = fs.readFileSync(path.join(root, 'extension', 'background.js'), 'utf8');
+      const bmJs = fs.readFileSync(path.join(root, 'extension', 'build-meta.js'), 'utf8');
+      assert.ok(csJs.includes('[Safety Guard + RC50 P0 Fix]'), 'content-script.js missing RC50 trigger guard');
+      assert.ok(bgJs.includes('sameUrlReloadCount'), 'background.js missing RC50 same-URL reload recovery');
+      assert.ok(bgJs.includes('failsafeMinutes = Math.max(4, Math.ceil(targetTimeoutMs / 60000) + 1)'), 'background.js missing RC50 global timeout offset');
+      assert.ok(bgJs.includes("abort('Global Session Timeout')"), 'background.js missing RC50 global timeout abort guard');
+      const f8Block = bgJs.slice(bgJs.indexOf('[F8 + RC27]'), bgJs.indexOf('[F8] Step 2:'));
+      assert.ok(f8Block.includes('retryExcludingSuccess: Boolean(campaignState.retryExcludingSuccess)'), 'background.js F8-AntiDoubleRegister missing retryExcludingSuccess');
+      assert.ok(bmJs.includes('globalThis.XPIDER_BUILD_META'), 'build-meta.js must export globalThis.XPIDER_BUILD_META');
+    });
+
     console.log(`\nALL ${passed}/${passed} RETRY-EXCLUDING-SUCCESS & MASTER WORKSPACE TESTS PASSED!`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

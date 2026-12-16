@@ -9726,13 +9726,19 @@ async function processNextCampaignTarget(loopSessionId, loopGeneration) {
             const targetIdx = campaignState.totalTargets - campaignState.queue.length;
             logBg(null, `[TARGET ${targetIdx}/${campaignState.totalTargets}][${targetHost}] START`, "info");
             logBg(null, `[TARGET_START] buildId=${_swBootId} campaignRunId=${campaignState.campaignRunId} attemptId=${campaignState.currentAttempt?.attemptId || 'att_init'} targetIndex=${targetIdx}/${campaignState.totalTargets} targetUrl=${targetUrl}`, "info");
-            if (chrome.alarms) chrome.alarms.create(`xpider_timeout_${currentSession}`, { delayInMinutes: 3 });
 
             // [R6.9G.7 P0-2] Target AbortController & Inner Orchestration Promise (bound to current lease)
 
             const targetTimeoutMs = (targetUrl && (targetUrl.includes('timeout-inquiry') || targetUrl.includes('timeout-target')))
                 ? 5000
                 : (campaignState.targetTimeoutMs || 180000);
+
+            // [RC50 Fix] Schedule failsafe global alarm 1 minute AFTER targetTimeoutMs so it never races Local Session Timeout
+            // at the exact same second and never spawns duplicate "Waiting ... before next target..." loops.
+            if (chrome.alarms) {
+                const failsafeMinutes = Math.max(4, Math.ceil(targetTimeoutMs / 60000) + 1);
+                chrome.alarms.create(`xpider_timeout_${currentSession}`, { delayInMinutes: failsafeMinutes });
+            }
 
             // [R6.9G.8] Authoritative pauseable target deadline controller
             const deadlineController = new TargetDeadlineController({
@@ -10036,6 +10042,12 @@ if (chrome.alarms) {
             }
 
             logBg(null, `⚠️ [Protection] Global Session Timeout triggered. Advancing...`, "warning");
+            // [RC50 Fix] If an active target controller is still unwinding, abort it cleanly instead of
+            // spawning a concurrent second processNextCampaignTarget() loop.
+            if (campaignState.activeTargetInFlight && campaignState.currentTargetAbortController) {
+                try { campaignState.currentTargetAbortController.abort('Global Session Timeout'); } catch (_) {}
+                return;
+            }
             // Explicitly clear lock to allow next target to enter
             campaignState.isLoopRunning = false;
             processNextCampaignTarget();
@@ -10576,7 +10588,8 @@ async function orchestrateSending(urlInput, template, abortSignal = null, execut
             if (typeof hs.checkDuplicateOrSuppressed === 'function') {
                 const dupCheck = hs.checkDuplicateOrSuppressed(targetUrl, {
                     skipPreviouslyAttempted: false,
-                    matchBySiteHost: true
+                    matchBySiteHost: true,
+                    retryExcludingSuccess: Boolean(campaignState.retryExcludingSuccess)
                 });
                 if (dupCheck && dupCheck.blocked) {
                     logBg(null, `🚫 [F8-AntiDoubleRegister] ${targetUrl} already registered/suppressed (${dupCheck.reason}, matched=${dupCheck.matchedTargetIdentity || _canonicalId}) — aborting before tab open.`, 'warning');
@@ -10782,6 +10795,7 @@ async function orchestrateSending(urlInput, template, abortSignal = null, execut
     
     let isFinished = false;
     let isFocusSecured = false;
+    let sameUrlReloadCount = 0;
     let lastFocusedUrl = ''; // [v2.9.5] Track page-level focus to allow re-entry on redirects
     const currentSession = campaignState.sessionId; // [v18.1.0] Snap session ID
     
@@ -11324,12 +11338,34 @@ async function orchestrateSending(urlInput, template, abortSignal = null, execut
             }
             
             if (statusInfo.url && norm !== lastInjectedUrl) {
+                sameUrlReloadCount = 0;
                 if (isFocusSecured) {
                     logBg(tabId, "🔓 [Engine] URL path changed. Resetting focus lock for SPA re-injection.", "debug");
                     isFocusSecured = false;
                 }
                 logBg(tabId, "🔄 [Engine] Internal navigation detected (SPA). Preparing re-injection...", "debug");
                 startInjection(1500); 
+            } else if (
+                statusInfo.status === 'loading' &&
+                isFocusSecured &&
+                campaignState.currentSubmitState !== 'TRIGGERED' &&
+                campaignState.currentSubmitState !== 'SUBMIT_TRIGGERED' &&
+                !campaignState.currentTargetStage?.includes('SUBMIT') &&
+                campaignState.currentTargetStage !== 'VERIFYING'
+            ) {
+                // [RC50 P0 Fix] Same-URL full-page reload (e.g., site JS/meta refresh) destroys the active content script
+                // while leaving lastInjectedUrl unchanged. Reset isFocusSecured so onUpdated 'complete' re-injects
+                // instead of stranding the tab uninjected until 180s Local Session Timeout!
+                sameUrlReloadCount++;
+                if (sameUrlReloadCount <= 2) {
+                    logBg(tabId, `🔄 [Engine] Same-URL reload detected (#${sameUrlReloadCount}) on ${lastInjectedUrl || currentAttemptUrl}. Resetting focus lock for re-injection.`, "info");
+                    isFocusSecured = false;
+                } else {
+                    logBg(tabId, `⚠️ [Engine] Repeated same-URL reload loop (#${sameUrlReloadCount}) detected on ${lastInjectedUrl || currentAttemptUrl}. Advancing to next candidate.`, "warning");
+                    isFocusSecured = false;
+                    tryNext();
+                    return;
+                }
             }
 
             if (norm && statusInfo.status === 'complete') {

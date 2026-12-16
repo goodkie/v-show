@@ -111,7 +111,7 @@ try {
   $buildMetaJson = @{
     app = "XPIDER AutoForm Sender Pro"
     packageVersion = "7.1.0"
-    rcLabel = "RC49"
+    rcLabel = "RC50"
     manifestVersion = [string]$extManifestObj.version
     commitShort = $gitShort
     commitFull = $gitFull
@@ -181,7 +181,7 @@ try {
   $prov = @{
     app = "XPIDER All-5 Hybrid Proxy Suite Installer"
     packageVersion = "7.1.0-all5"
-    rcLabel = "RC49"
+    rcLabel = "RC50"
     commitFull = $gitFull
     commitShort = $gitShort
     bundledNodeVersion = $nodeVer
