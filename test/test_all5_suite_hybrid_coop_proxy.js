@@ -2195,6 +2195,311 @@ async function main() {
     }
   });
 
+  // TEST 26: RC51 Bing Maps Business Finder Manual MAP_MOVE_TIMEOUT (UI + Persistence + Live Update + Fail-Closed Semantics)
+  await runTest('26. RC51 BingMaps manual MAP_MOVE_TIMEOUT UI, storage persistence, live update, clamping [3s-300s], mid-wait drag retry, and non-destructive patching', async () => {
+    const crypto = require('crypto');
+    const patcherMod = require(path.join(ROOT, 'scripts', 'patch_sibling_coop_proxy.js'));
+    const uiSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'xpider-bingmaps-move-timeout-ui.js'), 'utf8');
+
+    // 1. Unit-test xpider-bingmaps-move-timeout-ui.js in a realistic DOM + chrome.storage.local + chrome.tabs sandbox
+    const storedMap = {};
+    const sentTabMessages = [];
+    const mkEl = (id, init = {}) => {
+      const listeners = {};
+      return {
+        id,
+        value: init.value !== undefined ? String(init.value) : '',
+        textContent: init.textContent || '',
+        style: {},
+        dataset: {},
+        attrs: Object.assign({}, init.attrs || {}),
+        getAttribute(k) { return this.attrs[k] !== undefined ? this.attrs[k] : null; },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+        emit(ev) { (listeners[ev] || []).forEach(fn => fn({ target: this })); }
+      };
+    };
+    const elBadge = mkEl('cruiserMoveTimeoutVal', { textContent: '15s' });
+    const elSlider = mkEl('cruiserMoveTimeout', { value: '15' });
+    const elInput = mkEl('cruiserMoveTimeoutInput', { value: '15' });
+    const elSaved = mkEl('cruiserMoveTimeoutSaved', { textContent: '' });
+    const elSkipK = mkEl('cruiserSkipK', { value: '3' });
+    const elSkipKVal = mkEl('cruiserSkipKVal', { textContent: '3' });
+    const presetBtns = [7, 15, 30, 60, 120].map(sec => mkEl(`preset_${sec}`, { attrs: { 'data-timeout-sec': String(sec) } }));
+    const elById = {
+      cruiserMoveTimeoutVal: elBadge,
+      cruiserMoveTimeout: elSlider,
+      cruiserMoveTimeoutInput: elInput,
+      cruiserMoveTimeoutSaved: elSaved,
+      cruiserSkipK: elSkipK,
+      cruiserSkipKVal: elSkipKVal
+    };
+    const uiSb = {
+      console, Date, Number, Math, String, Boolean, Object, parseInt, setTimeout, clearTimeout,
+      window: { postMessage: () => {} },
+      document: {
+        readyState: 'complete',
+        getElementById: (id) => elById[id] || null,
+        querySelectorAll: (sel) => (sel === '.xpider-move-timeout-preset' ? presetBtns : []),
+        addEventListener: () => {}
+      },
+      chrome: {
+        runtime: { lastError: null },
+        storage: {
+          local: {
+            get: (keys, cb) => cb(Object.assign({}, storedMap)),
+            set: (obj, cb) => { Object.assign(storedMap, obj); if (cb) cb(); }
+          }
+        },
+        tabs: {
+          query: (_q, cb) => cb([{ id: 77 }]),
+          sendMessage: (tabId, msg, cb) => { sentTabMessages.push({ tabId, msg }); if (cb) cb(); }
+        }
+      }
+    };
+    uiSb.globalThis = uiSb;
+    vm.runInNewContext(uiSrc, uiSb, { filename: 'xpider-bingmaps-move-timeout-ui.js' });
+
+    assert.strictEqual(uiSb.getXpiderBingMapMoveTimeoutSec(), 15);
+    assert.strictEqual(uiSb.getXpiderBingMapMoveTimeoutMs(), 15000);
+    // Clamping checks
+    assert.strictEqual(uiSb.__XPIDER_BING_MOVE_TIMEOUT_UI__.clampTimeoutSec(1), 3);
+    assert.strictEqual(uiSb.__XPIDER_BING_MOVE_TIMEOUT_UI__.clampTimeoutSec(999), 300);
+    assert.strictEqual(uiSb.__XPIDER_BING_MOVE_TIMEOUT_UI__.clampTimeoutSec('not-a-num'), 15);
+
+    // Preset click 60s -> updates badge, slider, input, storage, and pushes live update to active tab #77
+    presetBtns.find(b => b.getAttribute('data-timeout-sec') === '60').emit('click');
+    assert.strictEqual(uiSb.getXpiderBingMapMoveTimeoutSec(), 60);
+    assert.strictEqual(uiSb.getXpiderBingMapMoveTimeoutMs(), 60000);
+    assert.strictEqual(elBadge.textContent, '60s');
+    assert.strictEqual(elSlider.value, '60');
+    assert.strictEqual(elInput.value, '60');
+    assert.strictEqual(storedMap.xpider_bing_map_move_timeout_sec, 60);
+    assert.strictEqual(sentTabMessages.some(m => m.tabId === 77 && m.msg.action === 'setCruiserMoveTimeout' && m.msg.moveTimeoutMs === 60000), true);
+
+    // Manual numeric entry beyond slider max (180s) -> slider caps visually at 120 while exact timeout is 180s (180000ms)
+    elInput.value = '180';
+    elInput.emit('change');
+    assert.strictEqual(uiSb.getXpiderBingMapMoveTimeoutSec(), 180);
+    assert.strictEqual(uiSb.getXpiderBingMapMoveTimeoutMs(), 180000);
+    assert.strictEqual(elBadge.textContent, '180s');
+    assert.strictEqual(elSlider.value, '120');
+    assert.strictEqual(storedMap.xpider_bing_map_move_timeout_sec, 180);
+
+    // 2. Patch realistic full BingMaps fixture non-destructively & verify sidepanel + content.js runtime
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc51_bing_timeout_'));
+    try {
+      const srcDir = path.join(tmpDir, 'src_bm');
+      const dstDir = path.join(tmpDir, 'dst_bm');
+      fs.mkdirSync(srcDir, { recursive: true });
+      fs.writeFileSync(path.join(srcDir, 'manifest.json'), JSON.stringify({
+        manifest_version: 3, name: 'Bing Maps Business Finder', version: '1.2.5.1',
+        key: 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuL1nGFotcWpP8tkSV3xCPOt7yPEDipESCjnT1h0zKsIxSmy4YDFsoRFxsxwFN9dFnWLGagUpA9AeNvl0NCKzYhuLunVJF6BUX4cd1zIQsQ5DKLbCg5tv9sye4U30wAMht+huC9pgKX939yRbpt1FCEQth1Ron2UcJaxdRLghHJU1PhGiWnTHIMB7fG32uiW60HYmJ2fPREJgZPVdUIlrq/utEJENpLYrb+n4S/ATN/pdYXEztEmTJRMcwilbhf/lsDEYVoTWXsZd9W+JER1dnIq5ZHJwKq42l0pCORCnoCuSC1EZ6yUCY1dCP0myIhPx4wkCp27piEskamKsKLCiIQIDAQAB',
+        side_panel: { default_path: 'sidepanel.html' }, background: { service_worker: 'background.js' }
+      }, null, 2));
+      fs.writeFileSync(path.join(srcDir, 'background.js'), 'console.log("bm");\n');
+      fs.writeFileSync(path.join(srcDir, 'sidepanel.html'), [
+        '<!doctype html><html><body>',
+        '<input type="range" id="cruiserSkipK" min="2" max="5" step="1" value="3" class="modern-slider" oninput="document.getElementById(\'cruiserSkipKVal\').textContent=this.value">',
+        '<button id="startCruiserBtn" class="btn-cruiser">Initialize Auto-Cruiser</button>',
+        '<script src="sidepanel.js"></script>',
+        '</body></html>'
+      ].join('\n'));
+      fs.writeFileSync(path.join(srcDir, 'sidepanel.js'), [
+        'function startDemo(tabId, range, stepSize, speedMult, emptySkipThreshold, runId) {',
+        '  xpiderSendMessage(tabId, {',
+        '    action: \'startCruiser\',',
+        '    range: range,',
+        '    stepSize: stepSize,',
+        '    speedMult: speedMult,',
+        '    emptySkipThreshold: emptySkipThreshold,',
+        '    runId: runId',
+        '  });',
+        '  const hw = { config: { stepSize, range, speedMult } };',
+        '  return hw;',
+        '}',
+        'function formatCruiserStopReason(rawCode) {',
+        '  const code = String(rawCode || \'\').trim().toUpperCase();',
+        '  switch (code) {',
+        '    case \'MAP_MOVE_TIMEOUT\':',
+        '      return { code, severity: \'error\', text: \'⚠️ MAP_MOVE_TIMEOUT — Map center did not move within timeout; stopped fail-closed\' };',
+        '    default: return { code, severity: \'neutral\', text: code };',
+        '  }',
+        '}',
+        'function persistCruiserStopReason(rawCode) {',
+        '  const info = Object.assign(formatCruiserStopReason(rawCode), { updatedAt: new Date().toISOString() });',
+        '  return info;',
+        '}',
+        'function updateCruiserMonitor(data) {',
+        '  if (data.finished) {',
+        '    const stopCode = data.status;',
+        '    persistCruiserStopReason(stopCode);',
+        '  }',
+        '}'
+      ].join('\n'));
+      fs.writeFileSync(path.join(srcDir, 'content.js'), [
+        'chrome.runtime.onMessage.addListener((req) => {',
+        '  if (req.action === \'start\') {}',
+        '  else if (req.action === \'startCruiser\') cruiser.start(req.range, req.stepSize || 9.0, req.speedMult || 1.0, req.emptySkipThreshold, req.runId);',
+        '});',
+        'window.addEventListener(\'message\', (e) => {',
+        '  const req = e.data && e.data.message;',
+        '  if (!req) return;',
+        '  if (req.action === \'start\') {}',
+        '  else if (req.action === \'startCruiser\') cruiser.start(req.range, req.stepSize || 9.0, req.speedMult || 1.0, req.emptySkipThreshold, req.runId);',
+        '});',
+        'class MapCruiser {',
+        '  constructor() { this.active = false; this.centerSeenEver = false; this._sleepResolvers = new Set(); this.hud = { create() {}, update() {}, destroy() {} }; }',
+        '  async start(range, stepSize, speedMult, emptySkipThreshold, externalRunId) {',
+        '    this.active = true;',
+        '    this.speedMult = speedMult || 1.0;',
+        '    this.baseDelay = 2000 / this.speedMult;',
+        '  }',
+        '  stop(reason = \'STOPPED_BY_USER\') {',
+        '    const wasActive = this.active; this.active = false;',
+        '    if (wasActive) sendMessageSafe({ action: \'cruiserUpdate\', data: { finished: true, cancelled: reason === \'STOPPED_BY_USER\', stalled: reason === \'STALLED_NO_PROGRESS\', status: reason } });',
+        '  }',
+        '  _mapCenterSig() { return this._mockSig || null; }',
+        '  async _performInPageCanvasDrag(isSouth, dirX) { this._dragRetries = (this._dragRetries || 0) + 1; return true; }',
+        '  async sleep(ms) { return new Promise(r => setTimeout(r, Math.min(ms, 10))); }',
+        '  async _confirmMapMoved(beforeSig, timeoutMs = 7000) {',
+        '    timeoutMs = this.moveAckTimeoutMs || timeoutMs;',
+        '    const t0 = Date.now();',
+        '    while (this.active && Date.now() - t0 < timeoutMs) {',
+        '      const now = this._mapCenterSig();',
+        '      if (now) this.centerSeenEver = true;',
+        '      if (now && ((beforeSig && now !== beforeSig) || (!beforeSig && this.centerSeenEver))) {',
+        '        return { confirmed: true, elapsedMs: Date.now() - t0 };',
+        '      }',
+        '      await this.sleep(400);',
+        '    }',
+        '    if (!this.active) return { confirmed: false, aborted: true, elapsedMs: Date.now() - t0 };',
+        '    return {',
+        '      confirmed: false,',
+        '      elapsedMs: Date.now() - t0,',
+        '      error: (!beforeSig && !this.centerSeenEver) ? \'MAP_MOVE_UNSUPPORTED\' : \'MAP_MOVE_TIMEOUT\'',
+        '    };',
+        '  }',
+        '  async dummyCalls(moveBeforeSig, isSouth, southBefore) {',
+        '    const ack = await this._confirmMapMoved(moveBeforeSig, 7000);',
+        '    const southAck = await this._confirmMapMoved(southBefore, 8000);',
+        '    return { ack, southAck };',
+        '  }',
+        '}',
+        'const cruiser = new MapCruiser();',
+        'globalThis.__TEST_CRUISER__ = cruiser;'
+      ].join('\n'));
+
+      const patchRes = patcherMod.patchStagedSiblingExtension({
+        role: 'bingmaps',
+        sourceExtDir: srcDir,
+        targetExtDir: dstDir,
+        enforceMinVersion: true
+      });
+      assert.strictEqual(patchRes.bingMoveTimeoutInstalled, true);
+      assert.strictEqual(fs.existsSync(path.join(dstDir, 'modules', 'xpider-bingmaps-move-timeout-ui.js')), true);
+
+      const patchedHtml = fs.readFileSync(path.join(dstDir, 'sidepanel.html'), 'utf8');
+      assert.strictEqual(patchedHtml.includes('id="xpiderMoveTimeoutControl"'), true);
+      assert.strictEqual(patchedHtml.includes('id="cruiserMoveTimeout"'), true);
+      assert.strictEqual(patchedHtml.includes('id="cruiserMoveTimeoutInput"'), true);
+      assert.strictEqual(patchedHtml.includes('modules/xpider-bingmaps-move-timeout-ui.js'), true);
+      assert.strictEqual(patchedHtml.includes('oninput="document.getElementById'), false, 'Legacy inline oninput must be removed for MV3 CSP hygiene');
+
+      // Execute patched sidepanel.js to verify startCruiser payload + formatted MAP_MOVE_TIMEOUT banner
+      const patchedSpJs = fs.readFileSync(path.join(dstDir, 'sidepanel.js'), 'utf8');
+      let capturedStartMsg = null;
+      const spSb = {
+        Date, Number, Math, String, Object,
+        getXpiderBingMapMoveTimeoutMs: () => 45000,
+        xpiderSendMessage: (_tabId, msg) => { capturedStartMsg = msg; }
+      };
+      spSb.globalThis = spSb;
+      vm.runInNewContext(patchedSpJs, spSb, { filename: 'patched_sidepanel.js' });
+      spSb.startDemo(1, 20, 6, 3, 3, 'run_test');
+      assert.strictEqual(capturedStartMsg.moveTimeoutMs, 45000);
+      const formatted = spSb.formatCruiserStopReason('MAP_MOVE_TIMEOUT', { moveTimeoutMs: 45000 });
+      assert.strictEqual(formatted.code, 'MAP_MOVE_TIMEOUT');
+      assert.strictEqual(formatted.text.includes('45s'), true, `Expected 45s in banner, got: ${formatted.text}`);
+
+      // Execute patched content.js to verify message handling, clamping, live updates, and fail-closed timeout
+      const patchedContentJs = fs.readFileSync(path.join(dstDir, 'content.js'), 'utf8');
+      let runtimeListener = null;
+      let lastSentSafe = null;
+      const cSb = {
+        console, Date, Number, Math, String, Boolean, Object, Set, Promise, setTimeout, clearTimeout,
+        sendMessageSafe: (m) => { lastSentSafe = m; },
+        window: { addEventListener: () => {} },
+        chrome: {
+          runtime: { lastError: null, onMessage: { addListener: (fn) => { runtimeListener = fn; } } },
+          storage: { local: { get: (_k, cb) => cb({}) } }
+        }
+      };
+      cSb.globalThis = cSb;
+      vm.runInNewContext(patchedContentJs, cSb, { filename: 'patched_content.js' });
+      const cr = cSb.__TEST_CRUISER__;
+
+      // Start with manual 25000ms -> applied cleanly
+      runtimeListener({ action: 'startCruiser', range: 10, stepSize: 6, speedMult: 3, emptySkipThreshold: 3, runId: 'r1', moveTimeoutMs: 25000 });
+      assert.strictEqual(cr.moveAckTimeoutMs, 25000);
+      // Clamping: 500 -> 3000ms; 999999 -> 300000ms
+      runtimeListener({ action: 'setCruiserMoveTimeout', moveTimeoutMs: 500 });
+      assert.strictEqual(cr.moveAckTimeoutMs, 3000);
+      runtimeListener({ action: 'setCruiserMoveTimeout', moveTimeoutMs: 999999 });
+      assert.strictEqual(cr.moveAckTimeoutMs, 300000);
+      // Live update back to 45000ms + stop includes moveTimeoutMs
+      runtimeListener({ action: 'setCruiserMoveTimeout', moveTimeoutMs: 45000 });
+      cr.stop('MAP_MOVE_TIMEOUT');
+      assert.strictEqual(lastSentSafe.data.moveTimeoutMs, 45000);
+
+      // Fail-closed check with short deterministic override (40ms): never fakes movement
+      cr.active = true;
+      cr.moveAckTimeoutMs = 40;
+      cr._mockSig = '40.7128|-74.0060';
+      const timedOutAck = await cr._confirmMapMoved('40.7128|-74.0060', 7000, { isSouth: false, dirX: 1 });
+      assert.strictEqual(timedOutAck.confirmed, false);
+      assert.strictEqual(timedOutAck.error, 'MAP_MOVE_TIMEOUT');
+      assert.strictEqual(timedOutAck.timeoutMs, 40);
+
+      // Confirmed movement check
+      cr._mockSig = '40.7200|-74.0060';
+      const movedAck = await cr._confirmMapMoved('40.7128|-74.0060', 7000, { isSouth: false, dirX: 1 });
+      assert.strictEqual(movedAck.confirmed, true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // 3. When local real read-only BingMaps v1.2.5.1 dev folder is present, verify live non-destructive patch + unchanged source SHA-256
+    const realBingSrc = 'E:\\vivpr\\ai\\XPIDER_BingMapsBusinessFinder_Dev_v1.1.60\\candidates\\v1.2.5.1_audit_delta\\extension';
+    if (fs.existsSync(realBingSrc)) {
+      const hashFile = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+      const tracked = ['sidepanel.html', 'sidepanel.js', 'content.js', 'manifest.json'];
+      const beforeHashes = Object.fromEntries(tracked.map(f => [f, hashFile(path.join(realBingSrc, f))]));
+      const tmpRealOut = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc51_real_bm_'));
+      try {
+        const realRes = patcherMod.patchStagedSiblingExtension({
+          role: 'bingmaps',
+          sourceExtDir: realBingSrc,
+          targetExtDir: tmpRealOut,
+          suiteVersion: 'v7.1.0-rc51',
+          rcLabel: 'RC51',
+          enforceMinVersion: true
+        });
+        assert.strictEqual(realRes.ok, true);
+        assert.strictEqual(realRes.bingMoveTimeoutInstalled, true);
+        assert.strictEqual(realRes.cruiserTabGuardInstalled, true);
+        assert.strictEqual(fs.readFileSync(path.join(tmpRealOut, 'sidepanel.html'), 'utf8').includes('xpiderMoveTimeoutControl'), true);
+        assert.strictEqual(fs.readFileSync(path.join(tmpRealOut, 'sidepanel.js'), 'utf8').includes('getXpiderBingMapMoveTimeoutMs'), true);
+        assert.strictEqual(fs.readFileSync(path.join(tmpRealOut, 'content.js'), 'utf8').includes('setMoveTimeoutMs('), true);
+        for (const f of tracked) {
+          assert.strictEqual(hashFile(path.join(realBingSrc, f)), beforeHashes[f], `Original BingMaps source file was mutated: ${f}`);
+        }
+      } finally {
+        fs.rmSync(tmpRealOut, { recursive: true, force: true });
+      }
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

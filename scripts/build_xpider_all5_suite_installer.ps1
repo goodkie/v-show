@@ -111,7 +111,7 @@ try {
   $buildMetaJson = @{
     app = "XPIDER AutoForm Sender Pro"
     packageVersion = "7.1.0"
-    rcLabel = "RC50"
+    rcLabel = "RC51"
     manifestVersion = [string]$extManifestObj.version
     commitShort = $gitShort
     commitFull = $gitFull
@@ -142,8 +142,12 @@ try {
   )
   foreach ($s in $siblings) {
     $dstExt = Join-Path $suiteRoot $s.Folder
-    & $nodeExe $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc48" --rc-label "RC48" --commit-short $gitShort --enforce-min-version
-    if ($LASTEXITCODE -ne 0) { throw "PATCH_SIBLING_FAILED role=$($s.Role) exit=$LASTEXITCODE" }
+    $patchOut = (& $nodeExe $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc51" --rc-label "RC51" --commit-short $gitShort --enforce-min-version) | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "PATCH_SIBLING_FAILED role=$($s.Role) exit=$LASTEXITCODE out=$patchOut" }
+    Write-Output $patchOut.Trim()
+    if ($s.Role -eq "bingmaps" -and ($patchOut -notmatch "bingMoveTimeout=true")) {
+      throw "BINGMAPS_MOVE_TIMEOUT_PATCH_MISSING: $patchOut"
+    }
   }
 
   # 4. Pack Owner's Personal Seed (Sidecar + Privacy Relay + Decodo & Gmail DPAPI vaults)
@@ -181,7 +185,7 @@ try {
   $prov = @{
     app = "XPIDER All-5 Hybrid Proxy Suite Installer"
     packageVersion = "7.1.0-all5"
-    rcLabel = "RC50"
+    rcLabel = "RC51"
     commitFull = $gitFull
     commitShort = $gitShort
     bundledNodeVersion = $nodeVer
