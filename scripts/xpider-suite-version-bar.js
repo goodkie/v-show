@@ -14,6 +14,70 @@
   const MASTER_EXT_ID = 'ldlijlaccfeelfdhgnjbibniocefckjj';
   const PROTOCOL = 'XPIDER_COOP_PROXY_V1';
   const DEFAULT_RELEASES_URL = 'https://github.com/goodkie/v-show/releases';
+  const GITHUB_RELEASES_API = 'https://api.github.com/repos/goodkie/v-show/releases?per_page=15';
+
+  async function checkGithubDirectReadOnlyFallback(loadedCommitShort, timeoutMs) {
+    if (typeof fetch !== 'function') return null;
+    const ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs || 7000) : null;
+    try {
+      const resp = await fetch(GITHUB_RELEASES_API, {
+        method: 'GET',
+        headers: { Accept: 'application/vnd.github+json' },
+        ...(ctrl ? { signal: ctrl.signal } : {})
+      });
+      if (!resp || !resp.ok) return null;
+      const releases = await resp.json();
+      if (!Array.isArray(releases)) return null;
+      let latest = null;
+      for (const rel of releases) {
+        if (!rel || rel.draft === true) continue;
+        const assets = Array.isArray(rel.assets) ? rel.assets : [];
+        const setupAsset = assets.find(a => a && /^XPIDER_V[0-9.]+_SETUP_[0-9a-f]{7,12}\.exe$/i.test(String(a.name || '')));
+        if (!setupAsset) continue;
+        const shaAsset = assets.find(a => a && /^XPIDER_V[0-9.]+_[0-9a-f]{7,12}\.sha256\.txt$/i.test(String(a.name || ''))) || null;
+        const m1 = String(setupAsset.name || '').match(/^XPIDER_V[0-9.]+_SETUP_([0-9a-f]{7,12})\.exe$/i);
+        const m2 = String(rel.tag_name || '').match(/-([0-9a-f]{7,12})$/i);
+        const commitShort = ((m1 && m1[1]) || (m2 && m2[1]) || '').toLowerCase().slice(0, 8);
+        latest = {
+          tagName: String(rel.tag_name || ''),
+          title: String(rel.name || rel.tag_name || ''),
+          publishedAt: String(rel.published_at || rel.created_at || ''),
+          prerelease: Boolean(rel.prerelease),
+          commitShort,
+          htmlUrl: String(rel.html_url || DEFAULT_RELEASES_URL),
+          setupAsset: {
+            name: String(setupAsset.name),
+            size: Number(setupAsset.size || 0),
+            downloadUrl: String(setupAsset.browser_download_url || '')
+          },
+          shaAsset: shaAsset ? {
+            name: String(shaAsset.name),
+            size: Number(shaAsset.size || 0),
+            downloadUrl: String(shaAsset.browser_download_url || '')
+          } : null
+        };
+        break;
+      }
+      if (!latest) return null;
+      const curSha = String(loadedCommitShort || '').trim().toLowerCase().slice(0, 8);
+      const alreadyUpToDate = Boolean(curSha && latest.commitShort && curSha === latest.commitShort);
+      return {
+        ok: true,
+        repo: 'goodkie/v-show',
+        current: { packageVersion: '7.1.0', commitShort: curSha },
+        latest,
+        updateAvailable: !alreadyUpToDate,
+        alreadyUpToDate,
+        checkSource: 'sibling_github_direct_fallback',
+        localInstallerUnavailable: true
+      };
+    } catch (_) {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
 
   function sendToMaster(msg, timeoutMs) {
     return new Promise((resolve) => {
@@ -360,18 +424,33 @@
       statusEl.textContent = '⏳ AutoForm Master → GitHub 공식 릴리스(goodkie/v-show)에서 최신 버전을 확인하는 중...';
 
       try {
-        const res = await sendToMaster({
+        const loadedShaHint = (suiteMeta && suiteMeta.commitShort) ? String(suiteMeta.commitShort).trim().toLowerCase() : '';
+        let res = await sendToMaster({
           action: 'XPIDER_COOP_CHECK_UPDATE',
           protocol: PROTOCOL,
-          sidecarPort: 18990
-        }, 22000);
+          sidecarPort: 18990,
+          loadedCommitShort: loadedShaHint
+        }, 32000);
+
+        let masterFailReason = '';
+        if (!res || !res.ok) {
+          masterFailReason = (res && (res.message || res.reason || res.error)) || 'MASTER_UNAVAILABLE';
+          const directFallback = await checkGithubDirectReadOnlyFallback(loadedShaHint, 7000);
+          if (directFallback && directFallback.ok) {
+            res = { ...directFallback, masterFallbackReason: masterFailReason };
+          }
+        }
 
         if (!res || !res.ok) {
           setPanelTone('err');
           if (res && res.masterUnavailable) {
             statusEl.textContent = 'ℹ️ 업데이트 자동 확인은 XPIDER AutoForm Master 확장이 활성화되어 있어야 합니다.\n• AutoForm 확장을 켠 뒤 다시 시도하거나 [🔗 GitHub 릴리스] 링크에서 직접 확인하세요.';
           } else {
-            statusEl.textContent = `❌ 업데이트 확인 실패: ${(res && (res.message || res.reason || res.error)) || 'SIDECAR_OR_NETWORK_ERROR'}\n• 로컬 Sidecar(18990) 연결을 확인하거나 [🔗 GitHub 릴리스]를 열어 확인하세요.`;
+            const errCode = (res && (res.message || res.reason || res.error)) || 'SIDECAR_OR_NETWORK_ERROR';
+            const hint = errCode === 'MASTER_TIMEOUT'
+              ? '• AutoForm Master 확장이 응답 지연 중입니다. chrome://extensions에서 AutoForm 새로고침(🔄) 후 다시 클릭하거나 [🔗 GitHub 릴리스]를 열어 확인하세요.'
+              : '• 로컬 Companion(18989/18990) 연결을 확인하거나 [🔗 GitHub 릴리스]를 열어 확인하세요.';
+            statusEl.textContent = `❌ 업데이트 확인 실패: ${errCode}\n${hint}`;
           }
           return;
         }
@@ -393,6 +472,9 @@
         const loadedSha = (suiteMeta && suiteMeta.commitShort) ? String(suiteMeta.commitShort).trim().toLowerCase() : '';
         const latestSha = (lat.commitShort || '').trim().toLowerCase();
         const needsChromeReloadOnly = Boolean(res.alreadyUpToDate && loadedSha && latestSha && loadedSha !== latestSha);
+        const directNote = res.localInstallerUnavailable
+          ? `\n• 참고: GitHub 직접 조회로 확인됨(${res.masterFallbackReason || '로컬 Companion 대기 중'}) — 원클릭 설치가 안 되면 chrome://extensions에서 AutoForm 새로고침(🔄) 후 재시도하거나 [🔗 GitHub 릴리스]에서 설치기를 실행하세요.`
+          : '';
 
         if (needsChromeReloadOnly) {
           setPanelTone('update');
@@ -401,12 +483,12 @@
           installBtn.style.display = 'inline-block';
         } else if (res.alreadyUpToDate) {
           setPanelTone('ok');
-          statusEl.textContent = `✅ 현재 최신 XPIDER 5종 스위트 버전입니다!\n• 설치 버전: v${curVer} (${curSha})\n• GitHub 최신: ${lat.tagName || '-'} (${pubDate})`;
+          statusEl.textContent = `✅ 현재 최신 XPIDER 5종 스위트 버전입니다!\n• 설치 버전: v${curVer} (${curSha})\n• GitHub 최신: ${lat.tagName || '-'} (${pubDate})${directNote}`;
           installBtn.textContent = '🔁 5종 스위트 최신 버전 재설치';
           installBtn.style.display = 'inline-block';
         } else {
           setPanelTone('update');
-          statusEl.textContent = `🆕 새 XPIDER 5종 스위트 업데이트가 있습니다!\n• 현재: v${curVer} (${curSha}) → 최신: ${lat.tagName || '-'}\n• 파일: ${(lat.setupAsset && lat.setupAsset.name) || '-'}${sizeMb ? ` (${sizeMb})` : ''} · ${pubDate}\n• 5종 앱 전체(폼·구·빙·서·페) + Sidecar/Relay를 SHA-256 검증 후 안전 설치하며 기존 API 키·OAuth·프록시 계정은 100% 보존됩니다.`;
+          statusEl.textContent = `🆕 새 XPIDER 5종 스위트 업데이트가 있습니다!\n• 현재: v${curVer} (${curSha}) → 최신: ${lat.tagName || '-'}\n• 파일: ${(lat.setupAsset && lat.setupAsset.name) || '-'}${sizeMb ? ` (${sizeMb})` : ''} · ${pubDate}\n• 5종 앱 전체(폼·구·빙·서·페) + Sidecar/Relay를 SHA-256 검증 후 안전 설치하며 기존 API 키·OAuth·프록시 계정은 100% 보존됩니다.${directNote}`;
           installBtn.textContent = `⬇️ ${lat.tagName || '최신 버전'} 5종 전체 안전 설치`;
           installBtn.style.display = 'inline-block';
         }
@@ -437,7 +519,7 @@
           tagName: targetTag,
           launchSilent: true,
           sidecarPort: 18990
-        }, 130000);
+        }, 145000);
 
         if (!res || !res.ok) {
           setPanelTone('err');

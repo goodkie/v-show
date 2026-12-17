@@ -42,6 +42,7 @@ const { PrivateEgressProvisioner, TIERS } = require('./private-egress-provisione
 const residentialAdapter = require('./residential-proxy-adapter');
 const resendTestMode = require('./resend-test-mode');
 const { DecodoUsageService } = require('./decodo-usage-service');
+const { XpiderAppUpdater } = require('./xpider-app-updater');
 
 const CONTROL_PORT = 18989;
 const PROXY_PORT = 18988;
@@ -290,6 +291,15 @@ class PrivacyRelayService {
       fetchImpl: options.decodoFetchImpl || null,
       cacheTtlMs: options.decodoCacheTtlMs,
       refreshCooldownMs: options.decodoRefreshCooldownMs
+    });
+    // [RC58] Always-On App Updater on 18989 (fail-closed SHA-256 + explicit confirmInstall=true)
+    // Eliminates MASTER_TIMEOUT when Email Sidecar (18990) is cold/stopped on sibling update checks.
+    this.appUpdater = new XpiderAppUpdater({
+      appRoot: options.appRoot || path.resolve(__dirname, '..'),
+      stateDir: options.updaterStateDir || path.join(process.env.LOCALAPPDATA || this.companionDir, 'XPIDER', 'Sidecar'),
+      trustedTestMode: Boolean(options.trustedTestMode),
+      fetchImpl: options.updaterFetchImpl || null,
+      spawnImpl: options.updaterSpawnImpl || null
     });
     this.residentialProfiles = {};
     const rawProfiles = (this.pool.residentialProfiles && typeof this.pool.residentialProfiles === 'object')
@@ -2543,6 +2553,54 @@ class PrivacyRelayService {
           error: 'UNAUTHORIZED',
           message: 'Valid Bearer control token required for relay control API'
         }));
+        return;
+      }
+
+      // [RC58] Always-On Official GitHub Release Updater endpoints on 18989 (Bearer-authenticated, Fail-Closed SHA-256)
+      if (pathname === '/app/update/current' && req.method === 'GET') {
+        const current = this.appUpdater.getCurrentVersionInfo();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, statusCode: 200, hostService: 'privacy_relay_18989', current }));
+        return;
+      }
+
+      if (pathname === '/app/update/check' && req.method === 'GET') {
+        this.appUpdater.checkForUpdates({ includePrereleases: true }).then((out) => {
+          res.writeHead(out.statusCode || (out.ok ? 200 : 502), { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ...out, hostService: 'privacy_relay_18989' }));
+        }).catch((err) => {
+          res.writeHead(502, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, reason: 'UPDATE_CHECK_EXCEPTION', message: err?.message || 'UPDATE_CHECK_EXCEPTION', hostService: 'privacy_relay_18989' }));
+        });
+        return;
+      }
+
+      if (pathname === '/app/update/install' && req.method === 'POST') {
+        let rawBody = '';
+        let tooLarge = false;
+        req.on('data', (c) => {
+          rawBody += c;
+          if (rawBody.length > 16384) {
+            tooLarge = true;
+            req.destroy();
+          }
+        });
+        req.on('end', async () => {
+          if (tooLarge) return;
+          try {
+            const payload = rawBody ? JSON.parse(rawBody) : {};
+            const out = await this.appUpdater.downloadAndInstallUpdate({
+              confirmInstall: payload.confirmInstall === true,
+              tagName: String(payload.tagName || '').trim(),
+              launchSilent: payload.launchSilent !== false
+            });
+            res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ...out, hostService: 'privacy_relay_18989' }));
+          } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, reason: 'UPDATE_INSTALL_EXCEPTION', message: err?.message || 'UPDATE_INSTALL_EXCEPTION', hostService: 'privacy_relay_18989' }));
+          }
+        });
         return;
       }
 

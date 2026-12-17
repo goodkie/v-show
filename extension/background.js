@@ -5732,10 +5732,46 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
         case 'MARK_GMAIL_WEB_COMPOSE_ITEM':
         case 'PAUSE_GMAIL_WEB_COMPOSE_QUEUE':
         case 'REMOVE_GMAIL_WEB_COMPOSE_ITEM':
-        case 'RESET_GMAIL_WEB_COMPOSE_HISTORY':
         case 'GET_APP_VERSION_INFO':
         case 'CHECK_APP_UPDATE':
-        case 'INSTALL_APP_UPDATE':
+        case 'INSTALL_APP_UPDATE': {
+            (async () => {
+                const bgT0 = Date.now();
+                const reqPort = Number(request.sidecarPort);
+                const ctrlPort = (Number.isInteger(reqPort) && reqPort >= 1024 && reqPort <= 65535) ? reqPort : 18990;
+                const actionTimeout = request.action === 'INSTALL_APP_UPDATE'
+                    ? 125000
+                    : (request.action === 'GET_APP_VERSION_INFO' ? 8000 : 18000);
+                try {
+                    const res = await callLocalEmailSidecarForUpdater(request.action, {
+                        port: ctrlPort,
+                        payload: request.payload || null,
+                        timeoutMs: actionTimeout,
+                        loadedCommitShort: String(request.loadedCommitShort || '').trim()
+                    });
+                    sendResponse({
+                        ok: Boolean(res && res.ok),
+                        httpStatus: res ? res.httpStatus : 0,
+                        data: (res && res.data) || {},
+                        error: (res && res.error) || null,
+                        debugTrace: {
+                            action: request.action,
+                            elapsedMs: Date.now() - bgT0,
+                            updaterTier: (res && res.updaterTier) || null
+                        }
+                    });
+                } catch (err) {
+                    sendResponse({
+                        ok: false,
+                        httpStatus: 0,
+                        data: { ok: false, reason: 'UPDATER_EXCEPTION', message: err?.message || 'UPDATER_EXCEPTION' },
+                        error: err?.message || 'UPDATER_EXCEPTION'
+                    });
+                }
+            })();
+            return true;
+        }
+        case 'RESET_GMAIL_WEB_COMPOSE_HISTORY':
         case 'GRAND_RESET_EMAIL_STUDIO':
         case 'LIST_UPLOADED_EMAIL_IMAGES':
         case 'DELETE_UPLOADED_EMAIL_IMAGE':
@@ -12155,7 +12191,8 @@ if (typeof module !== 'undefined' && module.exports) {
         classifyProxyStateForControl,
         broadcastCooperativeProxyRelease,
         notifyCompanionProxyCoordination,
-        handleExternalCooperativeProxyMessage
+        handleExternalCooperativeProxyMessage,
+        callLocalEmailSidecarForUpdater
     };
 }
 
@@ -12356,7 +12393,88 @@ async function broadcastCooperativeProxyRelease(reason = 'USER_DISCONNECT', pg =
     };
 }
 
-async function callLocalEmailSidecarForUpdater(action, { port = 18990, payload = null, timeoutMs = 20000 } = {}) {
+function parseDirectGithubReleaseList(releases, loadedCommitShort = '') {
+    const list = Array.isArray(releases) ? releases : [];
+    const buildMeta = (typeof globalThis !== 'undefined' && globalThis.XPIDER_BUILD_META && typeof globalThis.XPIDER_BUILD_META === 'object')
+        ? globalThis.XPIDER_BUILD_META
+        : {};
+    const curCommit = String(loadedCommitShort || buildMeta.commitShort || '').trim().toLowerCase().slice(0, 8);
+    const current = {
+        app: 'XPIDER AutoForm Sender Pro',
+        packageVersion: String(buildMeta.packageVersion || '7.1.0'),
+        rcLabel: String(buildMeta.rcLabel || ''),
+        commitShort: curCommit,
+        signingStatus: 'UNSIGNED'
+    };
+    let latest = null;
+    for (const rel of list) {
+        if (!rel || rel.draft === true) continue;
+        const assets = Array.isArray(rel.assets) ? rel.assets : [];
+        const setupAsset = assets.find(a => a && /^XPIDER_V[0-9.]+_SETUP_[0-9a-f]{7,12}\.exe$/i.test(String(a.name || '')));
+        if (!setupAsset) continue;
+        const shaAsset = assets.find(a => a && /^XPIDER_V[0-9.]+_[0-9a-f]{7,12}\.sha256\.txt$/i.test(String(a.name || ''))) || null;
+        const m1 = String(setupAsset.name || '').match(/^XPIDER_V[0-9.]+_SETUP_([0-9a-f]{7,12})\.exe$/i);
+        const m2 = String(rel.tag_name || '').match(/-([0-9a-f]{7,12})$/i);
+        const commitShort = ((m1 && m1[1]) || (m2 && m2[1]) || '').toLowerCase().slice(0, 8);
+        latest = {
+            tagName: String(rel.tag_name || ''),
+            title: String(rel.name || rel.tag_name || ''),
+            publishedAt: String(rel.published_at || rel.created_at || ''),
+            prerelease: Boolean(rel.prerelease),
+            commitShort,
+            htmlUrl: String(rel.html_url || `https://github.com/goodkie/v-show/releases/tag/${encodeURIComponent(String(rel.tag_name || ''))}`),
+            notesPreview: String(rel.body || '').replace(/\r\n/g, '\n').trim().slice(0, 900),
+            setupAsset: {
+                name: String(setupAsset.name),
+                size: Number(setupAsset.size || 0),
+                downloadUrl: String(setupAsset.browser_download_url || '')
+            },
+            shaAsset: shaAsset ? {
+                name: String(shaAsset.name),
+                size: Number(shaAsset.size || 0),
+                downloadUrl: String(shaAsset.browser_download_url || '')
+            } : null
+        };
+        break;
+    }
+    if (!latest) {
+        return {
+            ok: false,
+            statusCode: 404,
+            reason: 'NO_WINDOWS_SETUP_RELEASE_FOUND',
+            message: 'GitHub에서 Windows 통합 설치기(XPIDER_V7.1.0_SETUP_*.exe)가 포함된 릴리스를 찾지 못했습니다.',
+            current
+        };
+    }
+    const alreadyUpToDate = Boolean(curCommit && latest.commitShort && curCommit === latest.commitShort);
+    return {
+        ok: true,
+        statusCode: 200,
+        repo: 'goodkie/v-show',
+        current,
+        latest,
+        updateAvailable: !alreadyUpToDate,
+        alreadyUpToDate,
+        checkedAt: new Date().toISOString(),
+        checkSource: 'master_github_direct_fallback',
+        localInstallerUnavailable: true
+    };
+}
+
+// [RC58] Resilient 4-Tier Deadline-Bounded App Updater Client
+// Tier 1: Email Sidecar (18990) fast-path when already running (700ms health check -> zero cold WMI stall!)
+// Tier 2: Always-On Privacy Relay Control Plane (18989) authenticated /app/update/* (works 24/7 for BOTH check & 1-click install!)
+// Tier 3: Bounded single-flight cold wake of Email Sidecar (18990) if 18989 returned 404/unavailable & budget remains
+// Tier 4: Read-only direct GitHub Releases API fallback for CHECK_APP_UPDATE so check NEVER hits MASTER_TIMEOUT!
+async function callLocalEmailSidecarForUpdater(action, {
+    port = 18990,
+    relayControlPort = 18989,
+    payload = null,
+    timeoutMs = 18000,
+    loadedCommitShort = '',
+    fetchImpl = null,
+    relayTokenOverride = null
+} = {}) {
     const routeTable = {
         GET_APP_VERSION_INFO: { method: 'GET', path: '/app/update/current' },
         CHECK_APP_UPDATE: { method: 'GET', path: '/app/update/check' },
@@ -12366,71 +12484,190 @@ async function callLocalEmailSidecarForUpdater(action, { port = 18990, payload =
     if (!spec) {
         return { ok: false, httpStatus: 400, data: { ok: false, reason: 'UNKNOWN_UPDATER_ACTION' }, error: 'UNKNOWN_UPDATER_ACTION' };
     }
+    const doFetchImpl = typeof fetchImpl === 'function' ? fetchImpl : fetch;
     const ctrlPort = (Number.isInteger(Number(port)) && Number(port) >= 1024 && Number(port) <= 65535) ? Number(port) : 18990;
-    const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
-    if (pg && typeof pg.ensureLoopbackPortBypass === 'function') {
-        await Promise.race([
-            pg.ensureLoopbackPortBypass(ctrlPort).catch(() => null),
-            new Promise(r => setTimeout(r, 1500))
-        ]);
-    }
-    const pairTok = async (forceRefresh = false) => {
-        const r = await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh, ensureRunning: true });
-        return r.token || null;
-    };
-    let token = await pairTok(false);
-    const url = `http://127.0.0.1:${ctrlPort}${spec.path}`;
+    const relayPort = (Number.isInteger(Number(relayControlPort)) && Number(relayControlPort) >= 1024 && Number(relayControlPort) <= 65535) ? Number(relayControlPort) : 18989;
+    const totalBudgetMs = Math.max(4000, Number(timeoutMs) || (action === 'INSTALL_APP_UPDATE' ? 125000 : 18000));
+    const deadlineAt = Date.now() + totalBudgetMs;
+    const remainingMs = () => Math.max(0, deadlineAt - Date.now());
     const isPost = spec.method === 'POST';
-    const doFetch = async (tok) => {
+
+    const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+    const ensureBypass = async (p) => {
+        if (!pg || typeof pg.ensureLoopbackPortBypass !== 'function') return;
+        const cap = Math.min(900, remainingMs());
+        if (cap < 200) return;
+        await Promise.race([
+            pg.ensureLoopbackPortBypass(p).catch(() => null),
+            new Promise(r => setTimeout(r, cap))
+        ]);
+    };
+
+    const timedFetch = async (url, opts, reqBudgetMs) => {
+        const ms = Math.max(400, Math.min(reqBudgetMs, remainingMs()));
         const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        const timer = setTimeout(() => ctrl.abort(), ms);
         try {
-            return await fetch(url, {
-                method: spec.method,
-                headers: {
-                    ...(isPost ? { 'Content-Type': 'application/json' } : {}),
-                    ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
-                },
-                ...(isPost ? { body: JSON.stringify(payload || {}) } : {}),
-                signal: ctrl.signal
-            });
+            return await doFetchImpl(url, { ...opts, signal: ctrl.signal });
         } finally {
             clearTimeout(timer);
         }
     };
-    try {
-        let resp = null;
+
+    const probeLocalAlive = async (p, probeMs = 700) => {
+        if (remainingMs() < 500) return false;
         try {
-            resp = await doFetch(token);
-        } catch (firstErr) {
-            const isTimeout = firstErr && (firstErr.name === 'AbortError' || /abort|timeout/i.test(firstErr.message || ''));
-            if (!isTimeout && typeof ensureEmailSidecarStarted === 'function') {
-                globalThis.__xpiderPairedSidecarToken = null;
-                await ensureEmailSidecarStarted(ctrlPort, `coop_${action}`).catch(() => {});
-                token = globalThis.__xpiderPairedSidecarToken || await pairTok(true);
-                resp = await doFetch(token);
-            } else {
-                throw firstErr;
-            }
+            const r = await timedFetch(`http://127.0.0.1:${p}/health`, { method: 'GET' }, probeMs);
+            return Boolean(r && r.ok);
+        } catch (_) {
+            return false;
         }
-        if (resp.status === 401) {
-            globalThis.__xpiderPairedSidecarToken = null;
-            token = await pairTok(true);
-            if (token) resp = await doFetch(token);
-        }
+    };
+
+    const callPortUpdater = async (targetPort, token, reqBudgetMs) => {
+        const url = `http://127.0.0.1:${targetPort}${spec.path}`;
+        const resp = await timedFetch(url, {
+            method: spec.method,
+            headers: {
+                ...(isPost ? { 'Content-Type': 'application/json' } : {}),
+                ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+            },
+            ...(isPost ? { body: JSON.stringify(payload || {}) } : {})
+        }, reqBudgetMs);
         const rawText = await resp.text().catch(() => '');
         let data = {};
         try { data = rawText ? JSON.parse(rawText) : {}; } catch (_) { data = {}; }
         return { ok: resp.ok, httpStatus: resp.status, data, error: resp.ok ? null : (data.message || data.reason || `HTTP_${resp.status}`) };
-    } catch (err) {
-        const isTimeout = err && (err.name === 'AbortError' || /abort|timeout/i.test(err.message || ''));
-        return {
-            ok: false,
-            httpStatus: 0,
-            data: { ok: false, reason: isTimeout ? 'SIDECAR_TIMEOUT' : 'SIDECAR_UNREACHABLE' },
-            error: isTimeout ? `SIDECAR_FETCH_TIMEOUT (${action})` : ((err && err.message) || 'SIDECAR_UNREACHABLE')
-        };
+    };
+
+    let lastErr = null;
+
+    // ── TIER 1: Email Sidecar (18990) FAST-PATH if ALREADY RUNNING (zero WMI cold-start stall!) ──
+    await ensureBypass(ctrlPort);
+    const sidecarAlreadyAlive = await probeLocalAlive(ctrlPort, 700);
+    if (sidecarAlreadyAlive && remainingMs() >= 1500) {
+        try {
+            let tok = globalThis.__xpiderPairedSidecarToken || null;
+            if (!tok) {
+                const pairRes = await pairEmailSidecarTokenSingleFlight(ctrlPort, {
+                    forceRefresh: false,
+                    ensureRunning: false,
+                    timeoutMs: Math.min(4500, remainingMs())
+                });
+                tok = (pairRes && pairRes.token) || null;
+            }
+            if (tok && remainingMs() >= 1200) {
+                let res1 = await callPortUpdater(ctrlPort, tok, action === 'INSTALL_APP_UPDATE' ? Math.min(115000, remainingMs()) : Math.min(10000, remainingMs()));
+                if (res1.httpStatus === 401 && remainingMs() >= 2500) {
+                    globalThis.__xpiderPairedSidecarToken = null;
+                    const pair2 = await pairEmailSidecarTokenSingleFlight(ctrlPort, {
+                        forceRefresh: true,
+                        ensureRunning: false,
+                        timeoutMs: Math.min(4000, remainingMs())
+                    });
+                    if (pair2 && pair2.token && remainingMs() >= 1200) {
+                        res1 = await callPortUpdater(ctrlPort, pair2.token, Math.min(9000, remainingMs()));
+                    }
+                }
+                if (res1.ok || (res1.httpStatus >= 400 && res1.httpStatus < 500 && res1.httpStatus !== 401 && res1.httpStatus !== 404)) {
+                    return { ...res1, updaterTier: 'sidecar_18990_warm' };
+                }
+                lastErr = res1.error || `SIDECAR_HTTP_${res1.httpStatus}`;
+            }
+        } catch (err1) {
+            lastErr = (err1 && err1.message) || 'SIDECAR_18990_ERROR';
+        }
     }
+
+    // ── TIER 2: Always-On Privacy Relay Control Plane (18989) — 24/7 Supervised, Zero Cold-Start! ──
+    if (remainingMs() >= 1800) {
+        await ensureBypass(relayPort);
+        try {
+            let relayTok = relayTokenOverride || null;
+            if (!relayTok && pg) {
+                relayTok = pg.ephemeralRelayToken || (pg.config && pg.config.relayControlToken) || null;
+                if (!relayTok && typeof pg.fetchRelayControlToken === 'function') {
+                    relayTok = await Promise.race([
+                        pg.fetchRelayControlToken().catch(() => null),
+                        new Promise(r => setTimeout(() => r(null), Math.min(3000, remainingMs())))
+                    ]);
+                }
+            }
+            if (relayTok && remainingMs() >= 1200) {
+                let res2 = await callPortUpdater(relayPort, relayTok, action === 'INSTALL_APP_UPDATE' ? Math.min(115000, remainingMs()) : Math.min(10000, remainingMs()));
+                if (res2.httpStatus === 401 && pg && typeof pg.fetchRelayControlToken === 'function' && remainingMs() >= 2500) {
+                    const freshRelayTok = await Promise.race([
+                        pg.fetchRelayControlToken().catch(() => null),
+                        new Promise(r => setTimeout(() => r(null), Math.min(2500, remainingMs())))
+                    ]);
+                    if (freshRelayTok && remainingMs() >= 1200) {
+                        res2 = await callPortUpdater(relayPort, freshRelayTok, Math.min(9000, remainingMs()));
+                    }
+                }
+                if (res2.ok || (res2.httpStatus >= 400 && res2.httpStatus < 500 && res2.httpStatus !== 401 && res2.httpStatus !== 404)) {
+                    return { ...res2, updaterTier: 'privacy_relay_18989' };
+                }
+                lastErr = res2.error || `RELAY_HTTP_${res2.httpStatus}`;
+            }
+        } catch (err2) {
+            lastErr = (err2 && err2.message) || 'RELAY_18989_ERROR';
+        }
+    }
+
+    // ── TIER 3: Single Bounded Cold Wake of Email Sidecar (18990) (only if 18989 didn't support /app/update/*) ──
+    if (!sidecarAlreadyAlive && remainingMs() >= 5500) {
+        try {
+            const wakeCap = Math.min(action === 'INSTALL_APP_UPDATE' ? 12000 : 7500, remainingMs() - 2500);
+            const pairCold = await pairEmailSidecarTokenSingleFlight(ctrlPort, {
+                forceRefresh: true,
+                ensureRunning: true,
+                timeoutMs: Math.max(2500, wakeCap)
+            });
+            const coldTok = (pairCold && pairCold.token) || globalThis.__xpiderPairedSidecarToken || null;
+            if (coldTok && remainingMs() >= 1500) {
+                const res3 = await callPortUpdater(ctrlPort, coldTok, action === 'INSTALL_APP_UPDATE' ? Math.min(105000, remainingMs()) : Math.min(7500, remainingMs()));
+                if (res3.ok || (res3.httpStatus >= 400 && res3.httpStatus < 500 && res3.httpStatus !== 401)) {
+                    return { ...res3, updaterTier: 'sidecar_18990_cold_wake' };
+                }
+                lastErr = res3.error || `SIDECAR_COLD_HTTP_${res3.httpStatus}`;
+            } else if (pairCold && pairCold.pairingError) {
+                lastErr = pairCold.pairingError;
+            }
+        } catch (err3) {
+            lastErr = (err3 && err3.message) || 'SIDECAR_COLD_WAKE_ERROR';
+        }
+    }
+
+    // ── TIER 4: Read-Only Direct GitHub Releases Fallback (CHECK_APP_UPDATE only — guarantees zero MASTER_TIMEOUT!) ──
+    if (action === 'CHECK_APP_UPDATE' && remainingMs() >= 1500) {
+        try {
+            const ghResp = await timedFetch('https://api.github.com/repos/goodkie/v-show/releases?per_page=15', {
+                method: 'GET',
+                headers: { Accept: 'application/vnd.github+json' }
+            }, Math.min(6500, remainingMs()));
+            if (ghResp && ghResp.ok) {
+                const releases = await ghResp.json().catch(() => []);
+                const parsed = parseDirectGithubReleaseList(releases, loadedCommitShort);
+                if (parsed && parsed.ok) {
+                    if (typeof ensureEmailSidecarStarted === 'function') {
+                        try { ensureEmailSidecarStarted(ctrlPort, 'bg_warm_after_direct_check').catch(() => {}); } catch (_) {}
+                    }
+                    return { ok: true, httpStatus: 200, data: parsed, error: null, updaterTier: 'master_github_direct_fallback' };
+                }
+            }
+        } catch (err4) {
+            lastErr = (err4 && err4.message) || lastErr || 'GITHUB_DIRECT_FALLBACK_FAILED';
+        }
+    }
+
+    const isTimeout = /abort|timeout/i.test(String(lastErr || ''));
+    return {
+        ok: false,
+        httpStatus: 0,
+        data: { ok: false, reason: isTimeout ? 'SIDECAR_TIMEOUT' : 'SIDECAR_UNREACHABLE', detail: lastErr || null },
+        error: lastErr || (isTimeout ? `SIDECAR_FETCH_TIMEOUT (${action})` : 'SIDECAR_UNREACHABLE'),
+        updaterTier: 'exhausted'
+    };
 }
 
 function handleExternalCooperativeProxyMessage(request, sender, sendResponse) {
@@ -12482,10 +12719,10 @@ function handleExternalCooperativeProxyMessage(request, sender, sendResponse) {
                 const ctrlPort = (Number.isInteger(reqPort) && reqPort >= 1024 && reqPort <= 65535) ? reqPort : 18990;
                 const actionMap = {
                     XPIDER_COOP_GET_VERSION_INFO: { act: 'GET_APP_VERSION_INFO', timeoutMs: 8000, payload: null },
-                    XPIDER_COOP_CHECK_UPDATE: { act: 'CHECK_APP_UPDATE', timeoutMs: 20000, payload: null },
+                    XPIDER_COOP_CHECK_UPDATE: { act: 'CHECK_APP_UPDATE', timeoutMs: 18000, payload: null },
                     XPIDER_COOP_INSTALL_UPDATE: {
                         act: 'INSTALL_APP_UPDATE',
-                        timeoutMs: 120000,
+                        timeoutMs: 125000,
                         payload: {
                             confirmInstall: true,
                             tagName: String(request.tagName || '').trim(),
@@ -12497,7 +12734,8 @@ function handleExternalCooperativeProxyMessage(request, sender, sendResponse) {
                 const res = await callLocalEmailSidecarForUpdater(mapped.act, {
                     port: ctrlPort,
                     payload: mapped.payload,
-                    timeoutMs: mapped.timeoutMs
+                    timeoutMs: mapped.timeoutMs,
+                    loadedCommitShort: String(request.loadedCommitShort || '').trim()
                 });
                 const d = (res && res.data && typeof res.data === 'object') ? res.data : {};
                 sendResponse({

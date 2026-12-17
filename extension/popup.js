@@ -12529,7 +12529,7 @@ if (typeof document !== 'undefined') {
                 if (installBtn) installBtn.style.display = 'none';
 
                 try {
-                    const r = await sendBgUpdateMsg({ action: 'CHECK_APP_UPDATE', sidecarPort: 18990 }, 22000);
+                    const r = await sendBgUpdateMsg({ action: 'CHECK_APP_UPDATE', sidecarPort: 18990, loadedCommitShort: (currentBuildMeta && currentBuildMeta.commitShort) || '' }, 32000);
                     if (!r || !r.ok || !r.data || !r.data.ok) {
                         setPanelClass('is-err');
                         const reason = (r && r.data && (r.data.message || r.data.reason)) || (r && r.error) || 'SIDECAR_OR_NETWORK_ERROR';
@@ -12620,7 +12620,7 @@ if (typeof document !== 'undefined') {
                         action: 'INSTALL_APP_UPDATE',
                         sidecarPort: 18990,
                         payload: { confirmInstall: true, tagName: targetTag, launchSilent: true }
-                    }, 130000);
+                    }, 145000);
                     if (!r || !r.ok || !r.data || !r.data.ok) {
                         setPanelClass('is-err');
                         const reason = (r && r.data && (r.data.message || r.data.reason)) || (r && r.error) || 'INSTALL_FAILED';

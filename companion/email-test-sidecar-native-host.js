@@ -40,7 +40,7 @@ function launchDetachedSidecarProcess(nodeExe, sidecarScript, port) {
         'Write-Output ("WMI_RC=" + $res.ReturnValue + ";PID=" + $res.ProcessId)'
       ].join('; ');
       const ps = spawnSync(resolveWindowsPowerShellExe(), ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psScript], {
-        timeout: 4500,
+        timeout: 3000,
         windowsHide: true,
         encoding: 'utf8'
       });
@@ -64,18 +64,29 @@ function launchDetachedSidecarProcess(nodeExe, sidecarScript, port) {
   return { launched: true, mode: 'spawn_detached', pid: child.pid || null };
 }
 
-function probeLocalHealth(port) {
+function probeLocalHealth(port, timeoutMs = 600) {
   return new Promise((resolve) => {
-    const req = http.request({ host: '127.0.0.1', port, method: 'GET', path: '/health', timeout: 1000 }, (res) => {
+    let settled = false;
+    const done = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hardTimer);
+      resolve(val);
+    };
+    const req = http.request({ host: '127.0.0.1', family: 4, port, method: 'GET', path: '/health', timeout: timeoutMs }, (res) => {
       let body = '';
       res.on('data', c => { body += c; });
       res.on('end', () => {
-        try { resolve({ alive: res.statusCode === 200, json: JSON.parse(body) }); }
-        catch (_) { resolve({ alive: false, json: null }); }
+        try { done({ alive: res.statusCode === 200, json: JSON.parse(body) }); }
+        catch (_) { done({ alive: false, json: null }); }
       });
     });
-    req.on('timeout', () => { req.destroy(); resolve({ alive: false, json: null }); });
-    req.on('error', () => resolve({ alive: false, json: null }));
+    const hardTimer = setTimeout(() => {
+      try { req.destroy(); } catch (_) {}
+      done({ alive: false, json: null });
+    }, timeoutMs + 250);
+    req.on('timeout', () => { try { req.destroy(); } catch (_) {} done({ alive: false, json: null }); });
+    req.on('error', () => done({ alive: false, json: null }));
     req.end();
   });
 }
@@ -84,13 +95,15 @@ async function ensureLocalSidecarRunning(msg = {}, options = {}) {
   if (!msg || (msg.action !== 'GET_SIDECAR_TOKEN' && msg.action !== 'ENSURE_SIDECAR_RUNNING')) return { ensured: false };
   const rawPort = Number(msg.port);
   const port = (Number.isInteger(rawPort) && rawPort >= 1024 && rawPort <= 65535) ? rawPort : 18990;
-  const h = await probeLocalHealth(port);
+  const maxWaitMs = Number.isFinite(Number(options.maxWaitMs)) ? Math.max(1500, Number(options.maxWaitMs)) : 8500;
+  const deadline = Date.now() + maxWaitMs;
+  const h = await probeLocalHealth(port, 600);
   if (h.alive && h.json && h.json.service === 'XPIDER Email Test Sidecar' && h.json.companionBuildId === SIDECAR_BUILD_ID && hasRequiredCapabilities(h.json)) {
     return { ensured: true, alreadyRunning: true, pid: h.json.pid || null, companionBuildId: h.json.companionBuildId };
   }
   if (h.alive && h.json && h.json.service === 'XPIDER Email Test Sidecar' && Number.isInteger(Number(h.json.pid))) {
     try { process.kill(Number(h.json.pid), 'SIGTERM'); } catch (_) {}
-    await new Promise(r => setTimeout(r, 400));
+    await new Promise(r => setTimeout(r, 350));
   } else if (h.alive) {
     return { ensured: false, reason: 'PORT_IN_USE_BY_OTHER_SERVICE' };
   }
@@ -99,9 +112,10 @@ async function ensureLocalSidecarRunning(msg = {}, options = {}) {
     return { ensured: false, reason: 'SIDECAR_CLI_NOT_FOUND' };
   }
   const launch = launchDetachedSidecarProcess(process.execPath, sidecarScript, port);
-  for (let i = 0; i < 40; i++) {
+  while (Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 150));
-    const check = await probeLocalHealth(port);
+    const rem = Math.max(250, Math.min(600, deadline - Date.now()));
+    const check = await probeLocalHealth(port, rem);
     if (check.alive && check.json && check.json.companionBuildId === SIDECAR_BUILD_ID && hasRequiredCapabilities(check.json)) {
       return {
         ensured: true,

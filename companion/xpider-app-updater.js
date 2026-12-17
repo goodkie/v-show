@@ -105,21 +105,35 @@ function parseExpectedSha256ForAsset(shaTxt, assetName) {
   return '';
 }
 
-async function fetchGithubChecked(urlStr, { fetchImpl = globalThis.fetch, headers = {}, accept = '*/*' } = {}) {
+async function fetchGithubChecked(urlStr, { fetchImpl = globalThis.fetch, headers = {}, accept = '*/*', timeoutMs = 12000 } = {}) {
   let currentUrl = String(urlStr || '');
+  const reqTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 12000;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     if (!isAllowedGithubHttpsUrl(currentUrl)) {
       throw Object.assign(new Error(`DISALLOWED_UPDATE_HOST: ${currentUrl}`), { code: 'DISALLOWED_UPDATE_HOST' });
     }
-    const resp = await fetchImpl(currentUrl, {
-      method: 'GET',
-      redirect: 'manual',
-      headers: {
-        'User-Agent': 'XPIDER-AutoForm-Updater/7.1',
-        Accept: accept,
-        ...headers
+    const ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), reqTimeoutMs) : null;
+    let resp;
+    try {
+      resp = await fetchImpl(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          'User-Agent': 'XPIDER-AutoForm-Updater/7.1',
+          Accept: accept,
+          ...headers
+        },
+        ...(ctrl ? { signal: ctrl.signal } : {})
+      });
+    } catch (err) {
+      if (err && (err.name === 'AbortError' || /abort|timeout/i.test(String(err.message || '')))) {
+        throw Object.assign(new Error(`GITHUB_FETCH_TIMEOUT (${reqTimeoutMs}ms)`), { code: 'GITHUB_FETCH_TIMEOUT' });
       }
-    });
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
     if (resp.status >= 300 && resp.status < 400) {
       const loc = resp.headers && typeof resp.headers.get === 'function' ? resp.headers.get('location') : null;
       if (!loc) throw Object.assign(new Error('REDIRECT_WITHOUT_LOCATION'), { code: 'REDIRECT_WITHOUT_LOCATION' });
@@ -187,13 +201,14 @@ class XpiderAppUpdater {
     return readInstalledProvenance(this.appRoot);
   }
 
-  async checkForUpdates({ includePrereleases = true, fetchImpl = null } = {}) {
+  async checkForUpdates({ includePrereleases = true, fetchImpl = null, timeoutMs = 10000 } = {}) {
     const doFetch = (this.trustedTestMode && typeof fetchImpl === 'function') ? fetchImpl : this.fetchImpl;
     const current = this.getCurrentVersionInfo();
     try {
       const resp = await fetchGithubChecked(GITHUB_RELEASES_API, {
         fetchImpl: doFetch,
-        accept: 'application/vnd.github+json'
+        accept: 'application/vnd.github+json',
+        timeoutMs
       });
       if (!resp.ok) {
         return {
@@ -287,7 +302,8 @@ class XpiderAppUpdater {
     try {
       const listResp = await fetchGithubChecked(GITHUB_RELEASES_API, {
         fetchImpl: doFetch,
-        accept: 'application/vnd.github+json'
+        accept: 'application/vnd.github+json',
+        timeoutMs: 12000
       });
       if (!listResp.ok) {
         return {
@@ -325,7 +341,7 @@ class XpiderAppUpdater {
       }
 
       // 1. Download & parse official SHA-256 manifest
-      const shaResp = await fetchGithubChecked(targetRel.shaAsset.downloadUrl, { fetchImpl: doFetch });
+      const shaResp = await fetchGithubChecked(targetRel.shaAsset.downloadUrl, { fetchImpl: doFetch, timeoutMs: 12000 });
       if (!shaResp.ok) {
         return {
           ok: false,
@@ -346,7 +362,7 @@ class XpiderAppUpdater {
       }
 
       // 2. Download installer binary with size cap and compute SHA-256
-      const binResp = await fetchGithubChecked(targetRel.setupAsset.downloadUrl, { fetchImpl: doFetch });
+      const binResp = await fetchGithubChecked(targetRel.setupAsset.downloadUrl, { fetchImpl: doFetch, timeoutMs: 90000 });
       if (!binResp.ok) {
         return {
           ok: false,

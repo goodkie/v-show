@@ -3178,6 +3178,188 @@ async function main() {
     }
   });
 
+  await runTest('31. RC58: Always-On 18989 Updater + 4-Tier Zero-Timeout Fallback + Fetch Abort + Sibling Direct Fallback', async () => {
+    const { XpiderAppUpdater } = require('../companion/xpider-app-updater');
+    const bgCode = fs.readFileSync(BACKGROUND_PATH, 'utf8');
+    const bgMod = { exports: {} };
+    const bgSandbox = {
+      module: bgMod,
+      exports: bgMod.exports,
+      chrome: {
+        storage: { local: { get: (_k, cb) => { if (cb) cb({}); return Promise.resolve({}); }, set: (_o, cb) => { if (cb) cb(); return Promise.resolve(); }, remove: (_k, cb) => { if (cb) cb(); return Promise.resolve(); } }, onChanged: { addListener: () => {} } },
+        proxy: { settings: { onChange: { addListener: () => {} }, get: (_d, cb) => cb && cb({ levelOfControl: 'controllable_by_this_extension', value: { mode: 'system' } }), set: (_d, cb) => cb && cb(), clear: (_d, cb) => cb && cb() } },
+        privacy: { network: { webRTCIPHandlingPolicy: { set: (_d, cb) => cb && cb(), clear: (_d, cb) => cb && cb() }, networkPredictionEnabled: { set: (_d, cb) => cb && cb(), clear: (_d, cb) => cb && cb() } } },
+        runtime: { id: SUITE_IDS.autoform, lastError: null, getManifest: () => ({ version: '7.0.0' }), onMessage: { addListener: () => {} }, onMessageExternal: { addListener: () => {} }, onInstalled: { addListener: () => {} }, onStartup: { addListener: () => {} }, sendMessage: (_a, _b, cb) => { if (typeof cb === 'function') cb({}); } },
+        tabs: { onRemoved: { addListener: () => {} }, onUpdated: { addListener: () => {} }, query: (_q, cb) => cb && cb([]) },
+        windows: { onRemoved: { addListener: () => {} } },
+        alarms: { onAlarm: { addListener: () => {} }, create: () => {}, clear: () => {} },
+        webRequest: { onAuthRequired: { addListener: () => {} } },
+        action: { onClicked: { addListener: () => {} } },
+        sidePanel: { setPanelBehavior: () => Promise.resolve() },
+        declarativeNetRequest: { updateDynamicRules: () => Promise.resolve(), getDynamicRules: () => Promise.resolve([]) }
+      },
+      importScripts: () => {},
+      fetch: globalThis.fetch,
+      AbortController, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+      console: { log: () => {}, info: () => {}, debug: () => {}, warn: () => {}, error: () => {} },
+      URL, URLSearchParams, Date, Math, JSON, Object, Array, Set, Map, RegExp, Error, Promise, Number, String, Boolean
+    };
+    bgSandbox.self = bgSandbox;
+    bgSandbox.globalThis = bgSandbox;
+    vm.runInNewContext(bgCode, bgSandbox, { filename: 'background.js' });
+    const bgExports = bgMod.exports;
+
+    // 1. XpiderAppUpdater fetchGithubChecked enforces per-request abort timeout (never hangs!)
+    const slowUpdater = new XpiderAppUpdater({
+      appRoot: path.resolve(__dirname, '..'),
+      trustedTestMode: true,
+      fetchImpl: (_url, opts) => new Promise((_resolve, reject) => {
+        if (opts && opts.signal) {
+          opts.signal.addEventListener('abort', () => {
+            const e = new Error('aborted');
+            e.name = 'AbortError';
+            reject(e);
+          });
+        }
+      })
+    });
+    const t0 = Date.now();
+    const timeoutRes = await slowUpdater.checkForUpdates({ timeoutMs: 250 });
+    assert.strictEqual(timeoutRes.ok, false);
+    assert.strictEqual(timeoutRes.reason, 'GITHUB_FETCH_TIMEOUT');
+    assert.ok(Date.now() - t0 < 2500, 'checkForUpdates must abort promptly on stalled GitHub fetch');
+
+    // 2. PrivacyRelayService (18989) mounts Bearer-authenticated /app/update/{current,check,install} (Fail-Closed!)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc58_relay_upd_'));
+    const cfgPath = path.join(tmpDir, 'egress_pool_config.json');
+    const tokPath = path.join(tmpDir, '.control_token');
+    fs.writeFileSync(cfgPath, JSON.stringify({ version: '1.0.3', nodes: [] }), 'utf8');
+    fs.writeFileSync(tokPath, 'rc58_test_relay_token_0123456789abcdef', 'utf8');
+    const mockReleases = [{
+      draft: false,
+      prerelease: true,
+      tag_name: 'v7.1.0-rc58-deadbeef',
+      name: 'XPIDER v7.1.0 RC58',
+      published_at: '2026-12-17T23:30:00Z',
+      html_url: 'https://github.com/goodkie/v-show/releases/tag/v7.1.0-rc58-deadbeef',
+      body: 'RC58 test release',
+      assets: [
+        { name: 'XPIDER_V7.1.0_SETUP_deadbeef.exe', size: 53000000, browser_download_url: 'https://github.com/goodkie/v-show/releases/download/v7.1.0-rc58-deadbeef/XPIDER_V7.1.0_SETUP_deadbeef.exe' },
+        { name: 'XPIDER_V7.1.0_deadbeef.sha256.txt', size: 311, browser_download_url: 'https://github.com/goodkie/v-show/releases/download/v7.1.0-rc58-deadbeef/XPIDER_V7.1.0_deadbeef.sha256.txt' }
+      ]
+    }];
+    const mockFetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      json: async () => mockReleases,
+      text: async () => JSON.stringify(mockReleases)
+    });
+    const relayPort = 19958;
+    const proxyPort = 19957;
+    const relay = new PrivacyRelayService({
+      controlPort: relayPort,
+      proxyPort,
+      configFile: cfgPath,
+      tokenFile: tokPath,
+      controlToken: 'rc58_test_relay_token_0123456789abcdef',
+      appRoot: tmpDir,
+      updaterStateDir: tmpDir,
+      trustedTestMode: true,
+      updaterFetchImpl: mockFetch
+    });
+    fs.writeFileSync(path.join(tmpDir, 'RELEASE_PROVENANCE.json'), JSON.stringify({
+      packageVersion: '7.1.0-all5',
+      rcLabel: 'RC56',
+      commitShort: 'a5d0a6f3'
+    }), 'utf8');
+
+    const httpJson = (port, method, reqPath, tok, bodyObj) => new Promise((resolve, reject) => {
+      const payload = bodyObj ? JSON.stringify(bodyObj) : null;
+      const headers = {};
+      if (tok) headers.Authorization = `Bearer ${tok}`;
+      if (payload) {
+        headers['Content-Type'] = 'application/json';
+        headers['Content-Length'] = Buffer.byteLength(payload);
+      }
+      const req = http.request({ host: '127.0.0.1', port, method, path: reqPath, headers }, (res) => {
+        let b = '';
+        res.on('data', d => { b += d; });
+        res.on('end', () => {
+          let j = {};
+          try { j = JSON.parse(b); } catch (_) {}
+          resolve({ status: res.statusCode, json: j });
+        });
+      });
+      req.on('error', reject);
+      if (payload) req.end(payload); else req.end();
+    });
+
+    try {
+      await relay.start();
+      // Unauthenticated -> 401
+      const unauth = await httpJson(relayPort, 'GET', '/app/update/check', null, null);
+      assert.strictEqual(unauth.status, 401);
+      // Authenticated /app/update/current -> 200
+      const cur = await httpJson(relayPort, 'GET', '/app/update/current', 'rc58_test_relay_token_0123456789abcdef', null);
+      assert.strictEqual(cur.status, 200);
+      assert.strictEqual(cur.json.ok, true);
+      assert.strictEqual(cur.json.current.commitShort, 'a5d0a6f3');
+      // Authenticated /app/update/check -> 200 with updateAvailable=true
+      const chk = await httpJson(relayPort, 'GET', '/app/update/check', 'rc58_test_relay_token_0123456789abcdef', null);
+      assert.strictEqual(chk.status, 200);
+      assert.strictEqual(chk.json.ok, true);
+      assert.strictEqual(chk.json.hostService, 'privacy_relay_18989');
+      assert.strictEqual(chk.json.updateAvailable, true);
+      assert.strictEqual(chk.json.latest.tagName, 'v7.1.0-rc58-deadbeef');
+      // Fail-closed install without confirmInstall=true -> 400
+      const noConfirm = await httpJson(relayPort, 'POST', '/app/update/install', 'rc58_test_relay_token_0123456789abcdef', { confirmInstall: false });
+      assert.strictEqual(noConfirm.status, 400);
+      assert.strictEqual(noConfirm.json.reason, 'UPDATE_CONFIRMATION_REQUIRED');
+
+      // 3. callLocalEmailSidecarForUpdater Tier-2 fallback: when 18990 is dead, 18989 responds immediately (< 2s)!
+      assert.strictEqual(typeof bgExports.callLocalEmailSidecarForUpdater, 'function');
+      const tTier2 = Date.now();
+      const resTier2 = await bgExports.callLocalEmailSidecarForUpdater('CHECK_APP_UPDATE', {
+        port: 19959, // dead sidecar port
+        relayControlPort: relayPort,
+        relayTokenOverride: 'rc58_test_relay_token_0123456789abcdef',
+        timeoutMs: 12000
+      });
+      assert.strictEqual(resTier2.ok, true);
+      assert.strictEqual(resTier2.updaterTier, 'privacy_relay_18989');
+      assert.strictEqual(resTier2.data.latest.tagName, 'v7.1.0-rc58-deadbeef');
+      assert.ok(Date.now() - tTier2 < 3500, 'Tier-2 18989 fallback must complete fast without MASTER_TIMEOUT');
+
+      // 4. callLocalEmailSidecarForUpdater Tier-4 direct GitHub fallback: when BOTH 18990 & 18989 are dead!
+      const resTier4 = await bgExports.callLocalEmailSidecarForUpdater('CHECK_APP_UPDATE', {
+        port: 19959,
+        relayControlPort: 19960,
+        loadedCommitShort: 'a5d0a6f3',
+        timeoutMs: 8000,
+        fetchImpl: async (u) => {
+          if (String(u).startsWith('https://api.github.com/repos/goodkie/v-show/releases')) {
+            return mockFetch();
+          }
+          throw new Error('ECONNREFUSED');
+        }
+      });
+      assert.strictEqual(resTier4.ok, true);
+      assert.strictEqual(resTier4.updaterTier, 'master_github_direct_fallback');
+      assert.strictEqual(resTier4.data.latest.tagName, 'v7.1.0-rc58-deadbeef');
+      assert.strictEqual(resTier4.data.updateAvailable, true);
+    } finally {
+      await relay.stop();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // 5. Sibling version bar has raised 32s timeout + direct GitHub read-only fallback
+    const barSrc = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'xpider-suite-version-bar.js'), 'utf8');
+    assert.strictEqual(barSrc.includes('checkGithubDirectReadOnlyFallback'), true);
+    assert.strictEqual(barSrc.includes('}, 32000);'), true);
+    assert.strictEqual(barSrc.includes('loadedCommitShort'), true);
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);
