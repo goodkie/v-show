@@ -1459,6 +1459,7 @@ async function main() {
         icons: { '16': 'icons/icon16.png' }
       }, null, 2));
       fs.writeFileSync(path.join(fakeSrc, 'icons', 'icon16.png'), Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])); // fake JPEG!
+      fs.writeFileSync(path.join(fakeSrc, 'icon.png'), Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x11])); // stale root icon.png!
       fs.writeFileSync(path.join(fakeSrc, 'background.js'), 'console.log("ok");\n');
       fs.writeFileSync(path.join(fakeSrc, 'sidepanel.html'), '<html><body>ok</body></html>\n');
 
@@ -1470,6 +1471,12 @@ async function main() {
         assert.strictEqual(patchedMf.action.default_icon[sz], `icons/icon${sz}.png`);
         assert.strictEqual(isPng(path.join(patchedDst, 'icons', `icon${sz}.png`)), true);
       }
+      assert.strictEqual(isPng(path.join(patchedDst, 'icon.png')), true, 'RC54: root icon.png must be mirrored from suite icon128.png');
+      assert.strictEqual(
+        fs.readFileSync(path.join(patchedDst, 'icon.png')).equals(fs.readFileSync(path.join(ROOT, 'scripts', 'suite-icons', 'bizfinder', 'icon128.png'))),
+        true,
+        'RC54: root icon.png bytes must match suite icon128.png'
+      );
     } finally {
       fs.rmSync(tmpSib, { recursive: true, force: true });
     }
