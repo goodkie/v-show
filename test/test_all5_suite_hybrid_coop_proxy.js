@@ -2679,6 +2679,260 @@ async function main() {
     }
   });
 
+  // TEST 28: RC55 GMaps Empty-Sector Skip (Ocean/River/Mountain), Auto-Lead Capture Fix & gmap-query-location-date Export
+  await runTest('28. RC55 GMaps Empty-Sector Skip (Ocean/River/Mountain next scanline), Auto-Lead Capture reliability & gmap-query-location-date export', async () => {
+    const gEngine = require(path.join(ROOT, 'scripts', 'xpider-gmaps-cruiser-engine.js'));
+    const gExport = require(path.join(ROOT, 'scripts', 'xpider-gmaps-session-export.js'));
+    const patcherMod = require(path.join(ROOT, 'scripts', 'patch_sibling_coop_proxy.js'));
+
+    // 1. ScanlineController: Ocean / River / Mountain K-consecutive empty skip + serpentine flip + fail-closed guards
+    assert.strictEqual(gEngine.clampSkipThreshold(1), 2);
+    assert.strictEqual(gEngine.clampSkipThreshold(3), 3);
+    assert.strictEqual(gEngine.clampSkipThreshold(9), 5);
+    assert.strictEqual(gEngine.clampSkipThreshold('bad'), 3);
+
+    const ctrl = gEngine.createScanlineController({ emptySkipThreshold: 3, stepSizeMiles: 5, rangeMiles: 25 });
+    // Transient LOADING never increments empty count
+    const dLoad = ctrl.evaluateStep({ moveConfirmed: true, settled: false, isLoading: true, listingCount: 0 });
+    assert.strictEqual(dLoad.action, 'WAIT_LOADING');
+    assert.strictEqual(dLoad.consecutiveEmptyConfirmed, 0);
+
+    // CAPTCHA / Block halts fail-closed, never skips
+    const dBlock = ctrl.evaluateStep({ moveConfirmed: true, settled: true, captchaDetected: true, listingCount: 0 });
+    assert.strictEqual(dBlock.action, 'HALT_BLOCKED');
+    assert.strictEqual(dBlock.reason, 'CAPTCHA_BLOCKED');
+
+    // Empty 1/3 -> CONTINUE_ROW, Empty 2/3 -> CONTINUE_ROW, HAS_RESULTS resets to 0!
+    assert.strictEqual(ctrl.evaluateStep({ moveConfirmed: true, settled: true, listingCount: 0, explicitNoResults: true }).consecutiveEmptyConfirmed, 1);
+    assert.strictEqual(ctrl.evaluateStep({ moveConfirmed: true, settled: true, listingCount: 0, explicitNoResults: true }).consecutiveEmptyConfirmed, 2);
+    const dHit = ctrl.evaluateStep({ moveConfirmed: true, settled: true, listingCount: 12, explicitNoResults: false });
+    assert.strictEqual(dHit.action, 'PROCESS_RESULTS');
+    assert.strictEqual(dHit.consecutiveEmptyConfirmed, 0);
+
+    // 3 consecutive EMPTY_CONFIRMED (ocean / mountain / river) -> ADVANCE_NEXT_SCANLINE + serpentine flip EAST (+1) -> WEST (-1)!
+    assert.strictEqual(ctrl.evaluateStep({ moveConfirmed: true, settled: true, listingCount: 0, explicitNoResults: true }).action, 'CONTINUE_ROW');
+    assert.strictEqual(ctrl.evaluateStep({ moveConfirmed: true, settled: true, listingCount: 0, listingContainerPresent: true }).action, 'CONTINUE_ROW');
+    const dSkip = ctrl.evaluateStep({ moveConfirmed: true, settled: true, listingCount: 0, explicitNoResults: true, autoZoomedOutBarren: true });
+    assert.strictEqual(dSkip.action, 'ADVANCE_NEXT_SCANLINE');
+    assert.strictEqual(dSkip.fromRowIndex, 0);
+    assert.strictEqual(dSkip.toRowIndex, 1);
+    assert.strictEqual(dSkip.newDirection, -1);
+    assert.strictEqual(dSkip.reason, 'GEOGRAPHIC_BARREN_AUTO_ZOOM_OUT');
+
+    // Normal range-end row advance ALSO flips direction (-1 -> +1) — fixes diagonal ocean drift bug!
+    const cpNext = ctrl.noteNormalRowAdvance();
+    assert.strictEqual(cpNext.rowIndex, 2);
+    assert.strictEqual(cpNext.dirX, 1);
+
+    // 2. 4-Tier Google Maps area search trigger (rotated classes / text button / auto-update checkbox / searchbox fallback)
+    let clickedLabels = [];
+    const mkBtn = (label, opts = {}) => ({
+      innerText: opts.text !== undefined ? opts.text : label,
+      textContent: opts.text !== undefined ? opts.text : label,
+      offsetParent: {},
+      offsetWidth: 120,
+      offsetHeight: 36,
+      getBoundingClientRect: () => ({ top: opts.top ?? 80, width: 120, height: 36 }),
+      getAttribute: (k) => (k === 'aria-label' ? (opts.aria || '') : k === 'jsaction' ? (opts.jsaction || '') : null),
+      dispatchEvent: () => true,
+      click: () => clickedLabels.push(label),
+      closest: () => null
+    });
+
+    // Case A: Text-only "이 지역 검색" button (no NlVald class, no aria-label!)
+    const krBtn = mkBtn('이 지역 검색', { aria: '', jsaction: 'pane.wfvdle123' });
+    const mockDocKr = {
+      querySelector: () => null,
+      querySelectorAll: (sel) => (sel.includes('button') ? [krBtn] : [])
+    };
+    const rKr = gEngine.triggerGmapsAreaRefresh(mockDocKr, {});
+    assert.strictEqual(rKr.triggered, true);
+    assert.strictEqual(rKr.method, 'button_text_scan');
+    assert.strictEqual(clickedLabels.includes('이 지역 검색'), true);
+
+    // Case B: Auto-update checkbox already checked -> returns auto_update_already_enabled (no false WAIT_LOADING)
+    const autoCb = {
+      checked: true,
+      offsetParent: {},
+      getBoundingClientRect: () => ({ top: 100, width: 20, height: 20 }),
+      getAttribute: (k) => (k === 'aria-label' ? 'Update results when map moves' : null),
+      click: () => clickedLabels.push('cb_should_not_click')
+    };
+    const mockDocAuto = {
+      querySelector: () => null,
+      querySelectorAll: (sel) => (sel.includes('checkbox') ? [autoCb] : [])
+    };
+    const rAuto = gEngine.triggerGmapsAreaRefresh(mockDocAuto, {});
+    assert.strictEqual(rAuto.triggered, true);
+    assert.strictEqual(rAuto.method, 'auto_update_already_enabled');
+    assert.strictEqual(clickedLabels.includes('cb_should_not_click'), false);
+
+    // Case C: Place Detail pane blocking search feed -> ensureSearchFeedOpen clicks Back-to-results
+    let closedDetailClicked = false;
+    const backBtn = {
+      innerText: '결과로 돌아가기',
+      textContent: '결과로 돌아가기',
+      offsetParent: {},
+      getBoundingClientRect: () => ({ top: 60, width: 110, height: 32 }),
+      getAttribute: (k) => (k === 'aria-label' ? 'Back to results' : ''),
+      dispatchEvent: () => true,
+      click: () => { closedDetailClicked = true; },
+      closest: () => null
+    };
+    const mockDocDetail = {
+      querySelector: (sel) => (sel === 'h1.DUwDvf' ? { offsetParent: {}, getBoundingClientRect: () => ({ width: 200, height: 30 }) } : null),
+      querySelectorAll: (sel) => (sel.includes('button') ? [backBtn] : [])
+    };
+    const closeRes = gEngine.ensureSearchFeedOpen(mockDocDetail, { location: { href: 'https://www.google.com/maps/place/Outback/@40.7,-74.2,14z' } });
+    assert.strictEqual(closeRes.closedDetail, true);
+    assert.strictEqual(closedDetailClicked, true);
+
+    // Case D: #xpider-hud self-mutation filter
+    assert.strictEqual(gEngine.isInternalXpiderMutation([{ target: { id: 'xpider-hud' } }]), true);
+    assert.strictEqual(gEngine.isInternalXpiderMutation([{ target: { id: 'feed-div', closest: () => null } }]), false);
+
+    // Case E: Live attachRuntime verification (no detail-pane clicks while cruising + 1-4 card non-scrollable feed scraped!)
+    const prevDoc = global.document;
+    const prevWin = global.window;
+    try {
+      const mockCardLink = { href: 'https://www.google.com/maps/place/Test+Bistro/data=!1s0x89c259a9b3!2m2' };
+      const mockCard = {
+        querySelector: (s) => (s.includes('hfpxzc') ? mockCardLink : null),
+        getAttribute: () => 'Test Bistro',
+        innerText: 'Test Bistro\n4.5(99)\nItalian · 123 Main St'
+      };
+      const mockFeed = { scrollHeight: 500, clientHeight: 500, innerText: 'Test Bistro', focus: () => {} };
+      global.document = {
+        title: 'restaurant in New York - Google Maps',
+        body: { innerText: 'Test Bistro' },
+        querySelector: (s) => (s.includes('feed') ? mockFeed : null),
+        querySelectorAll: (s) => (s.includes('article') || s.includes('hfpxzc') ? [mockCard] : [])
+      };
+      global.window = { location: { href: 'https://www.google.com/maps/search/restaurant+in+New+York/@40.71,-74.00,14z' } };
+      const sentMsgs = [];
+      const mockScraper = {
+        active: true,
+        collecting: false,
+        processedIds: new Set(),
+        enrichedIds: new Set(),
+        _detailQueue: [],
+        _drainingDetails: false,
+        totalLeads: 0,
+        _extractCardData: () => {
+          const id = 'place_bistro_1';
+          if (mockScraper.processedIds.has(id)) return null;
+          mockScraper.processedIds.add(id);
+          return { name: 'Test Bistro', url: mockCardLink.href, placeId: id, website: 'N/A', phone: 'N/A', address: '123 Main St, New York, NY 10001' };
+        },
+        _getScrollContainer: () => null, // simulates 1-4 items with no scrollbar!
+        _getFeed: () => mockFeed,
+        _isEndOfList: () => false,
+        _drainDetailQueue: async () => { throw new Error('MUST_NOT_DRAIN_DETAIL_QUEUE_WHILE_CRUISING'); }
+      };
+      const mockCruiser = {
+        active: true,
+        hud: { create: () => {}, update: () => {}, destroy: () => {} },
+        _delay: () => 10,
+        _panMapNative: async () => ({ moved: true, method: 'canvas_drag' }),
+        stop: () => { mockCruiser.active = false; }
+      };
+      gEngine.attachRuntime({
+        scraper: mockScraper,
+        cruiser: mockCruiser,
+        sendToXpider: (m) => sentMsgs.push(m),
+        sleep: async () => {}
+      });
+      const sectorRes = await mockScraper.waitUntilFinished();
+      assert.strictEqual(mockScraper.totalLeads, 1, 'Non-scrollable 1-card sector MUST still scrape lead');
+      assert.strictEqual(sectorRes.scrapedThisSector, 1);
+      assert.strictEqual(mockScraper._detailQueue.length, 0, 'Active cruiser must NEVER enqueue Place Detail clicks');
+      assert.strictEqual(sentMsgs.some((m) => m.action === 'foundBusiness' && m.data && m.data.name === 'Test Bistro'), true);
+    } finally {
+      if (prevDoc === undefined) delete global.document; else global.document = prevDoc;
+      if (prevWin === undefined) delete global.window; else global.window = prevWin;
+    }
+
+    // 3. Session-Aware Default Export Filenames (`gmap-<query>-<location>-<MMDDYY>.csv/.txt/-sheet.csv`)
+    const fixedDate = new Date(2026, 11, 17); // Dec 17, 2026 -> 121726
+    const stem1 = gExport.buildSessionExportStem({
+      platform: 'gmap',
+      tabUrl: 'https://www.google.com/maps/search/restaurant+in+New+York/@40.7128,-74.0060,14z',
+      date: fixedDate
+    });
+    assert.strictEqual(stem1, 'gmap-restaurant-new york-121726');
+    assert.strictEqual(gExport.buildExportFilename('csv', stem1), 'gmap-restaurant-new york-121726.csv');
+    assert.strictEqual(gExport.buildExportFilename('txt', stem1), 'gmap-restaurant-new york-121726.txt');
+    assert.strictEqual(gExport.buildExportFilename('sheet', stem1), 'gmap-restaurant-new york-121726-sheet.csv');
+
+    // Query from URL + dominant location inferred from collected leads
+    const stem2 = gExport.buildSessionExportStem({
+      platform: 'gmap',
+      tabUrl: 'https://www.google.com/maps/search/taekwondo/@40.72,-74.25,14z',
+      leads: [
+        { name: 'A', address: '123 Main St, Newark, NJ 07102' },
+        { name: 'B', address: '456 Broad St, Newark, NJ 07104' },
+        { name: 'C', address: '789 Oak Ave, Jersey City, NJ 07302' }
+      ],
+      date: fixedDate
+    });
+    assert.strictEqual(stem2, 'gmap-taekwondo-newark-121726');
+
+    // Korean query + Korean address
+    const stem3 = gExport.buildSessionExportStem({
+      platform: 'gmap',
+      tabUrl: 'https://www.google.co.kr/maps/search/%EC%8B%9D%EB%8B%B9/@37.4979,127.0276,15z',
+      leads: [{ name: '한식당', address: '서울특별시 강남구 테헤란로 123' }],
+      date: fixedDate
+    });
+    assert.strictEqual(stem3, 'gmap-식당-서울특별시 강남구-121726');
+
+    // 4. Real read-only GMaps v1.1.74 E2E non-destructive patch verification (when available on host)
+    const realGmapsSrc = 'E:\\vivpr\\ai\\XPIDER_GMapsBusinessFinder_Dev_v1.1.61\\candidates\\v1.1.74_gmaps_candidate\\extension';
+    if (fs.existsSync(realGmapsSrc)) {
+      const nodeCrypto = require('node:crypto');
+      const hashFile = (p) => nodeCrypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+      const tracked = ['sidepanel.html', 'sidepanel.js', 'content.js', 'manifest.json'];
+      const beforeHashes = Object.fromEntries(tracked.map(f => [f, hashFile(path.join(realGmapsSrc, f))]));
+      const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc55_real_gm_'));
+      try {
+        const res = patcherMod.patchStagedSiblingExtension({
+          role: 'gmaps',
+          sourceExtDir: realGmapsSrc,
+          targetExtDir: tmpOut,
+          suiteVersion: 'v7.1.0-rc55',
+          rcLabel: 'RC55',
+          enforceMinVersion: true
+        });
+        assert.strictEqual(res.ok, true);
+        assert.strictEqual(res.gmapsEngineInstalled, true);
+        assert.strictEqual(res.gmapsSessionExportInstalled, true);
+
+        const mf = JSON.parse(fs.readFileSync(path.join(tmpOut, 'manifest.json'), 'utf8'));
+        const csJs = mf.content_scripts[0].js;
+        assert.strictEqual(csJs.includes('modules/xpider-gmaps-cruiser-engine.js'), true);
+        assert.strictEqual(csJs.indexOf('modules/xpider-gmaps-cruiser-engine.js') < csJs.indexOf('content.js'), true);
+
+        const spHtml = fs.readFileSync(path.join(tmpOut, 'sidepanel.html'), 'utf8');
+        const spJs = fs.readFileSync(path.join(tmpOut, 'sidepanel.js'), 'utf8');
+        const cJs = fs.readFileSync(path.join(tmpOut, 'content.js'), 'utf8');
+        assert.strictEqual(spHtml.includes('id="cruiserEmptySkip"'), true);
+        assert.strictEqual(spHtml.includes('modules/xpider-gmaps-session-export.js'), true);
+        assert.strictEqual(spJs.includes('RC55_GMAPS_SIDEPANEL_PATCHED'), true);
+        assert.strictEqual(spJs.includes('__XPIDER_GMAPS_SESSION_EXPORT__'), true);
+        assert.strictEqual(spJs.includes("if (currentLang === 'en') safeSendMessage({ action: 'startEmailCheck' })"), false, 'Premature 0-lead Stage 2 trigger must be removed from startCruiser');
+        assert.strictEqual(cJs.includes('RC55_GMAPS_ENGINE_ATTACHED'), true);
+        assert.strictEqual(cJs.includes('emptySkipThreshold: req.emptySkipThreshold'), true);
+
+        // Verify original GMaps dev repo remains 100% untouched
+        for (const f of tracked) {
+          assert.strictEqual(hashFile(path.join(realGmapsSrc, f)), beforeHashes[f], `Original GMaps source file was mutated: ${f}`);
+        }
+      } finally {
+        fs.rmSync(tmpOut, { recursive: true, force: true });
+      }
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

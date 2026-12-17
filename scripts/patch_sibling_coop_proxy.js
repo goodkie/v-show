@@ -87,8 +87,10 @@ function patchStagedSiblingExtension({
   bingMoveTimeoutUiSourcePath = path.join(__dirname, 'xpider-bingmaps-move-timeout-ui.js'),
   bingStabilitySourcePath = path.join(__dirname, 'xpider-bingmaps-cruiser-stability.js'),
   bingSessionExportSourcePath = path.join(__dirname, 'xpider-bingmaps-session-export.js'),
-  suiteVersion = 'v7.1.0-rc54',
-  rcLabel = 'RC54',
+  gmapsCruiserEngineSourcePath = path.join(__dirname, 'xpider-gmaps-cruiser-engine.js'),
+  gmapsSessionExportSourcePath = path.join(__dirname, 'xpider-gmaps-session-export.js'),
+  suiteVersion = 'v7.1.0-rc55',
+  rcLabel = 'RC55',
   commitShort = '',
   builtAtUtc = new Date().toISOString(),
   suiteIconsRoot = path.join(__dirname, 'suite-icons'),
@@ -269,8 +271,8 @@ function patchStagedSiblingExtension({
     appShortName: SIBLING_SHORT_NAMES[role] || role,
     appName: String(manifest.name || ''),
     appVersion: String(manifest.version || ''),
-    suiteVersion: String(suiteVersion || 'v7.1.0-rc54'),
-    rcLabel: String(rcLabel || 'RC54'),
+    suiteVersion: String(suiteVersion || 'v7.1.0-rc55'),
+    rcLabel: String(rcLabel || 'RC55'),
     commitShort: String(commitShort || '').trim().toLowerCase(),
     builtAtUtc: String(builtAtUtc || new Date().toISOString()),
     masterExtensionId: SUITE_IDS.autoform,
@@ -885,6 +887,233 @@ function patchStagedSiblingExtension({
     }
   }
 
+  // 7. [RC55] For GMaps Business Finder, install:
+  //    - Empty-Sector Skip (Ocean/River/Mountain -> next scanline SOUTH + direction flip) + Auto-Lead Capture fix
+  //    - Session-Aware Default Export Filenames (`gmap-<keyword>-<location>-<MMDDYY>.csv/.txt/-sheet.csv`)
+  let gmapsEngineInstalled = false;
+  let gmapsSessionExportInstalled = false;
+  if (role === 'gmaps') {
+    const gSpHtmlPath = path.join(targetExtDir, 'sidepanel.html');
+    const gSpJsPath = path.join(targetExtDir, 'sidepanel.js');
+    const gContentJsPath = path.join(targetExtDir, 'content.js');
+    if (fs.existsSync(gSpHtmlPath) && fs.existsSync(gSpJsPath) && fs.existsSync(gContentJsPath)) {
+      if (!fs.existsSync(gmapsCruiserEngineSourcePath)) {
+        throw new Error(`GMAPS_CRUISER_ENGINE_SOURCE_NOT_FOUND: ${gmapsCruiserEngineSourcePath}`);
+      }
+      if (!fs.existsSync(gmapsSessionExportSourcePath)) {
+        throw new Error(`GMAPS_SESSION_EXPORT_SOURCE_NOT_FOUND: ${gmapsSessionExportSourcePath}`);
+      }
+
+      const engineCode = fs.readFileSync(gmapsCruiserEngineSourcePath, 'utf8');
+      new vm.Script(engineCode, { filename: 'xpider-gmaps-cruiser-engine.js' });
+      fs.writeFileSync(path.join(modulesDir, 'xpider-gmaps-cruiser-engine.js'), engineCode, 'utf8');
+
+      const gExportCode = fs.readFileSync(gmapsSessionExportSourcePath, 'utf8');
+      new vm.Script(gExportCode, { filename: 'xpider-gmaps-session-export.js' });
+      fs.writeFileSync(path.join(modulesDir, 'xpider-gmaps-session-export.js'), gExportCode, 'utf8');
+
+      // 7a. Prepend modules/xpider-gmaps-cruiser-engine.js before content.js in manifest.content_scripts
+      if (Array.isArray(manifest.content_scripts)) {
+        let gCsChanged = false;
+        for (const cs of manifest.content_scripts) {
+          if (cs && Array.isArray(cs.js) && cs.js.includes('content.js') && !cs.js.includes('modules/xpider-gmaps-cruiser-engine.js')) {
+            const idx = cs.js.indexOf('content.js');
+            cs.js.splice(idx, 0, 'modules/xpider-gmaps-cruiser-engine.js');
+            gCsChanged = true;
+          }
+        }
+        if (gCsChanged) {
+          fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+        }
+      }
+
+      // 7b. Patch staged sidepanel.html with Empty-Sector Skip slider + Session Export script
+      let gSpHtml = fs.readFileSync(gSpHtmlPath, 'utf8');
+      if (gSpHtml.charCodeAt(0) === 0xFEFF) gSpHtml = gSpHtml.slice(1);
+      if (!gSpHtml.includes('id="cruiserEmptySkip"')) {
+        const gStartBtnAnchor = '<button id="startCruiserBtn"';
+        if (!gSpHtml.includes(gStartBtnAnchor)) {
+          throw new Error('GMAPS_SIDEPANEL_START_BTN_ANCHOR_MISSING');
+        }
+        const emptySkipBlock = [
+          '<!-- [RC55] Empty-Sector Skip Control (Ocean / River / Mountain -> Next Scanline) -->',
+          '        <div class="range-control" id="xpiderGmapsEmptySkipControl" style="margin-top: 5px; margin-bottom: 18px;">',
+          '          <div class="range-header">',
+          '            <span>🌊 Empty-Sector Skip (바다·강·산 자동 라인이동)</span>',
+          '            <span id="cruiserEmptySkipVal" class="range-badge">3</span>',
+          '          </div>',
+          '          <input type="range" id="cruiserEmptySkip" min="2" max="5" step="1" value="3" class="modern-slider">',
+          '          <div style="font-size: 9.5px; color: #94a3b8; margin-top: 4px; line-height: 1.3;">',
+          '            바다·강·산 등 빈 구역 K회 연속 감지 시 다음 탐색 라인(남쪽+방향반전)으로 자동 이동 (2~5회)',
+          '          </div>',
+          '        </div>',
+          '',
+          '        '
+        ].join('\n');
+        gSpHtml = gSpHtml.replace(gStartBtnAnchor, `${emptySkipBlock}${gStartBtnAnchor}`);
+      }
+      if (!gSpHtml.includes('xpider-gmaps-session-export.js')) {
+        const gScriptAnchor = '<script src="sidepanel.js"></script>';
+        if (!gSpHtml.includes(gScriptAnchor)) {
+          throw new Error('GMAPS_SIDEPANEL_JS_ANCHOR_MISSING');
+        }
+        gSpHtml = gSpHtml.replace(gScriptAnchor, `<script src="modules/xpider-gmaps-session-export.js"></script>\n  ${gScriptAnchor}`);
+      }
+      fs.writeFileSync(gSpHtmlPath, gSpHtml, 'utf8');
+
+      // 7c. Patch staged sidepanel.js: wire emptySkipThreshold, remove premature 0-lead Stage 2 & duplicate start race,
+      //     reflect live cruiser status, and wire session-aware `gmap-<query>-<location>-<MMDDYY>` export filenames
+      let gSpJs = fs.readFileSync(gSpJsPath, 'utf8');
+      if (gSpJs.charCodeAt(0) === 0xFEFF) gSpJs = gSpJs.slice(1);
+      let gSpJsModified = false;
+
+      if (!gSpJs.includes('RC55_GMAPS_SIDEPANEL_PATCHED')) {
+        const cruiserSpeedAnchor = "  const cruiserSpeedVal = getEl('cruiserSpeedVal');";
+        if (gSpJs.includes(cruiserSpeedAnchor)) {
+          gSpJs = gSpJs.replace(
+            cruiserSpeedAnchor,
+            [
+              cruiserSpeedAnchor,
+              "  const cruiserEmptySkip = getEl('cruiserEmptySkip');",
+              "  const cruiserEmptySkipVal = getEl('cruiserEmptySkipVal');",
+              "  if (cruiserEmptySkip) {",
+              "    try {",
+              "      chrome.storage.local.get(['xpider_gmaps_empty_skip_k_v1'], (r) => {",
+              "        if (r && r.xpider_gmaps_empty_skip_k_v1) {",
+              "          const k = Math.max(2, Math.min(5, parseInt(r.xpider_gmaps_empty_skip_k_v1, 10) || 3));",
+              "          cruiserEmptySkip.value = String(k);",
+              "          if (cruiserEmptySkipVal) cruiserEmptySkipVal.innerText = String(k);",
+              "        }",
+              "      });",
+              "    } catch (_) {}",
+              "    cruiserEmptySkip.oninput = (e) => {",
+              "      const k = Math.max(2, Math.min(5, parseInt(e.target.value, 10) || 3));",
+              "      if (cruiserEmptySkipVal) cruiserEmptySkipVal.innerText = String(k);",
+              "      try { chrome.storage.local.set({ xpider_gmaps_empty_skip_k_v1: k }); } catch (_) {}",
+              "    };",
+              "  }"
+            ].join('\n')
+          );
+          gSpJsModified = true;
+        }
+
+        // Remove duplicate start race & premature 0-lead Stage 2 abort + pass emptySkipThreshold
+        const cruiserStartRe = /\/\/ 1\. Send commands to Content Script\r?\n\s*xpiderSendMessage\(id, \{ action: 'start' \}\); \/\/ Force start scraper\r?\n\s*xpiderSendMessage\(id, \{\s*\r?\n\s*action: 'startCruiser',\s*\r?\n\s*range: parseInt\(cruiserRange \? cruiserRange\.value : 5\),\s*\r?\n\s*stepSize: parseFloat\(cruiserStep \? cruiserStep\.value : 0\.05\),\s*\r?\n\s*speedMult: parseFloat\(cruiserSpeed \? cruiserSpeed\.value : 1\.0\)\s*\r?\n\s*\}\);\s*\r?\n\s*\r?\n\s*\/\/ 2\. Notify Background Engine \(Stage 2 etc\)\r?\n\s*safeSendMessage\(\{ action: 'startScraping' \}\);\r?\n\s*if \(currentLang === 'en'\) safeSendMessage\(\{ action: 'startEmailCheck' \}\);/;
+        if (cruiserStartRe.test(gSpJs)) {
+          gSpJs = gSpJs.replace(
+            cruiserStartRe,
+            [
+              '// 1. Send commands to Content Script (RC55: single startCruiser command owns scraper lifecycle; no premature 0-lead Stage 2 abort)',
+              '            const emptySkipThreshold = cruiserEmptySkip ? Math.max(2, Math.min(5, parseInt(cruiserEmptySkip.value, 10) || 3)) : 3;',
+              '            xpiderSendMessage(id, {',
+              "              action: 'startCruiser',",
+              '              range: parseInt(cruiserRange ? cruiserRange.value : 5),',
+              '              stepSize: parseFloat(cruiserStep ? cruiserStep.value : 9.0),',
+              '              speedMult: parseFloat(cruiserSpeed ? cruiserSpeed.value : 0.3),',
+              '              emptySkipThreshold',
+              '            });',
+              '',
+              '            // 2. Notify Background Engine (Stage 1 scraping active)',
+              "            safeSendMessage({ action: 'startScraping' });"
+            ].join('\n')
+          );
+          gSpJsModified = true;
+        }
+
+        // Update live cruiser status label in monitor
+        const cruiserMonAnchor = "if (cruiserNewLeads && data.newLeads !== undefined) {";
+        if (gSpJs.includes(cruiserMonAnchor)) {
+          gSpJs = gSpJs.replace(
+            cruiserMonAnchor,
+            "if (cruiserState && data && data.status) cruiserState.innerText = String(data.status);\n      " + cruiserMonAnchor
+          );
+          gSpJsModified = true;
+        }
+
+        // Wire session-aware export filenames (`gmap-<query>-<location>-<MMDDYY>.csv/.txt/-sheet.csv`)
+        const sheetBtnAnchor = "if (exportSheet) exportSheet.onclick = async () => { const d = await getLatestData(); downloadCsv(d); };";
+        if (gSpJs.includes(sheetBtnAnchor)) {
+          gSpJs = gSpJs.replace(
+            sheetBtnAnchor,
+            "if (exportSheet) exportSheet.onclick = async () => { const d = await getLatestData(); downloadSheet(d); };"
+          );
+          gSpJsModified = true;
+        }
+        const gCsvFnAnchor = 'function downloadCsv(data) {';
+        const gCsvSaveAnchor = "saveViaIPC('\\uFEFF' + csvContent, `xpider_leads_${Date.now()}.csv`);";
+        const gTxtFnAnchor = 'function downloadTxt(data) {';
+        const gTxtSaveAnchor = "saveViaIPC(txt, `xpider_leads_${Date.now()}.txt`);";
+        const gSheetFnAnchor = 'function downloadSheet(data) {\r\n    // Spreadsheet compatible CSV\r\n    downloadCsv(data);\r\n  }';
+        const gSheetFnAnchorLf = 'function downloadSheet(data) {\n    // Spreadsheet compatible CSV\n    downloadCsv(data);\n  }';
+
+        if (gSpJs.includes(gCsvFnAnchor) && gSpJs.includes(gCsvSaveAnchor) && gSpJs.includes(gTxtFnAnchor) && gSpJs.includes(gTxtSaveAnchor)) {
+          gSpJs = gSpJs.replace(gCsvFnAnchor, "async function downloadCsv(data, exportKind = 'csv') {");
+          gSpJs = gSpJs.replace(
+            gCsvSaveAnchor,
+            "const _gCsvName = (typeof window !== 'undefined' && window.__XPIDER_GMAPS_SESSION_EXPORT__ && typeof window.__XPIDER_GMAPS_SESSION_EXPORT__.resolveExportFilenameAsync === 'function') ? await window.__XPIDER_GMAPS_SESSION_EXPORT__.resolveExportFilenameAsync(exportKind, data) : `gmap-leads-${Date.now()}.csv`;\n      saveViaIPC('\\uFEFF' + csvContent, _gCsvName);"
+          );
+          gSpJs = gSpJs.replace(gTxtFnAnchor, 'async function downloadTxt(data) {');
+          gSpJs = gSpJs.replace(
+            gTxtSaveAnchor,
+            "const _gTxtName = (typeof window !== 'undefined' && window.__XPIDER_GMAPS_SESSION_EXPORT__ && typeof window.__XPIDER_GMAPS_SESSION_EXPORT__.resolveExportFilenameAsync === 'function') ? await window.__XPIDER_GMAPS_SESSION_EXPORT__.resolveExportFilenameAsync('txt', data) : `gmap-leads-${Date.now()}.txt`;\n    saveViaIPC(txt, _gTxtName);"
+          );
+          if (gSpJs.includes(gSheetFnAnchor)) {
+            gSpJs = gSpJs.replace(gSheetFnAnchor, "async function downloadSheet(data) {\n    return downloadCsv(data, 'sheet');\n  }");
+          } else if (gSpJs.includes(gSheetFnAnchorLf)) {
+            gSpJs = gSpJs.replace(gSheetFnAnchorLf, "async function downloadSheet(data) {\n    return downloadCsv(data, 'sheet');\n  }");
+          }
+          gSpJs += '\n// RC55_GMAPS_SIDEPANEL_PATCHED\n';
+          gSpJsModified = true;
+          gmapsSessionExportInstalled = true;
+        }
+      } else {
+        gmapsSessionExportInstalled = true;
+      }
+
+      if (gSpJsModified) {
+        new vm.Script(gSpJs, { filename: 'gmaps/sidepanel.js' });
+        fs.writeFileSync(gSpJsPath, gSpJs, 'utf8');
+      }
+
+      // 7d. Patch staged content.js: forward emptySkipThreshold in dispatch + attach XpiderGmapsCruiserEngine runtime
+      let gContentJs = fs.readFileSync(gContentJsPath, 'utf8');
+      if (gContentJs.charCodeAt(0) === 0xFEFF) gContentJs = gContentJs.slice(1);
+      let gContentJsModified = false;
+
+      if (!gContentJs.includes('RC55_GMAPS_ENGINE_ATTACHED')) {
+        const gStartAnchor = "speedMult: req.speedMult ?? 0.3,";
+        if (gContentJs.includes(gStartAnchor)) {
+          gContentJs = gContentJs.replace(
+            gStartAnchor,
+            "speedMult: req.speedMult ?? 0.3,\n        emptySkipThreshold: req.emptySkipThreshold,"
+          );
+        }
+        gContentJs += [
+          '',
+          '// RC55_GMAPS_ENGINE_ATTACHED',
+          '(function _attachXpiderGmapsRc55() {',
+          '  if (typeof XpiderGmapsCruiserEngine === \'undefined\') return;',
+          '  try {',
+          '    XpiderGmapsCruiserEngine.attachRuntime({ scraper, cruiser, sendToXpider, sleep });',
+          '    XpiderGmapsCruiserEngine.captureGmapsSessionMeta(document, window);',
+          '  } catch (err) {',
+          '    console.warn(\'[XPIDER-GMAPS-RC55] attachRuntime error:\', err && err.message ? err.message : err);',
+          '  }',
+          '})();',
+          ''
+        ].join('\n');
+        gContentJsModified = true;
+      }
+
+      if (gContentJsModified) {
+        new vm.Script(gContentJs, { filename: 'gmaps/content.js' });
+        fs.writeFileSync(gContentJsPath, gContentJs, 'utf8');
+      }
+
+      gmapsEngineInstalled = gContentJs.includes('RC55_GMAPS_ENGINE_ATTACHED') && fs.existsSync(path.join(modulesDir, 'xpider-gmaps-cruiser-engine.js'));
+    }
+  }
+
   return {
     ok: true,
     role,
@@ -901,7 +1130,9 @@ function patchStagedSiblingExtension({
     cruiserTabGuardInstalled,
     bingMoveTimeoutInstalled,
     bingStabilityInstalled,
-    bingSessionExportInstalled
+    bingSessionExportInstalled,
+    gmapsEngineInstalled,
+    gmapsSessionExportInstalled
   };
 }
 
@@ -914,8 +1145,8 @@ if (require.main === module) {
   const role = getArg('--role');
   const src = getArg('--source');
   const dst = getArg('--target');
-  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc54';
-  const rcLabel = getArg('--rc-label') || 'RC54';
+  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc55';
+  const rcLabel = getArg('--rc-label') || 'RC55';
   const commitShort = getArg('--commit-short') || '';
   const enforceMinVersion = args.includes('--enforce-min-version');
   try {
@@ -928,7 +1159,7 @@ if (require.main === module) {
       commitShort,
       enforceMinVersion
     });
-    console.log(`SIBLING_PATCHED role=${res.role} id=${res.extensionId} ver=${res.version} peers=${res.peerCount} versionBar=${res.versionBarInjected}(${res.versionBarScriptSrc}) bingMoveTimeout=${res.bingMoveTimeoutInstalled} bingStability=${res.bingStabilityInstalled} bingSessionExport=${res.bingSessionExportInstalled}`);
+    console.log(`SIBLING_PATCHED role=${res.role} id=${res.extensionId} ver=${res.version} peers=${res.peerCount} versionBar=${res.versionBarInjected}(${res.versionBarScriptSrc}) bingMoveTimeout=${res.bingMoveTimeoutInstalled} bingStability=${res.bingStabilityInstalled} bingSessionExport=${res.bingSessionExportInstalled} gmapsEngine=${res.gmapsEngineInstalled} gmapsSessionExport=${res.gmapsSessionExportInstalled}`);
     process.exit(0);
   } catch (err) {
     console.error(`[SIBLING_PATCH_ERROR] ${err.message}`);
