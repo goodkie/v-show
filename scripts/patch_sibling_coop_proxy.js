@@ -89,8 +89,8 @@ function patchStagedSiblingExtension({
   bingSessionExportSourcePath = path.join(__dirname, 'xpider-bingmaps-session-export.js'),
   gmapsCruiserEngineSourcePath = path.join(__dirname, 'xpider-gmaps-cruiser-engine.js'),
   gmapsSessionExportSourcePath = path.join(__dirname, 'xpider-gmaps-session-export.js'),
-  suiteVersion = 'v7.1.0-rc55',
-  rcLabel = 'RC55',
+  suiteVersion = 'v7.1.0-rc56',
+  rcLabel = 'RC56',
   commitShort = '',
   builtAtUtc = new Date().toISOString(),
   suiteIconsRoot = path.join(__dirname, 'suite-icons'),
@@ -271,8 +271,8 @@ function patchStagedSiblingExtension({
     appShortName: SIBLING_SHORT_NAMES[role] || role,
     appName: String(manifest.name || ''),
     appVersion: String(manifest.version || ''),
-    suiteVersion: String(suiteVersion || 'v7.1.0-rc55'),
-    rcLabel: String(rcLabel || 'RC55'),
+    suiteVersion: String(suiteVersion || 'v7.1.0-rc56'),
+    rcLabel: String(rcLabel || 'RC56'),
     commitShort: String(commitShort || '').trim().toLowerCase(),
     builtAtUtc: String(builtAtUtc || new Date().toISOString()),
     masterExtensionId: SUITE_IDS.autoform,
@@ -1145,8 +1145,8 @@ if (require.main === module) {
   const role = getArg('--role');
   const src = getArg('--source');
   const dst = getArg('--target');
-  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc55';
-  const rcLabel = getArg('--rc-label') || 'RC55';
+  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc56';
+  const rcLabel = getArg('--rc-label') || 'RC56';
   const commitShort = getArg('--commit-short') || '';
   const enforceMinVersion = args.includes('--enforce-min-version');
   try {

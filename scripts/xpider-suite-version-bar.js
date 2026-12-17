@@ -390,15 +390,24 @@
           releaseLink.href = lat.htmlUrl;
         }
 
-        if (res.alreadyUpToDate) {
+        const loadedSha = (suiteMeta && suiteMeta.commitShort) ? String(suiteMeta.commitShort).trim().toLowerCase() : '';
+        const latestSha = (lat.commitShort || '').trim().toLowerCase();
+        const needsChromeReloadOnly = Boolean(res.alreadyUpToDate && loadedSha && latestSha && loadedSha !== latestSha);
+
+        if (needsChromeReloadOnly) {
+          setPanelTone('update');
+          statusEl.textContent = `✅ 최신 XPIDER 5종 스위트(${lat.tagName || latestSha})가 이미 PC에 설치되어 있습니다!\n• 현재 탭 로드 버전: ${loadedSha} → PC 설치 버전: ${curSha}\n• chrome://extensions 에서 이 확장의 새로고침(🔄)을 누르면 즉시 반영됩니다.`;
+          installBtn.textContent = '🔁 5종 스위트 전체 재설치';
+          installBtn.style.display = 'inline-block';
+        } else if (res.alreadyUpToDate) {
           setPanelTone('ok');
-          statusEl.textContent = `✅ 현재 최신 XPIDER 스위트 버전입니다!\n• 설치 버전: v${curVer} (${curSha})\n• GitHub 최신: ${lat.tagName || '-'} (${pubDate})`;
-          installBtn.textContent = '🔁 최신 버전 재설치';
+          statusEl.textContent = `✅ 현재 최신 XPIDER 5종 스위트 버전입니다!\n• 설치 버전: v${curVer} (${curSha})\n• GitHub 최신: ${lat.tagName || '-'} (${pubDate})`;
+          installBtn.textContent = '🔁 5종 스위트 최신 버전 재설치';
           installBtn.style.display = 'inline-block';
         } else {
           setPanelTone('update');
-          statusEl.textContent = `🆕 새 XPIDER 업데이트가 있습니다!\n• 현재: v${curVer} (${curSha}) → 최신: ${lat.tagName || '-'}\n• 파일: ${(lat.setupAsset && lat.setupAsset.name) || '-'}${sizeMb ? ` (${sizeMb})` : ''} · ${pubDate}\n• SHA-256 무결성 검증 후 안전 설치되며 기존 개인 설정은 100% 보존됩니다.`;
-          installBtn.textContent = `⬇️ ${lat.tagName || '최신 버전'} 안전 설치`;
+          statusEl.textContent = `🆕 새 XPIDER 5종 스위트 업데이트가 있습니다!\n• 현재: v${curVer} (${curSha}) → 최신: ${lat.tagName || '-'}\n• 파일: ${(lat.setupAsset && lat.setupAsset.name) || '-'}${sizeMb ? ` (${sizeMb})` : ''} · ${pubDate}\n• 5종 앱 전체(폼·구·빙·서·페) + Sidecar/Relay를 SHA-256 검증 후 안전 설치하며 기존 API 키·OAuth·프록시 계정은 100% 보존됩니다.`;
+          installBtn.textContent = `⬇️ ${lat.tagName || '최신 버전'} 5종 전체 안전 설치`;
           installBtn.style.display = 'inline-block';
         }
       } catch (err) {
@@ -413,7 +422,7 @@
     installBtn.addEventListener('click', async () => {
       const targetTag = (lastChecked && lastChecked.latest && lastChecked.latest.tagName) || '';
       const assetName = (lastChecked && lastChecked.latest && lastChecked.latest.setupAsset && lastChecked.latest.setupAsset.name) || 'XPIDER_V7.1.0_SETUP.exe';
-      const confirmMsg = `GitHub 공식 릴리스(${targetTag || '최신'})의 ${assetName} 파일을 다운로드하고 SHA-256 검증 후 설치할까요?\n\n• 기존 개인 설정·API 키·Gmail OAuth는 100% 보존됩니다.\n• 설치 완료 후 chrome://extensions에서 새로고침(↻)을 눌러 반영하세요.`;
+      const confirmMsg = `GitHub 공식 릴리스(${targetTag || '최신'})의 ${assetName} 파일을 다운로드하고 SHA-256 검증 후 XPIDER 5종 스위트 전체(폼·구·빙·서·페 + Sidecar/Relay)를 업데이트할까요?\n\n• 기존 개인 설정·API 키·Gmail OAuth·프록시 계정은 100% 보존됩니다.\n• 설치 완료 후 chrome://extensions에서 각 확장의 새로고침(🔄)을 눌러 반영하세요.`;
       if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(confirmMsg)) return;
 
       installBtn.disabled = true;

@@ -111,7 +111,7 @@ try {
   $buildMetaJson = @{
     app = "XPIDER AutoForm Sender Pro"
     packageVersion = "7.1.0"
-    rcLabel = "RC55"
+    rcLabel = "RC56"
     manifestVersion = [string]$extManifestObj.version
     commitShort = $gitShort
     commitFull = $gitFull
@@ -142,7 +142,7 @@ try {
   )
   foreach ($s in $siblings) {
     $dstExt = Join-Path $suiteRoot $s.Folder
-    $patchOut = (& $nodeExe $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc55" --rc-label "RC55" --commit-short $gitShort --enforce-min-version) | Out-String
+    $patchOut = (& $nodeExe $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc56" --rc-label "RC56" --commit-short $gitShort --enforce-min-version) | Out-String
     if ($LASTEXITCODE -ne 0) { throw "PATCH_SIBLING_FAILED role=$($s.Role) exit=$LASTEXITCODE out=$patchOut" }
     Write-Output $patchOut.Trim()
     if ($s.Role -eq "bingmaps" -and (($patchOut -notmatch "bingMoveTimeout=true") -or ($patchOut -notmatch "bingStability=true") -or ($patchOut -notmatch "bingSessionExport=true"))) {
@@ -188,7 +188,7 @@ try {
   $prov = @{
     app = "XPIDER All-5 Hybrid Proxy Suite Installer"
     packageVersion = "7.1.0-all5"
-    rcLabel = "RC55"
+    rcLabel = "RC56"
     commitFull = $gitFull
     commitShort = $gitShort
     bundledNodeVersion = $nodeVer

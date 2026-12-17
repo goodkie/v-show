@@ -2933,6 +2933,109 @@ async function main() {
     }
   });
 
+  // TEST 29: RC56 Public Clean All-5 Suite Real-Time GitHub Auto-Update Contract & .sha256.txt Fail-Closed Verification
+  await runTest('29. RC56 Clean Public All-5 Suite builder (zero secrets + SHA256_FILE), version-bar reload hint & XpiderAppUpdater .sha256.txt contract', async () => {
+    const buildWinPs1 = fs.readFileSync(path.join(ROOT, 'scripts', 'build_windows_installer.ps1'), 'utf8');
+    for (const needle of [
+      '[string]$GMapsExtDir = ""',
+      '[string]$BingMapsExtDir = ""',
+      '[string]$CrawlerExtDir = ""',
+      '[string]$BizFinderExtDir = ""',
+      'personalSeedBundled = $false',
+      'PERSONAL_SEED_FORBIDDEN_IN_PUBLIC_BUILD',
+      'SECRET_DETECTED_IN_PAYLOAD',
+      'SHA256_FILE=$shaFile',
+      'SUITE_BUNDLED=$suiteBundled'
+    ]) {
+      assert.strictEqual(buildWinPs1.includes(needle), true, `build_windows_installer.ps1 missing RC56 contract: ${needle}`);
+    }
+
+    const vBarJs = fs.readFileSync(path.join(ROOT, 'scripts', 'xpider-suite-version-bar.js'), 'utf8');
+    new vm.Script(vBarJs, { filename: 'xpider-suite-version-bar.js' });
+    assert.strictEqual(vBarJs.includes('needsChromeReloadOnly'), true);
+    assert.strictEqual(vBarJs.includes('5종 전체 안전 설치'), true);
+
+    const popupJs = fs.readFileSync(path.join(ROOT, 'extension', 'popup.js'), 'utf8');
+    new vm.Script(popupJs, { filename: 'extension/popup.js' });
+    assert.strictEqual(popupJs.includes('needsReloadOnly'), true);
+    assert.strictEqual(popupJs.includes('5종 전체 안전 설치'), true);
+
+    // Verify XpiderAppUpdater fail-closed on missing .sha256.txt AND passes VERIFIED_DRY_RUN when .sha256.txt matches
+    const { XpiderAppUpdater } = require(path.join(ROOT, 'companion', 'xpider-app-updater.js'));
+    const nodeCrypto = require('node:crypto');
+    const fakeExe = Buffer.from('MZ_RC56_ALL5_PUBLIC_CLEAN_TEST_BINARY');
+    const fakeSha = nodeCrypto.createHash('sha256').update(fakeExe).digest('hex');
+    const tmpApp = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc56_upd_'));
+    try {
+      const updaterNoSha = new XpiderAppUpdater({
+        appRoot: tmpApp,
+        stateDir: tmpApp,
+        trustedTestMode: true,
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ([{
+            tag_name: 'v7.1.0-rc56-aabbccdd',
+            name: 'RC56',
+            prerelease: true,
+            draft: false,
+            assets: [{
+              name: 'XPIDER_V7.1.0_SETUP_aabbccdd.exe',
+              size: fakeExe.length,
+              browser_download_url: 'https://github.com/goodkie/v-show/releases/download/v7.1.0-rc56-aabbccdd/XPIDER_V7.1.0_SETUP_aabbccdd.exe'
+            }]
+          }])
+        })
+      });
+      const blocked = await updaterNoSha.downloadAndInstallUpdate({ confirmInstall: true, tagName: 'v7.1.0-rc56-aabbccdd', dryRun: true });
+      assert.strictEqual(blocked.ok, false);
+      assert.strictEqual(blocked.reason, 'MISSING_SHA256_CHECKSUM_ASSET');
+
+      const updaterWithSha = new XpiderAppUpdater({
+        appRoot: tmpApp,
+        stateDir: tmpApp,
+        trustedTestMode: true,
+        fetchImpl: async (u) => {
+          const s = String(u);
+          if (s.includes('api.github.com/repos/')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ([{
+                tag_name: 'v7.1.0-rc56-aabbccdd',
+                name: 'RC56',
+                prerelease: true,
+                draft: false,
+                assets: [
+                  {
+                    name: 'XPIDER_V7.1.0_SETUP_aabbccdd.exe',
+                    size: fakeExe.length,
+                    browser_download_url: 'https://github.com/goodkie/v-show/releases/download/v7.1.0-rc56-aabbccdd/XPIDER_V7.1.0_SETUP_aabbccdd.exe'
+                  },
+                  {
+                    name: 'XPIDER_V7.1.0_aabbccdd.sha256.txt',
+                    size: 128,
+                    browser_download_url: 'https://github.com/goodkie/v-show/releases/download/v7.1.0-rc56-aabbccdd/XPIDER_V7.1.0_aabbccdd.sha256.txt'
+                  }
+                ]
+              }])
+            };
+          }
+          if (s.endsWith('.sha256.txt')) {
+            return { ok: true, status: 200, text: async () => `${fakeSha}  XPIDER_V7.1.0_SETUP_aabbccdd.exe\n` };
+          }
+          return { ok: true, status: 200, arrayBuffer: async () => fakeExe.buffer.slice(fakeExe.byteOffset, fakeExe.byteOffset + fakeExe.byteLength) };
+        }
+      });
+      const okDry = await updaterWithSha.downloadAndInstallUpdate({ confirmInstall: true, tagName: 'v7.1.0-rc56-aabbccdd', dryRun: true });
+      assert.strictEqual(okDry.ok, true);
+      assert.strictEqual(okDry.status, 'VERIFIED_DRY_RUN');
+      assert.strictEqual(okDry.verifiedSha256, fakeSha);
+    } finally {
+      fs.rmSync(tmpApp, { recursive: true, force: true });
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

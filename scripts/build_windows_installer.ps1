@@ -1,6 +1,10 @@
 ﻿param(
   [string]$OutDir = "",
-  [string]$NodeExePath = ""
+  [string]$NodeExePath = "",
+  [string]$GMapsExtDir = "",
+  [string]$BingMapsExtDir = "",
+  [string]$CrawlerExtDir = "",
+  [string]$BizFinderExtDir = ""
 )
 $ErrorActionPreference = "Stop"
 
@@ -71,31 +75,71 @@ try {
 "@
 
   # 5. Write provenance & honest Windows install README (zero secrets)
-  $prov = @{
-    app = "XPIDER AutoForm Sender Pro"
-    packageVersion = "7.1.0"
-    rcLabel = "RC55"
-    manifestVersion = $mf.version
-    pinnedExtensionId = "ldlijlaccfeelfdhgnjbibniocefckjj"
-    commitFull = $gitFull
-    commitShort = $gitShort
-    bundledNodeVersion = $nodeVer
-    signingStatus = "UNSIGNED"
-    builtAtUtc = (Get-Date).ToUniversalTime().ToString("o")
-  } | ConvertTo-Json -Depth 4
-  [System.IO.File]::WriteAllText((Join-Path $stageDir "RELEASE_PROVENANCE.json"), $prov + "`n", (New-Object System.Text.UTF8Encoding $false))
+  $suiteBundled = [bool]($GMapsExtDir -and $BingMapsExtDir -and $CrawlerExtDir -and $BizFinderExtDir)
+  $builtAtUtcIso = (Get-Date).ToUniversalTime().ToString("o")
   $extBuildMeta = @{
     app = "XPIDER AutoForm Sender Pro"
     packageVersion = "7.1.0"
-    rcLabel = "RC55"
+    rcLabel = "RC56"
     manifestVersion = $mf.version
     commitShort = $gitShort
     commitFull = $gitFull
-    builtAtUtc = (Get-Date).ToUniversalTime().ToString("o")
+    builtAtUtc = $builtAtUtcIso
   } | ConvertTo-Json -Depth 3
   [System.IO.File]::WriteAllText((Join-Path $stageDir "extension\build-meta.json"), $extBuildMeta + "`n", (New-Object System.Text.UTF8Encoding $false))
   $extBuildMetaJs = "/* XPIDER Build Metadata — auto-stamped at build time (zero secrets) */`nglobalThis.XPIDER_BUILD_META = Object.freeze(" + $extBuildMeta + ");`n"
   [System.IO.File]::WriteAllText((Join-Path $stageDir "extension\build-meta.js"), $extBuildMetaJs, (New-Object System.Text.UTF8Encoding $false))
+
+  # 5a. [RC56] Optional Clean Public All-5 Suite bundling (ZERO personal secrets / ZERO DPAPI!)
+  # Enables real-time 1-click GitHub auto-updates for ALL 5 apps (AutoForm + GMaps + BingMaps + Crawler + BizFinder)
+  # while preserving 100% of every PC's local credentials/API keys/OAuth vaults.
+  if ($suiteBundled) {
+    Write-Output "[BUILD] Staging clean All-5 Suite extensions (01..05, ZERO secrets) for real-time GitHub updates..."
+    $suiteRoot = Join-Path $stageDir "extensions_suite"
+    New-Item -ItemType Directory -Path $suiteRoot -Force | Out-Null
+    $autoFormSuiteDir = Join-Path $suiteRoot "01_XPIDER_AutoForm_Sender_Pro"
+    $rcAf = Start-Process -FilePath "robocopy.exe" -ArgumentList @(
+      (Join-Path $stageDir "extension"), $autoFormSuiteDir, "/E", "/NFL", "/NDL", "/NJH", "/NJS", "/NC", "/NS"
+    ) -Wait -PassThru -NoNewWindow
+    if ($rcAf.ExitCode -ge 8) { throw "robocopy failed for 01_XPIDER_AutoForm_Sender_Pro" }
+
+    $patcherJs = Join-Path $repoRoot "scripts\patch_sibling_coop_proxy.js"
+    $nodePortable = Join-Path $rtDir "node.exe"
+    $siblings = @(
+      @{ Role = "gmaps";     Folder = "02_XPIDER_GMaps_Business_Finder";      Src = $GMapsExtDir },
+      @{ Role = "bingmaps";  Folder = "03_XPIDER_BingMaps_Business_Finder";   Src = $BingMapsExtDir },
+      @{ Role = "crawler";   Folder = "04_XPIDER_LocalBusiness_Data_Crawler"; Src = $CrawlerExtDir },
+      @{ Role = "bizfinder"; Folder = "05_XPIDER_BizFinder_Pro";              Src = $BizFinderExtDir }
+    )
+    foreach ($s in $siblings) {
+      $dstExt = Join-Path $suiteRoot $s.Folder
+      $patchOut = (& $nodePortable $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc56" --rc-label "RC56" --commit-short $gitShort --enforce-min-version) | Out-String
+      if ($LASTEXITCODE -ne 0) { throw "PUBLIC_SUITE_PATCH_FAILED role=$($s.Role) exit=$LASTEXITCODE out=$patchOut" }
+      Write-Output $patchOut.Trim()
+      if ($s.Role -eq "bingmaps" -and (($patchOut -notmatch "bingMoveTimeout=true") -or ($patchOut -notmatch "bingStability=true") -or ($patchOut -notmatch "bingSessionExport=true"))) {
+        throw "BINGMAPS_RC52_PATCH_MISSING: $patchOut"
+      }
+      if ($s.Role -eq "gmaps" -and (($patchOut -notmatch "gmapsEngine=true") -or ($patchOut -notmatch "gmapsSessionExport=true"))) {
+        throw "GMAPS_RC55_PATCH_MISSING: $patchOut"
+      }
+    }
+  }
+
+  $prov = @{
+    app = if ($suiteBundled) { "XPIDER All-5 Hybrid Proxy Suite (Public Clean)" } else { "XPIDER AutoForm Sender Pro" }
+    packageVersion = if ($suiteBundled) { "7.1.0-all5" } else { "7.1.0" }
+    rcLabel = "RC56"
+    manifestVersion = $mf.version
+    pinnedExtensionId = "ldlijlaccfeelfdhgnjbibniocefckjj"
+    suiteBundled = $suiteBundled
+    personalSeedBundled = $false
+    commitFull = $gitFull
+    commitShort = $gitShort
+    bundledNodeVersion = $nodeVer
+    signingStatus = "UNSIGNED"
+    builtAtUtc = $builtAtUtcIso
+  } | ConvertTo-Json -Depth 4
+  [System.IO.File]::WriteAllText((Join-Path $stageDir "RELEASE_PROVENANCE.json"), $prov + "`n", (New-Object System.Text.UTF8Encoding $false))
 
   $readme = @"
 XPIDER AutoForm Sender Pro v7.1.0 — Windows 10/11 x64 Universal Package (UNSIGNED)
@@ -144,10 +188,10 @@ Code Signing Status: UNSIGNED (no code-signing certificate bundled)
   foreach ($f in $scanFiles) {
     $txt = Get-Content $f.FullName -Raw -ErrorAction SilentlyContinue
     if (-not $txt) { continue }
-    if ($txt -match 'E:\\vivpr\\ai\\extension-form-sender|E:/vivpr/ai/extension-form-sender') {
+    if ($txt -match 'E:\\vivpr\\ai\\extension-form-sender|E:/vivpr/ai/extension-form-sender|C:\\Users\\oPus') {
       throw "HARDCODED_WORKSPACE_PATH_DETECTED: $($f.FullName)"
     }
-    if ($txt -cmatch '\bre_[A-Za-z0-9_]{16,}|\bwhsec_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z_-]{24,}|ya29\.[A-Za-z0-9._-]{16,}|GOCSPX-[A-Za-z0-9_-]{16,}') {
+    if ($txt -cmatch '\bre_[A-Za-z0-9_]{16,}|\bwhsec_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z_-]{24,}|ya29\.[A-Za-z0-9._-]{16,}|GOCSPX-[A-Za-z0-9_-]{16,}|\bghp_[A-Za-z0-9]{20,}|\bdop_v1_[A-Za-z0-9]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----') {
       throw "SECRET_DETECTED_IN_PAYLOAD: $($f.FullName)"
     }
   }
@@ -224,6 +268,8 @@ $aioSha  XPIDER_V7.1.0_ALL_IN_ONE_BUNDLE_${gitShort}.zip
   Write-Output "ALL_IN_ONE_ZIP=$allInOneZip"
   Write-Output "ALL_IN_ONE_ZIP_BYTES=$($aioInfo.Length)"
   Write-Output "ALL_IN_ONE_ZIP_SHA256=$aioSha"
+  Write-Output "SHA256_FILE=$shaFile"
+  Write-Output "SUITE_BUNDLED=$suiteBundled"
   Write-Output "SIGNING_STATUS=UNSIGNED"
   Write-Output "BUNDLED_NODE_VERSION=$nodeVer"
 } finally {

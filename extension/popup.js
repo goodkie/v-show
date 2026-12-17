@@ -12562,22 +12562,35 @@ if (typeof document !== 'undefined') {
                         releaseLink.href = lat.htmlUrl;
                     }
 
-                    if (d.alreadyUpToDate) {
-                        setPanelClass('is-ok');
+                    const loadedSha = (currentBuildMeta && currentBuildMeta.commitShort) ? String(currentBuildMeta.commitShort).trim().toLowerCase() : '';
+                    const latestSha = (lat.commitShort || '').trim().toLowerCase();
+                    const needsReloadOnly = Boolean(d.alreadyUpToDate && loadedSha && latestSha && loadedSha !== latestSha);
+
+                    if (needsReloadOnly) {
+                        setPanelClass('is-update');
                         if (statusEl) {
-                            statusEl.textContent = `✅ 현재 최신 버전입니다!\n• 설치 버전: v${curVer} (${curSha})\n• GitHub 최신: ${lat.tagName || '-'} (${pubDate})`;
+                            statusEl.textContent = `✅ 최신 XPIDER 5종 스위트(${lat.tagName || latestSha})가 이미 PC에 설치되어 있습니다!\n• 현재 탭 로드 버전: ${loadedSha} → PC 설치 버전: ${curSha}\n• chrome://extensions 에서 새로고침(🔄)을 누르면 즉시 반영됩니다.`;
                         }
                         if (installBtn) {
-                            installBtn.textContent = '🔁 최신 버전 재설치';
+                            installBtn.textContent = '🔁 5종 스위트 전체 재설치';
+                            installBtn.style.display = 'inline-block';
+                        }
+                    } else if (d.alreadyUpToDate) {
+                        setPanelClass('is-ok');
+                        if (statusEl) {
+                            statusEl.textContent = `✅ 현재 최신 XPIDER 5종 스위트 버전입니다!\n• 설치 버전: v${curVer} (${curSha})\n• GitHub 최신: ${lat.tagName || '-'} (${pubDate})`;
+                        }
+                        if (installBtn) {
+                            installBtn.textContent = '🔁 5종 스위트 최신 버전 재설치';
                             installBtn.style.display = 'inline-block';
                         }
                     } else {
                         setPanelClass('is-update');
                         if (statusEl) {
-                            statusEl.textContent = `🆕 새 업데이트가 있습니다!\n• 현재: v${curVer} (${curSha}) → 최신: ${lat.tagName || '-'}\n• 파일: ${(lat.setupAsset && lat.setupAsset.name) || '-'}${sizeMb ? ` (${sizeMb})` : ''} · ${pubDate}\n• SHA-256 무결성 검증 통과 시에만 설치되며 기존 개인 설정·키는 100% 보존됩니다.`;
+                            statusEl.textContent = `🆕 새 XPIDER 5종 스위트 업데이트가 있습니다!\n• 현재: v${curVer} (${curSha}) → 최신: ${lat.tagName || '-'}\n• 파일: ${(lat.setupAsset && lat.setupAsset.name) || '-'}${sizeMb ? ` (${sizeMb})` : ''} · ${pubDate}\n• 5종 앱 전체(폼·구·빙·서·페) + Sidecar/Relay를 SHA-256 무결성 검증 후 안전 설치하며 기존 API 키·OAuth·프록시 계정은 100% 보존됩니다.`;
                         }
                         if (installBtn) {
-                            installBtn.textContent = `⬇️ ${lat.tagName || '최신 버전'} 안전 설치`;
+                            installBtn.textContent = `⬇️ ${lat.tagName || '최신 버전'} 5종 전체 안전 설치`;
                             installBtn.style.display = 'inline-block';
                         }
                     }
