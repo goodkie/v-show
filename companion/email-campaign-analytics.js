@@ -33,6 +33,8 @@ class CampaignAnalyticsEngine {
 
     this.lastSyncAt = null;
     this.lastProviderEvent = null;
+    this._lastRemoteEventTs = null;
+    this._hasDoneInitialFullRemoteSync = false;
     this.syncStatus = 'IDLE';
     this._eventsFileSig = null;
     this._eventsCache = [];
@@ -43,6 +45,21 @@ class CampaignAnalyticsEngine {
     this._supFileSig = null;
     this._suppressedMapCache = {};
     this._syncEventsInFlight = null;
+    this._reconcileAttemptedAt = new Map();
+    this._reconcileInFlight = null;
+    this.autoReconcileState = {
+      running: false,
+      activeCampaignId: null,
+      totalChecked: 0,
+      totalUpdated: 0,
+      lastChunkChecked: 0,
+      lastChunkUpdated: 0,
+      remainingPending: 0,
+      deferredCooldownCount: 0,
+      rateLimitedUntil: 0,
+      lastRunAt: null,
+      lastError: null
+    };
     this.eventIds = this._loadEventIds();
   }
 
@@ -83,6 +100,10 @@ class CampaignAnalyticsEngine {
             if (!o) continue;
             if (o.event_id) ids.add(String(o.event_id));
             if (o.created_at) this.lastProviderEvent = o.created_at;
+            const rTs = o.received_at || (o.source !== 'RESEND_API_RECONCILE' ? o.created_at : null);
+            if (rTs && (!this._lastRemoteEventTs || String(rTs) > String(this._lastRemoteEventTs))) {
+              this._lastRemoteEventTs = String(rTs);
+            }
             this._eventsCache.push(o);
             this._indexSingleEvent(o);
           } catch (_) {}
@@ -121,7 +142,7 @@ class CampaignAnalyticsEngine {
     return this._eventsCache;
   }
 
-  async syncRemoteEvents({ baseUrl, syncToken, fetchImpl = null, timeoutMs = 8000 } = {}) {
+  async syncRemoteEvents({ baseUrl, syncToken, fetchImpl = null, timeoutMs = 8000, forceFullWindow = false } = {}) {
     const targetBase = String(baseUrl || '').replace(/\/+$/, '');
     const tok = String(syncToken || '').trim();
     const doFetch = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch;
@@ -134,7 +155,17 @@ class CampaignAnalyticsEngine {
     }
     const run = (async () => {
       try {
-        const resp = await doFetch(`${targetBase}/api/sync/events?limit=2000`, {
+        this._ensureEventsCache();
+        let reqUrl = `${targetBase}/api/sync/events?limit=2000`;
+        const useSince = !forceFullWindow && this._hasDoneInitialFullRemoteSync && this._lastRemoteEventTs;
+        if (useSince) {
+          const parsedMs = Date.parse(this._lastRemoteEventTs);
+          if (Number.isFinite(parsedMs) && parsedMs > 0) {
+            const overlapIso = new Date(Math.max(0, parsedMs - 60000)).toISOString();
+            reqUrl += `&since=${encodeURIComponent(overlapIso)}`;
+          }
+        }
+        const resp = await doFetch(reqUrl, {
           method: 'GET',
           headers: { 'Authorization': `Bearer ${tok}` },
           ...(typeof fetchImpl !== 'function' && typeof AbortSignal?.timeout === 'function'
@@ -149,11 +180,16 @@ class CampaignAnalyticsEngine {
         const list = Array.isArray(data.events) ? data.events : [];
         let added = 0;
         for (const evt of list) {
+          const rTs = evt && (evt.received_at || evt.created_at);
+          if (rTs && (!this._lastRemoteEventTs || String(rTs) > String(this._lastRemoteEventTs))) {
+            this._lastRemoteEventTs = String(rTs);
+          }
           if (this.recordEvent(evt)) added++;
         }
+        if (!useSince) this._hasDoneInitialFullRemoteSync = true;
         this.lastSyncAt = new Date().toISOString();
         this.syncStatus = 'OK';
-        return { ok: true, added, totalRemote: list.length, lastSyncAt: this.lastSyncAt };
+        return { ok: true, added, totalRemote: list.length, windowSaturated: list.length >= 2000, lastSyncAt: this.lastSyncAt };
       } catch (err) {
         this.syncStatus = 'DISCONNECTED';
         return { ok: false, reason: err.message || 'EVENT_SYNC_ERROR', added: 0 };
@@ -166,6 +202,24 @@ class CampaignAnalyticsEngine {
       return this._syncEventsInFlight;
     }
     return run;
+  }
+
+  getAutoReconcileStatus() {
+    const s = this.autoReconcileState || {};
+    return {
+      running: Boolean(s.running),
+      activeCampaignId: s.activeCampaignId || null,
+      totalChecked: Number(s.totalChecked || 0),
+      totalUpdated: Number(s.totalUpdated || 0),
+      lastChunkChecked: Number(s.lastChunkChecked || 0),
+      lastChunkUpdated: Number(s.lastChunkUpdated || 0),
+      remainingPending: Number(s.remainingPending || 0),
+      deferredCooldownCount: Number(s.deferredCooldownCount || 0),
+      rateLimited: Boolean(s.rateLimitedUntil && Date.now() < s.rateLimitedUntil),
+      rateLimitedUntil: s.rateLimitedUntil ? new Date(s.rateLimitedUntil).toISOString() : null,
+      lastRunAt: s.lastRunAt || null,
+      lastError: s.lastError || null
+    };
   }
 
   _readJsonSafe(fp, fallback) {
@@ -364,6 +418,7 @@ class CampaignAnalyticsEngine {
       lastSyncAt: this.lastSyncAt,
       lastProviderEvent: this.lastProviderEvent,
       syncStatus: this.syncStatus,
+      autoReconcile: this.getAutoReconcileStatus(),
       errorsSummary
     };
   }
@@ -639,89 +694,225 @@ class CampaignAnalyticsEngine {
     };
   }
 
-  async reconcileWithResendApi({ apiKey, campaignId = 'default', limit = 200, fetchImpl = null } = {}) {
+  async reconcileWithResendApi({
+    apiKey,
+    campaignId = 'default',
+    limit = 200,
+    fetchImpl = null,
+    pacingMs = null,
+    retryCooldownMs = 600000,
+    minAgeMs = 0,
+    forceRecheck = false,
+    abortIf = null
+  } = {}) {
     const key = String(apiKey || '').trim();
     const doFetch = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch;
     if (!key || typeof doFetch !== 'function') {
       return { ok: false, reason: 'RESEND_KEY_OR_FETCH_UNAVAILABLE', checked: 0, updated: 0 };
     }
-    const q = this._readJsonSafe(this.queueFile, { campaignId: 'default', entries: [] });
-    const entries = (q.campaignId === campaignId || campaignId === 'default') ? (q.entries || []) : [];
-    const auditMap = this._loadAuditAcceptedIdMap();
-    const { byEmailId, byHash } = this._buildEventsIndexByEmailIdAndHash();
-    const maxCheck = Math.min(Math.max(Number(limit) || 200, 1), 250);
-    let checked = 0;
-    let updated = 0;
-    let skippedNoUuid = 0;
-    let remainingPending = 0;
-    const updatedByType = {};
-    const evtMap = {
-      delivered: 'email.delivered',
-      bounced: 'email.bounced',
-      complained: 'email.complained',
-      opened: 'email.opened',
-      clicked: 'email.clicked',
-      delivery_delayed: 'email.delivery_delayed',
-      suppressed: 'email.suppressed',
-      failed: 'email.failed',
-      canceled: 'email.failed'
-    };
-    const isTerminal = (evts) => evts.some(x =>
-      x.type === 'email.delivered' ||
-      x.type === 'email.bounced' ||
-      x.type === 'email.complained' ||
-      x.type === 'email.suppressed' ||
-      x.type === 'email.failed'
-    );
-
-    for (const e of entries) {
-      if (e.status !== 'ACCEPTED') continue;
-      const resolvedId = this._resolveEntryMessageId(e, auditMap);
-      const rh = sha256Hex(e.email);
-      const evts = resolvedId && byEmailId.has(resolvedId) ? byEmailId.get(resolvedId) : (byHash.get(rh) || []);
-      if (isTerminal(evts)) continue;
-      if (!resolvedId) {
-        skippedNoUuid++;
-        continue;
+    if (this._reconcileInFlight && typeof fetchImpl !== 'function') {
+      return this._reconcileInFlight;
+    }
+    const execute = async () => {
+      const nowMs = Date.now();
+      if (this.autoReconcileState.rateLimitedUntil && nowMs < this.autoReconcileState.rateLimitedUntil) {
+        return {
+          ok: true,
+          skipped: true,
+          rateLimited: true,
+          reason: 'RATE_LIMIT_BACKOFF',
+          checked: 0,
+          updated: 0,
+          updatedByType: {},
+          remainingPending: this.autoReconcileState.remainingPending || 0,
+          deferredCooldownCount: this.autoReconcileState.deferredCooldownCount || 0,
+          lastSyncAt: this.lastSyncAt
+        };
       }
-      if (checked >= maxCheck) {
-        remainingPending++;
-        continue;
-      }
-      checked++;
+      this.autoReconcileState.running = true;
+      this.autoReconcileState.activeCampaignId = campaignId;
+      this.autoReconcileState.lastError = null;
       try {
-        const resp = await doFetch(`https://api.resend.com/emails/${encodeURIComponent(resolvedId)}`, {
-          method: 'GET',
-          headers: { 'Authorization': `Bearer ${key}` },
-          ...(typeof fetchImpl !== 'function' && typeof AbortSignal?.timeout === 'function'
-            ? { signal: AbortSignal.timeout(10000) }
-            : {})
-        });
-        if (!resp || !resp.ok) continue;
-        const det = await resp.json().catch(() => ({}));
-        const lastEvt = String(det.last_event || '').toLowerCase();
-        const mappedType = evtMap[lastEvt];
-        if (mappedType) {
-          const added = this.recordEvent({
-            event_id: `reconcile:${resolvedId}:${mappedType}`,
-            type: mappedType,
-            email_id: resolvedId,
-            recipient_hashes: [rh],
-            created_at: det.created_at || new Date().toISOString(),
-            source: 'RESEND_API_RECONCILE'
-          });
-          if (added) {
-            updated++;
-            updatedByType[mappedType] = (updatedByType[mappedType] || 0) + 1;
+        const q = this._readJsonSafe(this.queueFile, { campaignId: 'default', entries: [] });
+        const entries = (q.campaignId === campaignId || campaignId === 'default') ? (q.entries || []) : [];
+        const auditMap = this._loadAuditAcceptedIdMap();
+        const { byEmailId, byHash } = this._buildEventsIndexByEmailIdAndHash();
+        const maxCheck = Math.min(Math.max(Number(limit) || 200, 1), 250);
+        const effCooldownMs = Math.max(0, Number(retryCooldownMs) || 0);
+        const effMinAgeMs = Math.max(0, Number(minAgeMs) || 0);
+        const effPacingMs = pacingMs !== null && Number.isFinite(Number(pacingMs))
+          ? Math.max(0, Number(pacingMs))
+          : (typeof fetchImpl === 'function' ? 0 : 180);
+
+        const evtMap = {
+          delivered: 'email.delivered',
+          bounced: 'email.bounced',
+          complained: 'email.complained',
+          opened: 'email.opened',
+          clicked: 'email.clicked',
+          delivery_delayed: 'email.delivery_delayed',
+          suppressed: 'email.suppressed',
+          failed: 'email.failed',
+          canceled: 'email.failed'
+        };
+        const isTerminal = (evts) => evts.some(x =>
+          x.type === 'email.delivered' ||
+          x.type === 'email.bounced' ||
+          x.type === 'email.complained' ||
+          x.type === 'email.suppressed' ||
+          x.type === 'email.failed'
+        );
+
+        let skippedNoUuid = 0;
+        const eligible = [];
+        const deferred = [];
+
+        for (const e of entries) {
+          if (e.status !== 'ACCEPTED') continue;
+          const resolvedId = this._resolveEntryMessageId(e, auditMap);
+          const rh = sha256Hex(e.email);
+          const evts = resolvedId && byEmailId.has(resolvedId) ? byEmailId.get(resolvedId) : (byHash.get(rh) || []);
+          if (isTerminal(evts)) continue;
+          if (!resolvedId) {
+            skippedNoUuid++;
+            continue;
+          }
+          if (effMinAgeMs > 0 && e.updatedAt) {
+            const sentMs = Date.parse(e.updatedAt);
+            if (Number.isFinite(sentMs) && (nowMs - sentMs) < effMinAgeMs) {
+              deferred.push({ e, resolvedId, rh, lastAttemptAt: this._reconcileAttemptedAt.get(resolvedId) || 0 });
+              continue;
+            }
+          }
+          const lastAttemptAt = this._reconcileAttemptedAt.get(resolvedId) || 0;
+          if (!forceRecheck && lastAttemptAt > 0 && effCooldownMs > 0 && (nowMs - lastAttemptAt) < effCooldownMs) {
+            deferred.push({ e, resolvedId, rh, lastAttemptAt });
+          } else {
+            eligible.push({ e, resolvedId, rh, lastAttemptAt });
           }
         }
-      } catch (_) {}
-      if (typeof fetchImpl !== 'function') {
-        await new Promise(r => setTimeout(r, 120));
+
+        // Round-robin starvation prevention: ALWAYS inspect never-checked entries first, then oldest-checked entries!
+        eligible.sort((a, b) => a.lastAttemptAt - b.lastAttemptAt);
+        // If manual Backfill ran and zero unchecked/expired entries exist, allow re-checking oldest deferred items
+        const candidates = (eligible.length > 0 || !forceRecheck)
+          ? eligible
+          : deferred.sort((a, b) => a.lastAttemptAt - b.lastAttemptAt);
+
+        let checked = 0;
+        let updated = 0;
+        let rateLimited = false;
+        const updatedByType = {};
+
+        for (const item of candidates) {
+          if (typeof abortIf === 'function' && abortIf()) break;
+          if (checked >= maxCheck) break;
+          checked++;
+          const { resolvedId, rh } = item;
+          this._reconcileAttemptedAt.set(resolvedId, Date.now());
+          try {
+            const resp = await doFetch(`https://api.resend.com/emails/${encodeURIComponent(resolvedId)}`, {
+              method: 'GET',
+              headers: { 'Authorization': `Bearer ${key}` },
+              ...(typeof fetchImpl !== 'function' && typeof AbortSignal?.timeout === 'function'
+                ? { signal: AbortSignal.timeout(10000) }
+                : {})
+            });
+            if (resp && resp.status === 429) {
+              const retryAfterSec = Number(resp.headers && typeof resp.headers.get === 'function' ? resp.headers.get('retry-after') : 0);
+              const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? Math.min(retryAfterSec * 1000, 60000) : 15000;
+              this.autoReconcileState.rateLimitedUntil = Date.now() + waitMs;
+              // Allow this message to be re-tried after rate limit expires
+              this._reconcileAttemptedAt.delete(resolvedId);
+              checked--;
+              rateLimited = true;
+              break;
+            }
+            if (!resp || !resp.ok) continue;
+            const det = await resp.json().catch(() => ({}));
+            const lastEvt = String(det.last_event || '').toLowerCase();
+            const mappedType = evtMap[lastEvt];
+            if (mappedType) {
+              // If Resend reports opened/clicked, delivery was also completed — record delivered so deliveryPending clears accurately
+              if (mappedType === 'email.opened' || mappedType === 'email.clicked') {
+                const delAdded = this.recordEvent({
+                  event_id: `reconcile:${resolvedId}:email.delivered`,
+                  type: 'email.delivered',
+                  email_id: resolvedId,
+                  recipient_hashes: [rh],
+                  created_at: det.created_at || new Date().toISOString(),
+                  source: 'RESEND_API_RECONCILE'
+                });
+                if (delAdded) {
+                  updated++;
+                  updatedByType['email.delivered'] = (updatedByType['email.delivered'] || 0) + 1;
+                }
+              }
+              const added = this.recordEvent({
+                event_id: `reconcile:${resolvedId}:${mappedType}`,
+                type: mappedType,
+                email_id: resolvedId,
+                recipient_hashes: [rh],
+                created_at: det.created_at || new Date().toISOString(),
+                source: 'RESEND_API_RECONCILE'
+              });
+              if (added) {
+                updated++;
+                updatedByType[mappedType] = (updatedByType[mappedType] || 0) + 1;
+              }
+              // Keep map bounded: prune terminal entries from cooldown map
+              if (mappedType === 'email.delivered' || mappedType === 'email.bounced' || mappedType === 'email.complained' || mappedType === 'email.suppressed' || mappedType === 'email.failed' || mappedType === 'email.opened' || mappedType === 'email.clicked') {
+                this._reconcileAttemptedAt.delete(resolvedId);
+              }
+            }
+          } catch (_) {}
+          if (effPacingMs > 0) {
+            await new Promise(r => setTimeout(r, effPacingMs));
+          }
+        }
+
+        const remainingEligible = Math.max(0, candidates.length - checked);
+        const deferredCooldownCount = (candidates === eligible) ? deferred.length : 0;
+        const remainingPending = remainingEligible + deferredCooldownCount;
+
+        this.lastSyncAt = new Date().toISOString();
+        this.autoReconcileState.totalChecked += checked;
+        this.autoReconcileState.totalUpdated += updated;
+        this.autoReconcileState.lastChunkChecked = checked;
+        this.autoReconcileState.lastChunkUpdated = updated;
+        this.autoReconcileState.remainingPending = remainingPending;
+        this.autoReconcileState.deferredCooldownCount = deferredCooldownCount;
+        this.autoReconcileState.lastRunAt = this.lastSyncAt;
+        if (!rateLimited) this.autoReconcileState.rateLimitedUntil = 0;
+
+        return {
+          ok: true,
+          checked,
+          updated,
+          updatedByType,
+          remainingPending,
+          remainingEligible,
+          deferredCooldownCount,
+          skippedNoUuid,
+          rateLimited,
+          lastSyncAt: this.lastSyncAt
+        };
+      } catch (err) {
+        this.autoReconcileState.lastError = err && err.message ? err.message : 'RECONCILE_ERROR';
+        throw err;
+      } finally {
+        this.autoReconcileState.running = false;
       }
+    };
+
+    if (typeof fetchImpl !== 'function') {
+      const p = execute().finally(() => {
+        if (this._reconcileInFlight === p) this._reconcileInFlight = null;
+      });
+      this._reconcileInFlight = p;
+      return p;
     }
-    this.lastSyncAt = new Date().toISOString();
-    return { ok: true, checked, updated, updatedByType, remainingPending, skippedNoUuid, lastSyncAt: this.lastSyncAt };
+    return execute();
   }
 }
 

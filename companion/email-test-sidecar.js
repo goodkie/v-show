@@ -60,7 +60,8 @@ class EmailTestSidecar {
         'gmailFetchImpl', 'gmailSyncFetchImpl', 'gmailCryptoBox', 'gmailNowFn', 'gmailDnsResolver',
         'updaterFetchImpl', 'updaterSpawnImpl',
         'masterWorkspaceHttpRequest', 'masterWorkspaceCryptoBox',
-        'disableAutoResumeOnStart', 'autoResumeDelayMs', 'autoResumeMaxAgeMs', 'autoResumeSyncFetchImpl'
+        'disableAutoResumeOnStart', 'autoResumeDelayMs', 'autoResumeMaxAgeMs', 'autoResumeSyncFetchImpl',
+        'analyticsReconcileFetchImpl', 'disableBackgroundMonitor', 'backgroundMonitorIntervalMs'
       ];
       for (const k of forbiddenKeys) {
         if (options[k] !== undefined && options[k] !== null) {
@@ -152,7 +153,124 @@ class EmailTestSidecar {
       ? Number(options.autoResumeMaxAgeMs)
       : (30 * 60 * 1000);
     this.disableAutoResumeOnStart = Boolean(this.trustedTestMode && options.disableAutoResumeOnStart === true);
+    this.disableBackgroundMonitor = Boolean(this.trustedTestMode && options.disableBackgroundMonitor === true);
+    this.backgroundMonitorIntervalMs = (this.trustedTestMode && Number.isFinite(Number(options.backgroundMonitorIntervalMs)))
+      ? Math.max(50, Number(options.backgroundMonitorIntervalMs))
+      : 15000;
+    this.analyticsReconcileFetchImpl = (this.trustedTestMode && typeof options.analyticsReconcileFetchImpl === 'function')
+      ? options.analyticsReconcileFetchImpl
+      : null;
+    this._monitorBgInterval = null;
+    this._autoReconcileKickTimer = null;
+    this._monitorBgTickInFlight = false;
+    this._stopping = false;
     this._recordDiag('INFO', 'SIDECAR', 'SIDECAR_INIT', { port: this.port, buildId: SIDECAR_BUILD_ID, pid: process.pid });
+  }
+
+  _startMonitorBackgroundLoop() {
+    if (this.disableBackgroundMonitor || this._monitorBgInterval) return;
+    this._monitorBgInterval = setInterval(() => {
+      this._runBackgroundMonitorTick().catch(() => {});
+    }, this.backgroundMonitorIntervalMs);
+    if (typeof this._monitorBgInterval.unref === 'function') this._monitorBgInterval.unref();
+    // Schedule an initial light tick shortly after boot so pending campaigns recover automatically without waiting for UI clicks
+    const bootDelay = this.trustedTestMode ? Math.min(100, this.backgroundMonitorIntervalMs) : 4000;
+    this._kickAutoReconcile('default', bootDelay);
+  }
+
+  _kickAutoReconcile(campaignId = 'default', delayMs = 2500) {
+    if (this.disableBackgroundMonitor || this._stopping) return;
+    if (this._autoReconcileKickTimer) return;
+    const wait = Math.max(20, Number(delayMs) || 2500);
+    this._autoReconcileKickTimer = setTimeout(() => {
+      this._autoReconcileKickTimer = null;
+      this._runBackgroundMonitorTick({ preferredCampaignId: campaignId }).catch(() => {});
+    }, wait);
+    if (typeof this._autoReconcileKickTimer.unref === 'function') this._autoReconcileKickTimer.unref();
+  }
+
+  async _runBackgroundMonitorTick({ preferredCampaignId = 'default' } = {}) {
+    if (this._stopping || this._monitorBgTickInFlight || this.disableBackgroundMonitor) return null;
+    this._monitorBgTickInFlight = true;
+    try {
+      const progBefore = this.analytics.getCampaignProgress(preferredCampaignId);
+      const activeCid = progBefore?.campaignId || preferredCampaignId || 'default';
+      const hasPendingDelivery = Number(progBefore?.deliveryPending || 0) > 0 && Number(progBefore?.apiAccepted || 0) > 0;
+      const isSending = Boolean(this.pipeline && this.pipeline._queueRunning);
+
+      if (!isSending && !hasPendingDelivery) {
+        return { skipped: true, reason: 'NO_ACTIVE_OR_PENDING_CAMPAIGN' };
+      }
+
+      // 1. Continuously drain remote Cloudflare Worker webhook events even when browser tab is closed/minimized
+      //    (prevents 2000-event sliding window eviction during 5000+ email bursts!)
+      let remoteSync = null;
+      try {
+        const unsubCfg = this.pipeline.getUnsubscribePublicConfig();
+        const publicBase = String(unsubCfg?.publicBaseUrl || '').trim();
+        const syncTokPath = path.join(this.stateDir, '.unsubscribe_sync_token');
+        const syncTok = fs.existsSync(syncTokPath) ? fs.readFileSync(syncTokPath, 'utf8').trim() : '';
+        if (publicBase && syncTok) {
+          remoteSync = await this.analytics.syncRemoteEvents({
+            baseUrl: publicBase,
+            syncToken: syncTok,
+            timeoutMs: 6500
+          });
+          await this.pipeline.syncRemoteSuppressions({
+            baseUrl: publicBase,
+            syncToken: syncTok,
+            skipQueueSave: isSending,
+            timeoutMs: 6500
+          }).catch(() => {});
+        }
+      } catch (_) {}
+
+      // 2. Auto-Backfill pending emails via Resend API when webhooks were missed/evicted (rate-limit safe, starvation-free)
+      const progAfterSync = this.analytics.getCampaignProgress(activeCid);
+      const stillPending = Number(progAfterSync?.deliveryPending || 0);
+      const resendKey = this.resolveResendApiKey();
+      const shouldReconcileNow =
+        stillPending > 0 &&
+        Boolean(resendKey) &&
+        (!isSending || stillPending >= 150) &&
+        !(this.analytics.autoReconcileState?.rateLimitedUntil && Date.now() < this.analytics.autoReconcileState.rateLimitedUntil);
+
+      if (shouldReconcileNow) {
+        const chunkLimit = isSending ? 15 : 40;
+        const pacingMs = this.analyticsReconcileFetchImpl ? 0 : (isSending ? 350 : 220);
+        const minAgeMs = this.trustedTestMode ? 0 : 45000;
+        const out = await this.analytics.reconcileWithResendApi({
+          apiKey: resendKey,
+          campaignId: activeCid,
+          limit: chunkLimit,
+          fetchImpl: this.analyticsReconcileFetchImpl || null,
+          pacingMs,
+          retryCooldownMs: this.trustedTestMode ? 2000 : 600000,
+          minAgeMs,
+          forceRecheck: false,
+          abortIf: () => this._stopping
+        });
+        if (out && out.checked > 0) {
+          this._recordDiag('INFO', 'RECONCILE', 'AUTO_BACKFILL_CHUNK', {
+            campaignId: activeCid,
+            checked: out.checked,
+            updated: out.updated,
+            remainingEligible: out.remainingEligible || 0,
+            remainingPending: out.remainingPending || 0,
+            rateLimited: Boolean(out.rateLimited)
+          });
+        }
+        // Keep chaining smoothly in the background until ALL unchecked pending entries are drained!
+        if (out && out.ok && !out.rateLimited && Number(out.remainingEligible || 0) > 0 && !this._stopping) {
+          const nextDelay = this.trustedTestMode ? 50 : (isSending ? 8000 : 2500);
+          this._kickAutoReconcile(activeCid, nextDelay);
+        }
+        return { remoteSync, reconcile: out };
+      }
+      return { remoteSync, reconcile: null };
+    } finally {
+      this._monitorBgTickInFlight = false;
+    }
   }
 
   _sanitizeRuntimeInspection(insp) {
@@ -1322,6 +1440,10 @@ class EmailTestSidecar {
           }
           if (sub === 'progress') {
             const prog = this.analytics.getCampaignProgress(campaignId);
+            // [RC53] If delivery confirmations are still pending after send finishes, passively ensure background auto-reconcile is running
+            if (!this.pipeline._queueRunning && Number(prog?.deliveryPending || 0) > 0 && Number(prog?.apiAccepted || 0) > 0) {
+              this._kickAutoReconcile(prog.campaignId || campaignId, 1500);
+            }
             const rt = this._sanitizeRuntimeInspection(this.pipeline.inspectInterruptedRun({ maxAutoResumeAgeMs: this.autoResumeMaxAgeMs }));
             const sameCamp = !campaignId || campaignId === 'default' || campaignId === (rt?.campaignId || 'default');
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1364,8 +1486,15 @@ class EmailTestSidecar {
               const out = await this.analytics.reconcileWithResendApi({
                 apiKey: resolvedKey,
                 campaignId: p.campaignId || 'default',
-                limit: Number(p.limit || 200)
+                limit: Number(p.limit || 200),
+                fetchImpl: this.analyticsReconcileFetchImpl || null,
+                retryCooldownMs: 60000,
+                forceRecheck: Boolean(p.forceRecheck !== false)
               });
+              // [RC53] If more pending entries remain after manual chunk, continue draining automatically in the background!
+              if (out && out.ok && Number(out.remainingEligible || 0) > 0) {
+                this._kickAutoReconcile(p.campaignId || 'default', 2000);
+              }
               this._recordDiag(out.ok ? 'INFO' : 'WARN', 'RECONCILE', 'RESEND_BACKFILL', {
                 checked: out.checked || 0,
                 updated: out.updated || 0,
@@ -2795,12 +2924,22 @@ class EmailTestSidecar {
       this.server.listen(this.port, this.host, () => {
         this._writePidFile();
         try { this._scheduleAutoResumeIfInterrupted(); } catch (_) {}
+        try { this._startMonitorBackgroundLoop(); } catch (_) {}
         resolve(this.server);
       });
     });
   }
 
   async stop() {
+    this._stopping = true;
+    if (this._monitorBgInterval) {
+      clearInterval(this._monitorBgInterval);
+      this._monitorBgInterval = null;
+    }
+    if (this._autoReconcileKickTimer) {
+      clearTimeout(this._autoReconcileKickTimer);
+      this._autoReconcileKickTimer = null;
+    }
     if (this._autoResumeTimer) {
       clearTimeout(this._autoResumeTimer);
       this._autoResumeTimer = null;

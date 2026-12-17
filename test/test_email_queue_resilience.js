@@ -447,6 +447,142 @@ function setupLiveStateDir(stateDir) {
       assert.equal(studioJs.includes('RESUME_EMAIL_PRODUCTION_QUEUE'), true, 'Studio must wire RESUME_EMAIL_PRODUCTION_QUEUE');
     });
 
+    await run('7_RC53_RESEND_MONITOR_AUTO_RECONCILE_ANTI_STARVATION_AND_SINCE_SYNC', async () => {
+      // 1. Packaged mode must reject new RC53 monitor test-injection options fail-closed
+      assert.throws(() => new EmailTestSidecar({ analyticsReconcileFetchImpl: () => {} }), /PACKAGED_MODE_TEST_INJECTION_REJECTED/);
+      assert.throws(() => new EmailTestSidecar({ disableBackgroundMonitor: true }), /PACKAGED_MODE_TEST_INJECTION_REJECTED/);
+
+      const { CampaignAnalyticsEngine } = require('../companion/email-campaign-analytics');
+      const stateDir = path.join(tmpDir, 'case7_rc53');
+      fs.mkdirSync(stateDir, { recursive: true });
+
+      // 2. Round-robin anti-starvation + opened-implies-delivered + HTTP 429 graceful backoff
+      const queueFile = path.join(stateDir, '.email_production_queue.json');
+      const nowIso = new Date(Date.now() - 120000).toISOString();
+      fs.writeFileSync(queueFile, JSON.stringify({
+        campaignId: 'camp_rc53',
+        startedAt: nowIso,
+        finishedAt: nowIso,
+        entries: [
+          { email: 'a1@example.com', status: 'ACCEPTED', providerMessageId: 'msg_delay_1', updatedAt: nowIso },
+          { email: 'a2@example.com', status: 'ACCEPTED', providerMessageId: 'msg_delay_2', updatedAt: nowIso },
+          { email: 'a3@example.com', status: 'ACCEPTED', providerMessageId: 'msg_deliv_3', updatedAt: nowIso },
+          { email: 'a4@example.com', status: 'ACCEPTED', providerMessageId: 'msg_deliv_4', updatedAt: nowIso },
+          { email: 'a5@example.com', status: 'ACCEPTED', providerMessageId: 'msg_open_5', updatedAt: nowIso }
+        ]
+      }, null, 2));
+
+      const eng = new CampaignAnalyticsEngine({ stateDir, trustedTestMode: true });
+      const fetchedIds = [];
+      let inject429Once = false;
+      const mockResendFetch = async (url) => {
+        const id = decodeURIComponent(String(url).split('/').pop());
+        if (inject429Once) {
+          inject429Once = false;
+          return { ok: false, status: 429, headers: { get: (k) => (k.toLowerCase() === 'retry-after' ? '1' : null) } };
+        }
+        fetchedIds.push(id);
+        const map = {
+          msg_delay_1: 'delivery_delayed',
+          msg_delay_2: 'delivery_delayed',
+          msg_deliv_3: 'delivered',
+          msg_deliv_4: 'delivered',
+          msg_open_5: 'opened'
+        };
+        return { ok: true, status: 200, json: async () => ({ id, last_event: map[id] || 'sent', created_at: nowIso }) };
+      };
+
+      // Chunk 1 (limit=2): checks msg_delay_1 & msg_delay_2 (non-terminal -> enters cooldown)
+      const c1 = await eng.reconcileWithResendApi({ apiKey: 're_test_123', campaignId: 'camp_rc53', limit: 2, fetchImpl: mockResendFetch, retryCooldownMs: 600000 });
+      assert.equal(c1.ok, true);
+      assert.equal(c1.checked, 2);
+      assert.deepEqual(fetchedIds.slice(0, 2), ['msg_delay_1', 'msg_delay_2']);
+
+      // Chunk 2 (limit=2): MUST NOT starve on msg_delay_1/2; MUST advance to msg_deliv_3 & msg_deliv_4!
+      const c2 = await eng.reconcileWithResendApi({ apiKey: 're_test_123', campaignId: 'camp_rc53', limit: 2, fetchImpl: mockResendFetch, retryCooldownMs: 600000 });
+      assert.equal(c2.ok, true);
+      assert.equal(c2.checked, 2);
+      assert.equal(c2.updated, 2);
+      assert.deepEqual(fetchedIds.slice(2, 4), ['msg_deliv_3', 'msg_deliv_4']);
+
+      // Chunk 3 with simulated HTTP 429 first -> cleanly backs off without consuming msg_open_5 cooldown
+      inject429Once = true;
+      const c429 = await eng.reconcileWithResendApi({ apiKey: 're_test_123', campaignId: 'camp_rc53', limit: 2, fetchImpl: mockResendFetch, retryCooldownMs: 600000 });
+      assert.equal(c429.rateLimited, true);
+      eng.autoReconcileState.rateLimitedUntil = 0; // expire backoff
+
+      // Chunk 4: reaches msg_open_5 ('opened') -> records BOTH email.delivered AND email.opened!
+      const c3 = await eng.reconcileWithResendApi({ apiKey: 're_test_123', campaignId: 'camp_rc53', limit: 2, fetchImpl: mockResendFetch, retryCooldownMs: 600000 });
+      assert.equal(c3.ok, true);
+      assert.equal(c3.checked, 1);
+      assert.equal(c3.updatedByType['email.delivered'], 1);
+      assert.equal(c3.updatedByType['email.opened'], 1);
+      const progAfter = eng.getCampaignProgress('camp_rc53');
+      assert.equal(progAfter.delivered, 3, 'msg_deliv_3, msg_deliv_4, and msg_open_5 must all count as delivered');
+      assert.equal(progAfter.openedUnique, 1, 'msg_open_5 must count as openedUnique');
+      assert.equal(progAfter.deliveryPending, 2, 'Only the 2 delivery_delayed entries remain pending');
+
+      // 3. Incremental ?since= remote webhook sync after initial full window
+      const syncUrls = [];
+      const mockSyncFetch = async (u) => {
+        syncUrls.push(String(u));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            events: [{ event_id: 'evt_sync_1', type: 'email.delivered', email_id: 'msg_delay_1', recipient_hashes: [], created_at: '2026-12-17T20:00:00.000Z', received_at: '2026-12-17T20:00:01.000Z' }]
+          })
+        };
+      };
+      await eng.syncRemoteEvents({ baseUrl: 'https://unsubscribe.vivpr.pro', syncToken: 'tok_test_1234567890', fetchImpl: mockSyncFetch });
+      await eng.syncRemoteEvents({ baseUrl: 'https://unsubscribe.vivpr.pro', syncToken: 'tok_test_1234567890', fetchImpl: mockSyncFetch });
+      assert.equal(syncUrls[0].includes('since='), false, 'Initial sync must pull full 2000-event window');
+      assert.equal(syncUrls[1].includes('since='), true, 'Subsequent sync must use incremental ?since= cursor');
+
+      // 4. Live loopback Sidecar background monitor loop automatically reconciles pending emails with ZERO manual Backfill clicks!
+      const liveDir = path.join(tmpDir, 'case7_live_sidecar');
+      fs.mkdirSync(liveDir, { recursive: true });
+      fs.writeFileSync(path.join(liveDir, '.email_production_queue.json'), JSON.stringify({
+        campaignId: 'default',
+        startedAt: nowIso,
+        finishedAt: nowIso,
+        entries: [
+          { email: 'auto1@example.com', status: 'ACCEPTED', providerMessageId: 'msg_auto_1', updatedAt: nowIso },
+          { email: 'auto2@example.com', status: 'ACCEPTED', providerMessageId: 'msg_auto_2', updatedAt: nowIso },
+          { email: 'auto3@example.com', status: 'ACCEPTED', providerMessageId: 'msg_auto_3', updatedAt: nowIso }
+        ]
+      }, null, 2));
+      const scAuto = new EmailTestSidecar({
+        trustedTestMode: true,
+        port: 20149,
+        stateDir: liveDir,
+        apiKeyOverride: 're_auto_reconcile_key_123456',
+        disableAutoResumeOnStart: true,
+        backgroundMonitorIntervalMs: 80,
+        analyticsReconcileFetchImpl: async (url) => {
+          const id = decodeURIComponent(String(url).split('/').pop());
+          return { ok: true, status: 200, json: async () => ({ id, last_event: 'delivered', created_at: nowIso }) };
+        }
+      });
+      await scAuto.start();
+      try {
+        const drained = await waitFor(async () => {
+          const pr = await httpReq(20149, 'GET', '/email/campaigns/default/progress?sync=0', { Authorization: `Bearer ${scAuto.token}` });
+          return pr.status === 200 && pr.json && pr.json.delivered === 3 && pr.json.deliveryPending === 0;
+        }, 4000);
+        assert.equal(drained, true, 'Sidecar background monitor must automatically reconcile all 3 pending deliveries without manual Backfill click');
+      } finally {
+        await scAuto.stop();
+      }
+
+      // 5. Studio UI static checks for re-entrancy guard & auto-poll continuity
+      const studioJs = fs.readFileSync(path.join(__dirname, '..', 'extension', 'email-studio', 'email-template-studio.js'), 'utf8');
+      assert.equal(studioJs.includes('progressRefreshInFlight'), true, 'Studio must guard refreshCampaignProgress against overlapping polls');
+      assert.equal(studioJs.includes('ensureLivePollRunning'), true, 'Studio must keep live polling alive while deliveryPending > 0');
+      assert.equal(studioJs.includes('autoReconcile'), true, 'Studio must render live auto-reconcile progress');
+    });
+
     console.log(`ALL ${pass} QUEUE RESILIENCE TESTS PASSED`);
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}

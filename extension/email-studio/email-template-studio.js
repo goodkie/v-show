@@ -4501,9 +4501,16 @@ function createBuiltinRecipientManager() {
   }
 
   let livePollTimer = null;
+  let progressRefreshInFlight = false;
+  let userPausedLivePoll = false;
   let lastSyncDisplay = '-';
   let bgQueueTrackingActive = false;
   let lastCampaignProgress = null;
+  function ensureLivePollRunning() {
+    if (userPausedLivePoll || livePollTimer) return;
+    livePollTimer = setInterval(refreshCampaignProgress, 3000);
+    if (el('btnToggleLivePoll')) el('btnToggleLivePoll').textContent = '⏸️ 자동 폴링 중지';
+  }
   function resolveTruthfulWorkerState(d) {
     if (!d) return 'IDLE';
     if (d.queueRunning) return 'SENDING';
@@ -4519,13 +4526,16 @@ function createBuiltinRecipientManager() {
     return 'IDLE';
   }
   async function refreshCampaignProgress() {
+    if (progressRefreshInFlight) return;
+    progressRefreshInFlight = true;
+    try {
     const sumBox = el('campaignMonitorSummary');
     const syncBadge = el('monitorSyncBadge');
     const { sidecarPort, sidecarToken } = getSidecarConfig();
     const campaignId = getProdCampaignId();
     const r = await callBg({ action: 'GET_CAMPAIGN_PROGRESS', sidecarPort, sidecarToken, campaignId });
     if (!r || !r.ok || !r.data) {
-      if (syncBadge) syncBadge.textContent = `연결 끊김 / 마지막 동기화: ${lastSyncDisplay}`;
+      if (syncBadge) syncBadge.textContent = `⚠️ 연결 지연 — 자동 재시도 중 (마지막: ${lastSyncDisplay})`;
       if (sumBox) sumBox.className = 'status-box status-blocked';
       return;
     }
@@ -4535,7 +4545,9 @@ function createBuiltinRecipientManager() {
     const remainingCnt = Number(d.remainingToSubmit || 0);
     const acceptedCnt = Number(d.apiAccepted || 0);
     const deliveredCnt = Number(d.delivered || 0);
+    const deliveryPendingCnt = Number(d.deliveryPending || 0);
     const suppressedCnt = Number(d.suppressed || 0);
+    const autoRec = d.autoReconcile || null;
     const pBox = el('prodPreflightStatus');
 
     if (el('btnProdResume')) {
@@ -4548,10 +4560,8 @@ function createBuiltinRecipientManager() {
 
     if (d.queueRunning) {
       bgQueueTrackingActive = true;
-      if (!livePollTimer) {
-        livePollTimer = setInterval(refreshCampaignProgress, 3000);
-        if (el('btnToggleLivePoll')) el('btnToggleLivePoll').textContent = '⏸️ 자동 폴링 중지';
-      }
+      userPausedLivePoll = false;
+      ensureLivePollRunning();
       if (pBox) {
         pBox.className = 'status-box status-loading';
         const autoResumedLine = (d.lastAutoResumeStatus && d.lastAutoResumeStatus.resumed && d.lastAutoResumeStatus.trigger === 'AUTO_RESUME_ON_START')
@@ -4564,7 +4574,13 @@ function createBuiltinRecipientManager() {
           `• 아래 실시간 모니터가 자동 갱신되며, 언제든 [⏹️ 운영 큐 중지]로 중단할 수 있습니다.`
         ].join('\n');
       }
-    } else if (bgQueueTrackingActive && d.lastRunResult) {
+    } else {
+      // [RC53] Even after sending finishes, keep auto-polling alive while delivery confirmations / auto-backfill are still progressing!
+      if ((deliveryPendingCnt > 0 && acceptedCnt > 0) || (autoRec && autoRec.running)) {
+        ensureLivePollRunning();
+      }
+    }
+    if (!d.queueRunning && bgQueueTrackingActive && d.lastRunResult) {
       bgQueueTrackingActive = false;
       const out = d.lastRunResult;
       if (pBox) {
@@ -4658,9 +4674,19 @@ function createBuiltinRecipientManager() {
         `• API 접수(ACCEPTED): ${acceptedCnt} | 전달 대기(Pending): ${d.deliveryPending} | 전달 확인(DELIVERED): ${deliveredCnt}`,
         `• 오픈(Unique): ${d.openedUnique} | 클릭(Unique): ${d.clickedUnique} | 반송(Bounce): ${d.bounced} (Hard=${d.bouncedHard}, Soft=${d.bouncedSoft}) | 스팸신고: ${d.complained}`,
         `• 실패(FAILED): ${d.failed} | 제외/차단: ${suppressedCnt} (수신거부 Unsub=${d.unsubscribed}${globalUnsubNote}${supNote})`,
+        ...(autoRec && (autoRec.running || (deliveryPendingCnt > 0 && (autoRec.totalChecked > 0 || autoRec.rateLimited)))
+          ? [autoRec.rateLimited
+            ? `• ⏳ Resend API 속도 제한 잠시 대기 후 자동 이력 대조 재개 예정 (누적 조회 ${autoRec.totalChecked || 0}건 / 갱신 ${autoRec.totalUpdated || 0}건)`
+            : `• 🔄 자동 Resend 이력 대조 ${autoRec.running ? '진행 중' : '백그라운드 대기 중'} (누적 조회 ${autoRec.totalChecked || 0}건 / 신규 갱신 ${autoRec.totalUpdated || 0}건 · 잔여 대기 ${deliveryPendingCnt}건${autoRec.deferredCooldownCount > 0 ? ` · 재확인 대기 ${autoRec.deferredCooldownCount}건` : ''})`]
+          : []),
         ...(workerState === 'INTERRUPTED' ? [`• 💡 조치: [▶️ 중단된 발송 이어서 재개] 또는 [🚀 대량발송 시작]을 누르면 기발송 ${acceptedCnt}건은 자동 건너뛰고 남은 ${remainingCnt}건만 이어서 발송합니다.`] : []),
         ...(errKeys ? [`• 실패 사유: ${errKeys}`] : [])
       ].join('\n');
+    }
+    } catch (err) {
+      studioDebugLog('WARN', 'MONITOR', 'PROGRESS_REFRESH_ERROR', { error: err?.message || String(err) });
+    } finally {
+      progressRefreshInFlight = false;
     }
   }
   if (el('btnRefreshCampaignProgress')) el('btnRefreshCampaignProgress').onclick = refreshCampaignProgress;
@@ -4668,13 +4694,16 @@ function createBuiltinRecipientManager() {
     el('btnReconcileResendHistory').onclick = async () => {
       const sumBox = el('campaignMonitorSummary');
       const campaignId = getProdCampaignId();
-      if (sumBox) { sumBox.className = 'status-box status-loading'; sumBox.textContent = '⏳ Resend API 이력 대조 중 (최대 200건 · 완료까지 수 초 소요)...'; }
+      userPausedLivePoll = false;
+      ensureLivePollRunning();
+      if (sumBox) { sumBox.className = 'status-box status-loading'; sumBox.textContent = '⏳ Resend API 이력 대조 중 (최대 200건 즉시 대조 · 잔여 건은 백그라운드 자동 지속)...'; }
       const { sidecarPort, sidecarToken } = getSidecarConfig();
       const rec = await callBg({ action: 'RECONCILE_CAMPAIGN_RESEND', sidecarPort, sidecarToken, payload: { campaignId, limit: 200 } });
       await refreshCampaignProgress();
       if (sumBox && rec?.ok && rec?.data) {
         const rd = rec.data;
-        sumBox.textContent += `\n• 🔎 이력 대조 완료: 조회 ${rd.checked || 0}건 / 신규 갱신 ${rd.updated || 0}건 / 남은 미확정 대기 ${rd.remainingPending || 0}건`;
+        const autoNote = (rd.remainingEligible || 0) > 0 ? ' (잔여 건은 백그라운드에서 계속 자동 대조됩니다)' : '';
+        sumBox.textContent += `\n• 🔎 이력 대조 완료: 조회 ${rd.checked || 0}건 / 신규 갱신 ${rd.updated || 0}건 / 남은 미확정 대기 ${rd.remainingPending || 0}건${autoNote}`;
       }
     };
   }
@@ -4683,8 +4712,10 @@ function createBuiltinRecipientManager() {
       if (livePollTimer) {
         clearInterval(livePollTimer);
         livePollTimer = null;
+        userPausedLivePoll = true;
         el('btnToggleLivePoll').textContent = '⏱️ 자동 폴링 켜기 (3초)';
       } else {
+        userPausedLivePoll = false;
         refreshCampaignProgress();
         livePollTimer = setInterval(refreshCampaignProgress, 3000);
         el('btnToggleLivePoll').textContent = '⏸️ 자동 폴링 중지';
