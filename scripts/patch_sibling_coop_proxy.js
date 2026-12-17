@@ -89,8 +89,9 @@ function patchStagedSiblingExtension({
   bingSessionExportSourcePath = path.join(__dirname, 'xpider-bingmaps-session-export.js'),
   gmapsCruiserEngineSourcePath = path.join(__dirname, 'xpider-gmaps-cruiser-engine.js'),
   gmapsSessionExportSourcePath = path.join(__dirname, 'xpider-gmaps-session-export.js'),
-  suiteVersion = 'v7.1.0-rc56',
-  rcLabel = 'RC56',
+  gmapsNetTapSourcePath = path.join(__dirname, 'xpider-gmaps-network-tap.js'),
+  suiteVersion = 'v7.1.0-rc57',
+  rcLabel = 'RC57',
   commitShort = '',
   builtAtUtc = new Date().toISOString(),
   suiteIconsRoot = path.join(__dirname, 'suite-icons'),
@@ -271,8 +272,8 @@ function patchStagedSiblingExtension({
     appShortName: SIBLING_SHORT_NAMES[role] || role,
     appName: String(manifest.name || ''),
     appVersion: String(manifest.version || ''),
-    suiteVersion: String(suiteVersion || 'v7.1.0-rc56'),
-    rcLabel: String(rcLabel || 'RC56'),
+    suiteVersion: String(suiteVersion || 'v7.1.0-rc57'),
+    rcLabel: String(rcLabel || 'RC57'),
     commitShort: String(commitShort || '').trim().toLowerCase(),
     builtAtUtc: String(builtAtUtc || new Date().toISOString()),
     masterExtensionId: SUITE_IDS.autoform,
@@ -887,11 +888,13 @@ function patchStagedSiblingExtension({
     }
   }
 
-  // 7. [RC55] For GMaps Business Finder, install:
+  // 7. [RC55/RC57] For GMaps Business Finder, install:
   //    - Empty-Sector Skip (Ocean/River/Mountain -> next scanline SOUTH + direction flip) + Auto-Lead Capture fix
+  //    - Zero-Click Real-Time Business Details Network Tap (`world: "MAIN"`, `document_start` + live bg inject)
   //    - Session-Aware Default Export Filenames (`gmap-<keyword>-<location>-<MMDDYY>.csv/.txt/-sheet.csv`)
   let gmapsEngineInstalled = false;
   let gmapsSessionExportInstalled = false;
+  let gmapsNetTapInstalled = false;
   if (role === 'gmaps') {
     const gSpHtmlPath = path.join(targetExtDir, 'sidepanel.html');
     const gSpJsPath = path.join(targetExtDir, 'sidepanel.js');
@@ -903,6 +906,9 @@ function patchStagedSiblingExtension({
       if (!fs.existsSync(gmapsSessionExportSourcePath)) {
         throw new Error(`GMAPS_SESSION_EXPORT_SOURCE_NOT_FOUND: ${gmapsSessionExportSourcePath}`);
       }
+      if (!fs.existsSync(gmapsNetTapSourcePath)) {
+        throw new Error(`GMAPS_NET_TAP_SOURCE_NOT_FOUND: ${gmapsNetTapSourcePath}`);
+      }
 
       const engineCode = fs.readFileSync(gmapsCruiserEngineSourcePath, 'utf8');
       new vm.Script(engineCode, { filename: 'xpider-gmaps-cruiser-engine.js' });
@@ -912,18 +918,61 @@ function patchStagedSiblingExtension({
       new vm.Script(gExportCode, { filename: 'xpider-gmaps-session-export.js' });
       fs.writeFileSync(path.join(modulesDir, 'xpider-gmaps-session-export.js'), gExportCode, 'utf8');
 
-      // 7a. Prepend modules/xpider-gmaps-cruiser-engine.js before content.js in manifest.content_scripts
+      const netTapCode = fs.readFileSync(gmapsNetTapSourcePath, 'utf8');
+      new vm.Script(netTapCode, { filename: 'xpider-gmaps-network-tap.js' });
+      fs.writeFileSync(path.join(modulesDir, 'xpider-gmaps-network-tap.js'), netTapCode, 'utf8');
+
+      // 7a. Prepend modules/xpider-gmaps-cruiser-engine.js before content.js AND register MAIN-world document_start network tap
       if (Array.isArray(manifest.content_scripts)) {
         let gCsChanged = false;
+        let firstMapsMatches = null;
         for (const cs of manifest.content_scripts) {
-          if (cs && Array.isArray(cs.js) && cs.js.includes('content.js') && !cs.js.includes('modules/xpider-gmaps-cruiser-engine.js')) {
-            const idx = cs.js.indexOf('content.js');
-            cs.js.splice(idx, 0, 'modules/xpider-gmaps-cruiser-engine.js');
-            gCsChanged = true;
+          if (cs && Array.isArray(cs.js) && cs.js.includes('content.js')) {
+            if (!firstMapsMatches && Array.isArray(cs.matches)) firstMapsMatches = cs.matches.slice();
+            if (!cs.js.includes('modules/xpider-gmaps-cruiser-engine.js')) {
+              const idx = cs.js.indexOf('content.js');
+              cs.js.splice(idx, 0, 'modules/xpider-gmaps-cruiser-engine.js');
+              gCsChanged = true;
+            }
           }
+        }
+        const hasMainTapEntry = manifest.content_scripts.some(
+          (cs) => cs && Array.isArray(cs.js) && cs.js.includes('modules/xpider-gmaps-network-tap.js')
+        );
+        if (!hasMainTapEntry && firstMapsMatches && firstMapsMatches.length > 0) {
+          manifest.content_scripts.push({
+            matches: firstMapsMatches,
+            js: ['modules/xpider-gmaps-network-tap.js'],
+            run_at: 'document_start',
+            world: 'MAIN'
+          });
+          gCsChanged = true;
         }
         if (gCsChanged) {
           fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+        }
+        gmapsNetTapInstalled = manifest.content_scripts.some(
+          (cs) => cs && cs.world === 'MAIN' && Array.isArray(cs.js) && cs.js.includes('modules/xpider-gmaps-network-tap.js')
+        );
+      }
+
+      // 7a-2. [RC57] Also ensure MAIN-world tap is injected dynamically on startScraping (works even on already-open tabs without F5!)
+      const gBgPath = path.join(targetExtDir, swRel);
+      if (fs.existsSync(gBgPath)) {
+        let gBgCode = fs.readFileSync(gBgPath, 'utf8');
+        const startScrAnchor = "if (request.action === 'startScraping') {\r\n    isScrapingActive = true;";
+        const startScrAnchorLf = "if (request.action === 'startScraping') {\n    isScrapingActive = true;";
+        const injectSnippet = "if (request.action === 'startScraping') {\n    isScrapingActive = true;\n    try { chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => { const t = tabs && tabs[0]; if (t && t.id && /google\\.[a-z.]+\\/maps/i.test(String(t.url || ''))) { chrome.scripting.executeScript({ target: { tabId: t.id }, world: 'MAIN', files: ['modules/xpider-gmaps-network-tap.js'] }).catch(() => {}); } }); } catch (_) {}";
+        if (!gBgCode.includes('xpider-gmaps-network-tap.js')) {
+          if (gBgCode.includes(startScrAnchor)) {
+            gBgCode = gBgCode.replace(startScrAnchor, injectSnippet);
+            new vm.Script(gBgCode, { filename: 'gmaps/background.js' });
+            fs.writeFileSync(gBgPath, gBgCode, 'utf8');
+          } else if (gBgCode.includes(startScrAnchorLf)) {
+            gBgCode = gBgCode.replace(startScrAnchorLf, injectSnippet);
+            new vm.Script(gBgCode, { filename: 'gmaps/background.js' });
+            fs.writeFileSync(gBgPath, gBgCode, 'utf8');
+          }
         }
       }
 
@@ -1132,7 +1181,8 @@ function patchStagedSiblingExtension({
     bingStabilityInstalled,
     bingSessionExportInstalled,
     gmapsEngineInstalled,
-    gmapsSessionExportInstalled
+    gmapsSessionExportInstalled,
+    gmapsNetTapInstalled
   };
 }
 
@@ -1145,8 +1195,8 @@ if (require.main === module) {
   const role = getArg('--role');
   const src = getArg('--source');
   const dst = getArg('--target');
-  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc56';
-  const rcLabel = getArg('--rc-label') || 'RC56';
+  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc57';
+  const rcLabel = getArg('--rc-label') || 'RC57';
   const commitShort = getArg('--commit-short') || '';
   const enforceMinVersion = args.includes('--enforce-min-version');
   try {
@@ -1159,7 +1209,7 @@ if (require.main === module) {
       commitShort,
       enforceMinVersion
     });
-    console.log(`SIBLING_PATCHED role=${res.role} id=${res.extensionId} ver=${res.version} peers=${res.peerCount} versionBar=${res.versionBarInjected}(${res.versionBarScriptSrc}) bingMoveTimeout=${res.bingMoveTimeoutInstalled} bingStability=${res.bingStabilityInstalled} bingSessionExport=${res.bingSessionExportInstalled} gmapsEngine=${res.gmapsEngineInstalled} gmapsSessionExport=${res.gmapsSessionExportInstalled}`);
+    console.log(`SIBLING_PATCHED role=${res.role} id=${res.extensionId} ver=${res.version} peers=${res.peerCount} versionBar=${res.versionBarInjected}(${res.versionBarScriptSrc}) bingMoveTimeout=${res.bingMoveTimeoutInstalled} bingStability=${res.bingStabilityInstalled} bingSessionExport=${res.bingSessionExportInstalled} gmapsEngine=${res.gmapsEngineInstalled} gmapsSessionExport=${res.gmapsSessionExportInstalled} gmapsNetTap=${res.gmapsNetTapInstalled}`);
     process.exit(0);
   } catch (err) {
     console.error(`[SIBLING_PATCH_ERROR] ${err.message}`);

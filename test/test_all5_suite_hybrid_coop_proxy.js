@@ -3036,6 +3036,148 @@ async function main() {
     }
   });
 
+  // TEST 30: RC57 Zero-Click Real-Time GMaps Business Details Network Tap (Website/Phone/Full Address/Social)
+  await runTest('30. RC57 GMaps Zero-Click MAIN-world Network Tap parses /search?tbm=map JSON, bi-directionally enriches leads & patches GMaps cleanly', async () => {
+    const netTap = require(path.join(ROOT, 'scripts', 'xpider-gmaps-network-tap.js'));
+    const gEngine = require(path.join(ROOT, 'scripts', 'xpider-gmaps-cruiser-engine.js'));
+    const patcherMod = require(path.join(ROOT, 'scripts', 'patch_sibling_coop_proxy.js'));
+
+    // 1. Construct realistic 2026 Google Maps /search?tbm=map `)]}'\n{"d":")]}'\n[...]"}` response
+    const mkPlaceArr = ({ fid, name, pid, web, phone, addr, cat, rating, reviews, social }) => {
+      const a = new Array(180).fill(null);
+      a[4] = [null, null, null, null, null, null, null, rating, reviews];
+      a[7] = web ? [web, 'domain.com'] : null;
+      a[10] = fid;
+      a[11] = name;
+      a[13] = cat ? [cat] : null;
+      a[18] = `${name}, ${addr}`;
+      a[39] = addr;
+      a[57] = social ? [[social]] : null;
+      a[78] = pid;
+      a[178] = phone ? [[phone, [[phone, 1]], null, '+12036559453']] : null;
+      return a;
+    };
+    const rorysNode = mkPlaceArr({
+      fid: '0x89e81e264d993a83:0x6dce4e74ea776fcb',
+      name: "Rory's Restaurant",
+      pid: 'ChIJgzqZTSYe6IkRy2936nROzm0',
+      web: 'https://www.google.com/url?q=http://rorys.net/',
+      phone: '(203) 655-9453',
+      addr: '416 Boston Post Rd, Darien, CT 06820',
+      cat: 'American restaurant',
+      rating: 4.6,
+      reviews: 273,
+      social: 'https://www.instagram.com/rorysrestaurant/'
+    });
+    const besitoNode = mkPlaceArr({
+      fid: '0x89e8287c11112222:0xabcd1234567890ef',
+      name: 'Besito Mexican Restaurant - Huntington NY',
+      pid: 'ChIJbesito123456789012345',
+      web: 'https://www.besitomexican.com/',
+      phone: '(631) 549-0100',
+      addr: '402 New York Ave, Huntington, NY 11743',
+      cat: 'Mexican restaurant',
+      rating: 4.5,
+      reviews: 910
+    });
+    const innerPayload = ")]}'\n" + JSON.stringify([null, [[null, rorysNode], [null, besitoNode]]]);
+    const rawTbmResp = ")]}'\n" + JSON.stringify({ d: innerPayload });
+
+    const parsed = netTap.parseMapsResponseText(rawTbmResp);
+    assert.strictEqual(parsed.length, 2, 'Must parse both places from /search?tbm=map wrapper');
+    assert.strictEqual(parsed[0].name, "Rory's Restaurant");
+    assert.strictEqual(parsed[0].website, 'http://rorys.net/', 'Must unwrap /url?q= website cleanly');
+    assert.strictEqual(parsed[0].phone, '(203) 655-9453');
+    assert.strictEqual(parsed[0].address, '416 Boston Post Rd, Darien, CT 06820');
+    assert.strictEqual(parsed[0].social, 'https://www.instagram.com/rorysrestaurant/');
+    assert.strictEqual(parsed[1].website, 'https://www.besitomexican.com/');
+    assert.strictEqual(parsed[1].phone, '(631) 549-0100');
+
+    // 2. Verify mergeNetworkDetailsIntoLead upgrades N/A website/phone, full address & fixes category-as-name
+    const mergedRes = gEngine.mergeNetworkDetailsIntoLead({
+      name: 'American restaurant',
+      category: 'American restaurant',
+      url: 'https://www.google.com/maps/place/Rory/data=!1s0x89e81e264d993a83:0x6dce4e74ea776fcb!8m2',
+      placeId: '0x89e81e264d993a83:0x6dce4e74ea776fcb',
+      website: 'N/A',
+      phone: 'N/A',
+      address: '416 Boston Post Rd',
+      social: 'N/A'
+    }, parsed[0]);
+    assert.strictEqual(mergedRes.changed, true);
+    assert.strictEqual(mergedRes.lead.name, "Rory's Restaurant", 'Must repair generic category-as-name when exact featureId matches');
+    assert.strictEqual(mergedRes.lead.website, 'http://rorys.net/');
+    assert.strictEqual(mergedRes.lead.phone, '(203) 655-9453');
+    assert.strictEqual(mergedRes.lead.address, '416 Boston Post Rd, Darien, CT 06820');
+    assert.strictEqual(mergedRes.lead.social, 'https://www.instagram.com/rorysrestaurant/');
+
+    // 3. Bi-directional live enrichment in attachRuntime (reverse path: DOM card scraped FIRST, XHR arrives AFTER!)
+    const prevDoc = global.document;
+    const prevWin = global.window;
+    try {
+      const msgHandlers = [];
+      const mockLink = { href: 'https://www.google.com/maps/place/Besito/data=!1s0x89e8287c11112222:0xabcd1234567890ef!8m2', getAttribute: () => 'Besito Mexican Restaurant - Huntington NY' };
+      const mockCard = { querySelector: (s) => (s.includes('hfpxzc') ? mockLink : null), getAttribute: () => 'Besito Mexican Restaurant - Huntington NY' };
+      global.document = {
+        title: 'restaurant - Google Maps',
+        body: { innerText: 'Besito' },
+        querySelector: () => null,
+        querySelectorAll: (s) => (s.includes('article') || s.includes('hfpxzc') ? [mockCard] : [])
+      };
+      global.window = {
+        location: { href: 'https://www.google.com/maps/search/restaurant/@40.86,-73.42,14z', origin: 'https://www.google.com' },
+        addEventListener: (ev, fn) => { if (ev === 'message') msgHandlers.push(fn); },
+        postMessage: () => {}
+      };
+      const emitted = [];
+      const mockScraper = {
+        active: true, collecting: false, processedIds: new Set(), enrichedIds: new Set(), _detailQueue: [], _drainingDetails: false, totalLeads: 0,
+        _extractCardData: () => {
+          const id = '0x89e8287c11112222:0xabcd1234567890ef';
+          if (mockScraper.processedIds.has(id)) return null;
+          mockScraper.processedIds.add(id);
+          return { name: 'Besito Mexican Restaurant - Huntington NY', url: mockLink.href, placeId: id, website: 'N/A', phone: 'N/A', address: '402 New York Ave', category: 'Mexican restaurant', social: 'N/A' };
+        },
+        _getScrollContainer: () => null, _getFeed: () => null, _isEndOfList: () => false
+      };
+      const mockCruiser = { active: true, hud: { create: () => {}, update: () => {}, destroy: () => {} }, _delay: () => 10, _panMapNative: async () => ({ moved: true }), stop: () => {} };
+      gEngine.attachRuntime({ scraper: mockScraper, cruiser: mockCruiser, sendToXpider: (m) => emitted.push(m), sleep: async () => {} });
+
+      // Step A: DOM card scraped before XHR -> initial emit has website N/A
+      mockScraper._scrapeCards();
+      const firstLead = emitted.find((m) => m.action === 'foundBusiness');
+      assert.strictEqual(firstLead.data.website, 'N/A');
+
+      // Step B: MAIN-world network tap posts XPIDER_GMAPS_NET_PLACES -> reverse bi-directional enrichment re-emits full details!
+      msgHandlers.forEach((fn) => fn({ source: global.window, data: { type: 'XPIDER_GMAPS_NET_PLACES', places: [parsed[1]] } }));
+      const enrichedLead = emitted.filter((m) => m.action === 'foundBusiness').pop();
+      assert.strictEqual(enrichedLead.data.website, 'https://www.besitomexican.com/');
+      assert.strictEqual(enrichedLead.data.phone, '(631) 549-0100');
+      assert.strictEqual(enrichedLead.data.address, '402 New York Ave, Huntington, NY 11743');
+    } finally {
+      if (prevDoc === undefined) delete global.document; else global.document = prevDoc;
+      if (prevWin === undefined) delete global.window; else global.window = prevWin;
+    }
+
+    // 4. Real read-only GMaps v1.1.74 patcher E2E check for MAIN-world document_start tap + bg dynamic injection
+    const realGmapsSrc = 'E:\\vivpr\\ai\\XPIDER_GMapsBusinessFinder_Dev_v1.1.61\\candidates\\v1.1.74_gmaps_candidate\\extension';
+    if (fs.existsSync(realGmapsSrc)) {
+      const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc57_gmaps_tap_'));
+      try {
+        const res = patcherMod.patchStagedSiblingExtension({ role: 'gmaps', sourceExtDir: realGmapsSrc, targetExtDir: tmpOut, suiteVersion: 'v7.1.0-rc57', rcLabel: 'RC57', enforceMinVersion: true });
+        assert.strictEqual(res.gmapsNetTapInstalled, true);
+        const mf = JSON.parse(fs.readFileSync(path.join(tmpOut, 'manifest.json'), 'utf8'));
+        const mainTapEntry = mf.content_scripts.find((cs) => cs && cs.world === 'MAIN' && Array.isArray(cs.js) && cs.js.includes('modules/xpider-gmaps-network-tap.js'));
+        assert.ok(mainTapEntry, 'manifest.json must register MAIN-world document_start network tap');
+        assert.strictEqual(mainTapEntry.run_at, 'document_start');
+        const bgJs = fs.readFileSync(path.join(tmpOut, 'background.js'), 'utf8');
+        assert.strictEqual(bgJs.includes("files: ['modules/xpider-gmaps-network-tap.js']"), true, 'background.js must dynamically inject MAIN tap on startScraping');
+      } finally {
+        fs.rmSync(tmpOut, { recursive: true, force: true });
+      }
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

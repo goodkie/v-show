@@ -699,7 +699,177 @@
   }
 
   /**
-   * Attaches RC55 upgrades cleanly onto the live GMaps `scraper` and `cruiser` instances in content.js.
+   * [RC57] Zero-Click Real-Time Business Details Cache & Preview Fallback
+   * Matches leads by exact Google Maps featureId (`0x...:0x...`), placeId (`ChIJ...`), or normalized name.
+   */
+  const NET_MSG_PLACES = 'XPIDER_GMAPS_NET_PLACES';
+  const NET_MSG_REPLAY = 'XPIDER_GMAPS_NET_REPLAY';
+  const HEX_FEATURE_ID_RE = /0x[0-9a-f]+:0x[0-9a-f]+/i;
+  const CHIJ_PLACE_ID_RE = /ChIJ[A-Za-z0-9_-]{15,}/;
+
+  function normPlaceName(s) {
+    return String(s || '').toLowerCase().normalize('NFKC').replace(/[^a-z0-9가-힣]+/g, '');
+  }
+
+  function extractFeatureIdFromUrl(urlStr) {
+    const s = String(urlStr || '');
+    const m1 = s.match(/!1s(0x[0-9a-f]+:0x[0-9a-f]+)/i);
+    if (m1) return m1[1].toLowerCase();
+    const m2 = s.match(HEX_FEATURE_ID_RE);
+    return m2 ? m2[0].toLowerCase() : '';
+  }
+
+  function extractChijFromUrl(urlStr) {
+    const m = String(urlStr || '').match(CHIJ_PLACE_ID_RE);
+    return m ? m[0] : '';
+  }
+
+  function isRealDetailValue(v) {
+    if (v === null || v === undefined) return false;
+    const s = String(v).trim();
+    return Boolean(s && s !== 'N/A' && s !== 'Not Found' && s !== 'Pending Stage 2' && s !== 'No Website');
+  }
+
+  function createNetworkPlaceCache() {
+    const byFeatureId = new Map();
+    const byPlaceId = new Map();
+    const byNormName = new Map();
+
+    function upsert(p) {
+      if (!p || typeof p !== 'object') return;
+      const fid = p.featureId ? String(p.featureId).toLowerCase() : '';
+      const pid = p.placeId ? String(p.placeId) : '';
+      const nm = normPlaceName(p.name);
+      if (fid) byFeatureId.set(fid, p);
+      if (pid) byPlaceId.set(pid, p);
+      if (nm && nm.length >= 2) byNormName.set(nm, p);
+    }
+
+    function lookup(lead) {
+      if (!lead || typeof lead !== 'object') return null;
+      const fidFromId = (lead.placeId && HEX_FEATURE_ID_RE.test(String(lead.placeId))) ? String(lead.placeId).match(HEX_FEATURE_ID_RE)[0].toLowerCase() : '';
+      const fidFromUrl = extractFeatureIdFromUrl(lead.url);
+      if (fidFromId && byFeatureId.has(fidFromId)) return byFeatureId.get(fidFromId);
+      if (fidFromUrl && byFeatureId.has(fidFromUrl)) return byFeatureId.get(fidFromUrl);
+      const chij = extractChijFromUrl(lead.url) || (CHIJ_PLACE_ID_RE.test(String(lead.placeId || '')) ? String(lead.placeId) : '');
+      if (chij && byPlaceId.has(chij)) return byPlaceId.get(chij);
+      const nm = normPlaceName(lead.name);
+      if (nm && byNormName.has(nm)) return byNormName.get(nm);
+      return null;
+    }
+
+    return {
+      upsert,
+      lookup,
+      size: () => byFeatureId.size
+    };
+  }
+
+  function mergeNetworkDetailsIntoLead(lead, netPlace) {
+    if (!lead || !netPlace) return { lead, changed: false };
+    const merged = Object.assign({}, lead);
+    let changed = false;
+
+    const upgradeField = (field, preferLonger = false) => {
+      const incoming = netPlace[field];
+      if (!isRealDetailValue(incoming)) return;
+      const cur = merged[field];
+      const curReal = isRealDetailValue(cur);
+      if (!curReal || (preferLonger && String(incoming).length > String(cur).length + 6)) {
+        if (String(cur || '') !== String(incoming)) {
+          merged[field] = incoming;
+          changed = true;
+        }
+      }
+    };
+
+    upgradeField('website', false);
+    upgradeField('phone', false);
+    upgradeField('address', true); // full "416 Boston Post Rd, Darien, CT 06820" upgrades short "416 Boston Post Rd"
+    upgradeField('category', false);
+    upgradeField('social', false);
+    upgradeField('rating', false);
+    if (isRealDetailValue(netPlace.reviews) && (!isRealDetailValue(merged.reviews) || String(merged.reviews) === '0')) {
+      merged.reviews = String(netPlace.reviews);
+      changed = true;
+    }
+    // If matched by exact featureId and DOM accidentally captured a generic category label as name, fix name!
+    if (netPlace.name && netPlace.featureId) {
+      const fidLead = extractFeatureIdFromUrl(lead.url) || String(lead.placeId || '').toLowerCase();
+      if (fidLead && fidLead === String(netPlace.featureId).toLowerCase() &&
+          (!merged.name || merged.name.trim().length < 2 || (merged.category && normPlaceName(merged.name) === normPlaceName(merged.category)))) {
+        merged.name = netPlace.name;
+        changed = true;
+      }
+    }
+    return { lead: merged, changed };
+  }
+
+  function parseSinglePreviewJson(rawText) {
+    if (typeof rawText !== 'string' || rawText.length < 40) return null;
+    try {
+      const cleaned = rawText.replace(/^\)\]\}'\s*\r?\n?/, '');
+      const outer = JSON.parse(cleaned);
+      const root = (outer && typeof outer === 'object' && !Array.isArray(outer) && typeof outer.d === 'string')
+        ? JSON.parse(outer.d.replace(/^\)\]\}'\s*\r?\n?/, ''))
+        : outer;
+      let found = null;
+      const walk = (node, depth) => {
+        if (found || !Array.isArray(node) || depth > 10) return;
+        if (typeof node[10] === 'string' && /^0x[0-9a-f]+:0x[0-9a-f]+$/i.test(node[10]) &&
+            typeof node[11] === 'string' && node[11].trim().length >= 1) {
+          let website = 'N/A';
+          if (Array.isArray(node[7]) && typeof node[7][0] === 'string') {
+            let w = node[7][0].trim();
+            if (/^\/url\?/i.test(w)) w = 'https://www.google.com' + w;
+            try {
+              const u = new URL(w);
+              if (/google\.[a-z.]+$/i.test(u.hostname) && u.pathname === '/url') {
+                w = u.searchParams.get('q') || u.searchParams.get('url') || '';
+              }
+              const pu = new URL(w);
+              if (!/(?:^|\.)(?:google\.[a-z.]+|gstatic\.com|ggpht\.com|googleusercontent\.com|goo\.gl|g\.page)$/i.test(pu.hostname)) {
+                website = pu.href;
+              }
+            } catch (_) {}
+          }
+          let phone = 'N/A';
+          if (Array.isArray(node[178]) && Array.isArray(node[178][0])) {
+            const p = String(node[178][0][0] || node[178][0][3] || '').trim();
+            const dig = p.replace(/\D/g, '');
+            if (dig.length >= 7 && dig.length <= 15) phone = p;
+          }
+          let address = 'N/A';
+          if (typeof node[39] === 'string' && node[39].trim().length >= 4) address = node[39].trim();
+          else if (typeof node[18] === 'string' && node[18].trim().length >= 4) address = node[18].trim();
+          const category = (Array.isArray(node[13]) && typeof node[13][0] === 'string') ? node[13][0].trim() : 'N/A';
+          found = {
+            featureId: node[10],
+            placeId: (typeof node[78] === 'string' && node[78]) ? node[78] : node[10],
+            name: node[11].trim(),
+            website,
+            phone,
+            address,
+            category,
+            rating: (Array.isArray(node[4]) && typeof node[4][7] === 'number') ? String(node[4][7]) : 'N/A',
+            reviews: (Array.isArray(node[4]) && typeof node[4][8] === 'number') ? String(node[4][8]) : '0',
+            social: 'N/A'
+          };
+          return;
+        }
+        for (let i = 0; i < node.length; i++) {
+          if (Array.isArray(node[i])) walk(node[i], depth + 1);
+        }
+      };
+      walk(root, 0);
+      return found;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /**
+   * Attaches RC55/RC57 upgrades cleanly onto the live GMaps `scraper` and `cruiser` instances in content.js.
    */
   function attachRuntime({ scraper, cruiser, sendToXpider, sleep }) {
     if (!scraper || !cruiser) return false;
@@ -713,6 +883,115 @@
         }
       } catch (_) {}
     };
+
+    // [RC57] Real-Time Business Details Network Cache + Bi-Directional Merge + Zero-Click Preview Fallback
+    const netCache = createNetworkPlaceCache();
+    const capturedLeadsByKey = new Map();
+    const previewFetchQueue = [];
+    const previewAttempted = new Set();
+    let previewDraining = false;
+    let previewFetchCount = 0;
+    const MAX_PREVIEW_FALLBACKS = 40;
+
+    const leadTrackingKey = (lead) => {
+      const fid = extractFeatureIdFromUrl(lead && lead.url) || String((lead && lead.placeId) || '').toLowerCase();
+      return fid || normPlaceName(lead && lead.name) || '';
+    };
+
+    const reEmitIfImproved = (leadKey, netPlace) => {
+      const existing = capturedLeadsByKey.get(leadKey);
+      if (!existing) return false;
+      const { lead: merged, changed } = mergeNetworkDetailsIntoLead(existing, netPlace);
+      if (!changed) return false;
+      capturedLeadsByKey.set(leadKey, merged);
+      sendToXpider({ action: 'foundBusiness', data: merged });
+      return true;
+    };
+
+    const handleIncomingNetPlaces = (places) => {
+      if (!Array.isArray(places) || places.length === 0) return;
+      let enrichedExisting = 0;
+      for (let i = 0; i < places.length; i++) {
+        const p = places[i];
+        if (!p || !p.featureId) continue;
+        netCache.upsert(p);
+        const fidKey = String(p.featureId).toLowerCase();
+        if (reEmitIfImproved(fidKey, p)) {
+          enrichedExisting++;
+        } else {
+          // Also check by normalized name if key differed
+          const nm = normPlaceName(p.name);
+          if (nm) {
+            for (const [k, existing] of capturedLeadsByKey.entries()) {
+              if (normPlaceName(existing.name) === nm && reEmitIfImproved(k, p)) {
+                enrichedExisting++;
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (enrichedExisting > 0) {
+        diagLog('STAGE1', 'NET_TAP_ENRICHED_EXISTING', { count: enrichedExisting, cacheSize: netCache.size() });
+      }
+    };
+
+    const drainPreviewFallbackQueue = async () => {
+      if (previewDraining) return;
+      previewDraining = true;
+      try {
+        while (scraper.active && previewFetchQueue.length > 0 && previewFetchCount < MAX_PREVIEW_FALLBACKS) {
+          const item = previewFetchQueue.shift();
+          if (!item || !item.url) continue;
+          const k = leadTrackingKey(item);
+          const latest = capturedLeadsByKey.get(k) || item;
+          if (isRealDetailValue(latest.website) || isRealDetailValue(latest.phone)) continue;
+          // Check netCache again in case MAIN-world tap populated it while queued!
+          const hit = netCache.lookup(latest);
+          if (hit) {
+            reEmitIfImproved(k, hit);
+            continue;
+          }
+          if (typeof fetch !== 'function') break;
+          previewFetchCount++;
+          try {
+            const resp = await fetch(latest.url, { credentials: 'same-origin' });
+            if (resp && resp.ok) {
+              const html = await resp.text();
+              const pm = html.match(/\/maps\/preview\/place[^"'\\]+/);
+              if (pm && pm[0]) {
+                const pUrl = (window.location ? window.location.origin : 'https://www.google.com') + pm[0].replace(/&amp;/g, '&');
+                const pResp = await fetch(pUrl, { credentials: 'same-origin' });
+                if (pResp && pResp.ok) {
+                  const pText = await pResp.text();
+                  const parsed = parseSinglePreviewJson(pText);
+                  if (parsed) {
+                    netCache.upsert(parsed);
+                    reEmitIfImproved(k, parsed);
+                  }
+                }
+              }
+            }
+          } catch (_) {}
+          await sleep(350);
+        }
+      } finally {
+        previewDraining = false;
+      }
+    };
+
+    try {
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('message', (e) => {
+          if (!e || e.source !== window || !e.data || e.data.type !== NET_MSG_PLACES) return;
+          handleIncomingNetPlaces(e.data.places);
+        });
+        // Immediately request any places already captured by document_start MAIN-world tap
+        const targetOrigin = (window.location && window.location.origin && window.location.origin !== 'null') ? window.location.origin : '*';
+        window.postMessage({ type: NET_MSG_REPLAY }, targetOrigin);
+      }
+    } catch (_) {}
+    scraper.__xpiderNetCache = netCache;
 
     // 1. Upgrade scraper._bindObservers to ignore #xpider-hud self-mutations
     const origBindObservers = scraper._bindObservers ? scraper._bindObservers.bind(scraper) : null;
@@ -779,7 +1058,7 @@
       }, 3000);
     };
 
-    // 3. Upgrade _scrapeCards: wider card detection + skip destructive detail-pane clicks during active cruising
+    // 3. Upgrade _scrapeCards: wider card detection + [RC57] Zero-Click Network Tap Details Merge + Preview Fallback
     scraper._scrapeCards = function () {
       if (!this.active) return 0;
       const cards = getPlaceCardElements(document);
@@ -787,29 +1066,47 @@
 
       for (let i = 0; i < cards.length; i++) {
         const card = cards[i];
-        const data = this._extractCardData(card);
+        let data = this._extractCardData(card);
         if (!data) continue;
+        // Prefer exact aria-label on a.hfpxzc when card headline accidentally picked a generic category string
+        try {
+          const linkEl = card && card.querySelector ? card.querySelector('a.hfpxzc') : null;
+          const linkAria = linkEl && linkEl.getAttribute ? String(linkEl.getAttribute('aria-label') || '').trim() : '';
+          if (linkAria && linkAria.length >= 2 && (!data.name || (data.category && normPlaceName(data.name) === normPlaceName(data.category)))) {
+            data.name = linkAria;
+          }
+        } catch (_) {}
+        // [RC57] Instant zero-click enrichment from MAIN-world /search?tbm=map network cache!
+        const netHit = netCache.lookup(data);
+        if (netHit) {
+          data = mergeNetworkDetailsIntoLead(data, netHit).lead;
+        }
+        const trackKey = leadTrackingKey(data);
+        if (trackKey) capturedLeadsByKey.set(trackKey, data);
+
         newCount++;
         this.totalLeads++;
         sendToXpider({ action: 'foundBusiness', data });
-        // CRITICAL RC55 FIX: Never click into Place Detail panes during active AutoCruiser!
-        // Clicking cards mid-cruise navigates URL to /maps/place/..., pans the camera away from the
-        // grid cell, and unmounts div[role="feed"] on side-panel-width viewports (causing 0 leads forever).
-        if (!cruiser.active && (data.website === 'N/A' || data.phone === 'N/A') && !this.enrichedIds.has(data.placeId)) {
-          this.enrichedIds.add(data.placeId);
-          this._detailQueue.push({ card, data });
+
+        // [RC57] If still missing both website & phone (e.g., initial cards loaded before document_start tap),
+        // schedule gentle zero-click same-origin preview fetch instead of destructive DOM card clicks!
+        if (!isRealDetailValue(data.website) && !isRealDetailValue(data.phone) &&
+            data.url && data.url.includes('/maps/place/') &&
+            trackKey && !previewAttempted.has(trackKey) && previewFetchCount < MAX_PREVIEW_FALLBACKS) {
+          previewAttempted.add(trackKey);
+          previewFetchQueue.push(data);
         }
       }
 
       if (newCount > 0) {
         captureGmapsSessionMeta(document, window, cruiser.searchQuery);
-        console.log(`[SCRAPER-RC55] +${newCount} new leads (session total: ${this.totalLeads})`);
+        console.log(`[SCRAPER-RC57] +${newCount} new leads (session total: ${this.totalLeads}, netCache: ${netCache.size()})`);
         sendToXpider({ action: 'cruiserUpdate', data: { newLeads: this.totalLeads } });
       }
-      if (!cruiser.active && this._detailQueue.length > 0 && !this._drainingDetails && !this.collecting) {
+      if (previewFetchQueue.length > 0 && !previewDraining) {
         setTimeout(() => {
-          if (this.active && !cruiser.active && !this._drainingDetails) this._drainDetailQueue();
-        }, 250);
+          if (this.active && !previewDraining) drainPreviewFallbackQueue();
+        }, 1200);
       }
       return newCount;
     };
@@ -1298,6 +1595,10 @@
     observeGmapsViewport,
     classifyViewportState,
     createScanlineController,
+    extractFeatureIdFromUrl,
+    createNetworkPlaceCache,
+    mergeNetworkDetailsIntoLead,
+    parseSinglePreviewJson,
     attachRuntime
   };
 }));
