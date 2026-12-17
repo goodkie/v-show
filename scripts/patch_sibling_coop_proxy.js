@@ -85,8 +85,10 @@ function patchStagedSiblingExtension({
   versionBarSourcePath = path.join(__dirname, 'xpider-suite-version-bar.js'),
   cruiserTabGuardSourcePath = path.join(__dirname, 'xpider-autocruiser-tab-guard.js'),
   bingMoveTimeoutUiSourcePath = path.join(__dirname, 'xpider-bingmaps-move-timeout-ui.js'),
-  suiteVersion = 'v7.1.0-rc51',
-  rcLabel = 'RC51',
+  bingStabilitySourcePath = path.join(__dirname, 'xpider-bingmaps-cruiser-stability.js'),
+  bingSessionExportSourcePath = path.join(__dirname, 'xpider-bingmaps-session-export.js'),
+  suiteVersion = 'v7.1.0-rc52',
+  rcLabel = 'RC52',
   commitShort = '',
   builtAtUtc = new Date().toISOString(),
   suiteIconsRoot = path.join(__dirname, 'suite-icons'),
@@ -262,8 +264,8 @@ function patchStagedSiblingExtension({
     appShortName: SIBLING_SHORT_NAMES[role] || role,
     appName: String(manifest.name || ''),
     appVersion: String(manifest.version || ''),
-    suiteVersion: String(suiteVersion || 'v7.1.0-rc51'),
-    rcLabel: String(rcLabel || 'RC51'),
+    suiteVersion: String(suiteVersion || 'v7.1.0-rc52'),
+    rcLabel: String(rcLabel || 'RC52'),
     commitShort: String(commitShort || '').trim().toLowerCase(),
     builtAtUtc: String(builtAtUtc || new Date().toISOString()),
     masterExtensionId: SUITE_IDS.autoform,
@@ -306,8 +308,10 @@ function patchStagedSiblingExtension({
     versionBarInjected = true;
   }
 
-  // 6. [RC51] For BingMaps, install manual MAP_MOVE_TIMEOUT UI + live content.js wiring (non-destructive)
+  // 6. [RC51 + RC52] For BingMaps, install manual MAP_MOVE_TIMEOUT UI, long-cruise stability/self-heal & session export naming (non-destructive)
   let bingMoveTimeoutInstalled = false;
+  let bingStabilityInstalled = false;
+  let bingSessionExportInstalled = false;
   if (role === 'bingmaps') {
     const spHtmlPath = path.join(targetExtDir, 'sidepanel.html');
     const spJsPath = path.join(targetExtDir, 'sidepanel.js');
@@ -321,7 +325,36 @@ function patchStagedSiblingExtension({
       new vm.Script(uiCode, { filename: 'xpider-bingmaps-move-timeout-ui.js' });
       fs.writeFileSync(path.join(modulesDir, 'xpider-bingmaps-move-timeout-ui.js'), uiCode, 'utf8');
 
-      // 6a. Patch staged sidepanel.html with Manual Map Move Timeout slider + exact input + presets
+      if (!fs.existsSync(bingStabilitySourcePath)) {
+        throw new Error(`BING_STABILITY_SOURCE_NOT_FOUND: ${bingStabilitySourcePath}`);
+      }
+      const stabCode = fs.readFileSync(bingStabilitySourcePath, 'utf8');
+      new vm.Script(stabCode, { filename: 'xpider-bingmaps-cruiser-stability.js' });
+      fs.writeFileSync(path.join(modulesDir, 'xpider-bingmaps-cruiser-stability.js'), stabCode, 'utf8');
+
+      if (!fs.existsSync(bingSessionExportSourcePath)) {
+        throw new Error(`BING_SESSION_EXPORT_SOURCE_NOT_FOUND: ${bingSessionExportSourcePath}`);
+      }
+      const expCode = fs.readFileSync(bingSessionExportSourcePath, 'utf8');
+      new vm.Script(expCode, { filename: 'xpider-bingmaps-session-export.js' });
+      fs.writeFileSync(path.join(modulesDir, 'xpider-bingmaps-session-export.js'), expCode, 'utf8');
+
+      // 6.0 Inject modules/xpider-bingmaps-cruiser-stability.js into manifest.json content_scripts before content.js
+      if (Array.isArray(manifest.content_scripts) && manifest.content_scripts.length > 0) {
+        let csChanged = false;
+        for (const cs of manifest.content_scripts) {
+          if (cs && Array.isArray(cs.js) && cs.js.includes('content.js') && !cs.js.includes('modules/xpider-bingmaps-cruiser-stability.js')) {
+            const idx = cs.js.indexOf('content.js');
+            cs.js.splice(idx, 0, 'modules/xpider-bingmaps-cruiser-stability.js');
+            csChanged = true;
+          }
+        }
+        if (csChanged) {
+          fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+        }
+      }
+
+      // 6a. Patch staged sidepanel.html with Manual Map Move Timeout + Session Export Filename UI
       let spHtml = fs.readFileSync(spHtmlPath, 'utf8');
       if (spHtml.charCodeAt(0) === 0xFEFF) spHtml = spHtml.slice(1);
       // Strip legacy inline oninput on cruiserSkipK (our CSP-safe module wires it)
@@ -363,6 +396,17 @@ function patchStagedSiblingExtension({
         ].join('\n');
         spHtml = spHtml.replace(startBtnAnchor, `${timeoutBlock}${startBtnAnchor}`);
       }
+      if (!spHtml.includes('xpiderExportFilenameRow') && spHtml.includes('<div class="export-btns">')) {
+        const exportRowBlock = [
+          '<!-- [RC52] Session-Aware Default Export Filename (e.g. bingmap-restaurant-new york-121226) -->',
+          '      <div id="xpiderExportFilenameRow" style="display:flex;align-items:center;gap:5px;margin-bottom:8px;">',
+          '        <input type="text" id="xpiderExportFilenameInput" placeholder="bingmap-restaurant-new york-121226" aria-label="Default export filename" style="flex:1;min-width:0;padding:5px 8px;border-radius:6px;border:1px solid rgba(148,163,184,0.35);background:rgba(15,23,42,0.85);color:#e2e8f0;font-size:11px;font-family:ui-monospace,Consolas,monospace;">',
+          '        <button type="button" id="xpiderExportFilenameAutoBtn" title="세션 정보(검색어·지역·날짜)로 파일명 자동 갱신" style="padding:5px 8px;border-radius:6px;border:1px solid rgba(56,189,248,0.45);background:rgba(14,165,233,0.18);color:#bae6fd;font-size:10.5px;font-weight:700;cursor:pointer;white-space:nowrap;">↻ 자동</button>',
+          '      </div>',
+          '      '
+        ].join('\n');
+        spHtml = spHtml.replace('<div class="export-btns">', `${exportRowBlock}<div class="export-btns">`);
+      }
       if (!spHtml.includes('xpider-bingmaps-move-timeout-ui.js')) {
         const spScriptAnchor = '<script src="sidepanel.js"></script>';
         if (!spHtml.includes(spScriptAnchor)) {
@@ -370,14 +414,23 @@ function patchStagedSiblingExtension({
         }
         spHtml = spHtml.replace(
           spScriptAnchor,
-          `<script src="modules/xpider-bingmaps-move-timeout-ui.js"></script>\n  ${spScriptAnchor}`
+          `<script src="modules/xpider-bingmaps-move-timeout-ui.js"></script>\n  <script src="modules/xpider-bingmaps-session-export.js"></script>\n  ${spScriptAnchor}`
         );
+      } else if (!spHtml.includes('xpider-bingmaps-session-export.js')) {
+        const spScriptAnchor = '<script src="sidepanel.js"></script>';
+        if (spHtml.includes(spScriptAnchor)) {
+          spHtml = spHtml.replace(
+            spScriptAnchor,
+            `<script src="modules/xpider-bingmaps-session-export.js"></script>\n  ${spScriptAnchor}`
+          );
+        }
       }
       fs.writeFileSync(spHtmlPath, spHtml, 'utf8');
 
-      // 6b. Patch staged sidepanel.js to pass moveTimeoutMs in startCruiser & show active seconds in MAP_MOVE_TIMEOUT banner
+      // 6b. Patch staged sidepanel.js (moveTimeoutMs + LIST_PANEL_STALLED_LOADING banner + session-aware export filenames)
       let spJs = fs.readFileSync(spJsPath, 'utf8');
       if (spJs.charCodeAt(0) === 0xFEFF) spJs = spJs.slice(1);
+      let spJsModified = false;
       if (!spJs.includes('getXpiderBingMapMoveTimeoutMs')) {
         const startPayloadRe = /emptySkipThreshold:\s*emptySkipThreshold,\s*\r?\n(\s*)runId:\s*runId/;
         if (!startPayloadRe.test(spJs)) {
@@ -408,20 +461,64 @@ function patchStagedSiblingExtension({
         spJs = spJs.replace(formatFnAnchor, 'function formatCruiserStopReason(rawCode, meta) {');
         spJs = spJs.replace(
           timeoutCaseAnchor,
-          "const _tMs = (meta && Number.isFinite(Number(meta.moveTimeoutMs)) && Number(meta.moveTimeoutMs) > 0) ? Number(meta.moveTimeoutMs) : ((typeof globalThis.getXpiderBingMapMoveTimeoutMs === 'function') ? globalThis.getXpiderBingMapMoveTimeoutMs() : null);\n        const _tSec = _tMs ? Math.round(_tMs / 1000) : null;\n        return { code, severity: 'error', text: _tSec ? `⚠️ MAP_MOVE_TIMEOUT (${_tSec}s) — Map center did not move within ${_tSec}s; stopped fail-closed (위 Map Move Timeout 값을 늘린 뒤 다시 시작하세요)` : '⚠️ MAP_MOVE_TIMEOUT — Map center did not move within timeout; stopped fail-closed' };"
+          "const _tMs = (meta && Number.isFinite(Number(meta.moveTimeoutMs)) && Number(meta.moveTimeoutMs) > 0) ? Number(meta.moveTimeoutMs) : ((typeof globalThis.getXpiderBingMapMoveTimeoutMs === 'function') ? globalThis.getXpiderBingMapMoveTimeoutMs() : null);\n        const _tSec = _tMs ? Math.round(_tMs / 1000) : null;\n        return { code, severity: 'error', text: _tSec ? `⚠️ MAP_MOVE_TIMEOUT (${_tSec}s) — Map center did not move within ${_tSec}s; stopped fail-closed (위 Map Move Timeout 값을 늘린 뒤 다시 시작하세요)` : '⚠️ MAP_MOVE_TIMEOUT — Map center did not move within timeout; stopped fail-closed' };\n      case 'LIST_PANEL_STALLED_LOADING':\n        return { code, severity: 'error', text: '⚠️ LIST_PANEL_STALLED_LOADING — Bing Maps 목록 로딩이 반복 멈춤(자동 복구 한도 도달); 잠시 후 재시도하거나 프록시/IP를 전환하세요' };"
         );
         spJs = spJs.replace(persistFnAnchor, 'function persistCruiserStopReason(rawCode, meta) {');
         spJs = spJs.replace(persistCallAnchor, 'const info = Object.assign(formatCruiserStopReason(rawCode, meta), { updatedAt: new Date().toISOString() });');
         spJs = spJs.replace(monitorPersistAnchor, 'persistCruiserStopReason(stopCode, { moveTimeoutMs: data.moveTimeoutMs });');
+        spJsModified = true;
+      }
 
+      // RC52: Wire session-aware default export filenames (`bingmap-restaurant-new york-121226.csv/.txt/-sheet.csv`)
+      if (!spJs.includes('buildXpiderBingExportFilenameAsync')) {
+        const csvFnAnchor = 'function downloadCsv(data) {';
+        const csvSaveAnchor = "saveViaIPC(content, `bing_leads_${new Date().toISOString().split('T')[0]}.csv`, 'text/csv');";
+        const txtFnAnchor = 'function downloadTxt(data) {';
+        const txtSaveAnchor = "saveViaIPC(content, `bing_leads_${new Date().toISOString().split('T')[0]}.txt`, 'text/plain');";
+        const sheetFnAnchor = 'function downloadSheet(data) {';
+        const sheetSaveAnchor = "saveViaIPC(content, `bing_leads_sheet_${new Date().toISOString().split('T')[0]}.csv`, 'text/csv;charset=utf-8;');";
+
+        if (spJs.includes(csvSaveAnchor) && spJs.includes(txtSaveAnchor) && spJs.includes(sheetSaveAnchor)) {
+          spJs = spJs.replace(csvFnAnchor, 'async function downloadCsv(data) {');
+          spJs = spJs.replace(
+            csvSaveAnchor,
+            "const _csvName = (typeof globalThis.buildXpiderBingExportFilenameAsync === 'function') ? await globalThis.buildXpiderBingExportFilenameAsync('csv', rowsData) : `bing_leads_${new Date().toISOString().split('T')[0]}.csv`;\n    saveViaIPC(content, _csvName, 'text/csv');"
+          );
+          spJs = spJs.replace(txtFnAnchor, 'async function downloadTxt(data) {');
+          spJs = spJs.replace(
+            txtSaveAnchor,
+            "const _txtName = (typeof globalThis.buildXpiderBingExportFilenameAsync === 'function') ? await globalThis.buildXpiderBingExportFilenameAsync('txt', rowsData) : `bing_leads_${new Date().toISOString().split('T')[0]}.txt`;\n    saveViaIPC(content, _txtName, 'text/plain');"
+          );
+          spJs = spJs.replace(sheetFnAnchor, 'async function downloadSheet(data) {');
+          spJs = spJs.replace(
+            sheetSaveAnchor,
+            "const _sheetName = (typeof globalThis.buildXpiderBingExportFilenameAsync === 'function') ? await globalThis.buildXpiderBingExportFilenameAsync('sheet', rowsData) : `bing_leads_sheet_${new Date().toISOString().split('T')[0]}.csv`;\n    saveViaIPC(content, _sheetName, 'text/csv;charset=utf-8;');"
+          );
+          // Also clear stale auto-resume & session meta when user clears all data
+          const clearDoneAnchor = "console.log('[CLEAR] ✅ All data cleared. Leads = 0.');";
+          if (spJs.includes(clearDoneAnchor)) {
+            spJs = spJs.replace(
+              clearDoneAnchor,
+              "try { chrome.storage.local.remove(['xpider_bing_session_meta_v1', 'xpider_bing_cruiser_autoresume_v1']); } catch (_) {}\n        if (typeof globalThis.refreshXpiderBingExportFilename === 'function') { try { globalThis.refreshXpiderBingExportFilename([]); } catch (_) {} }\n        " + clearDoneAnchor
+            );
+          }
+          spJsModified = true;
+          bingSessionExportInstalled = true;
+        }
+      } else {
+        bingSessionExportInstalled = true;
+      }
+
+      if (spJsModified) {
         new vm.Script(spJs, { filename: 'bingmaps/sidepanel.js' });
         fs.writeFileSync(spJsPath, spJs, 'utf8');
       }
 
-      // 6c. Patch staged content.js to accept manual moveTimeoutMs (start + live update), clamp [3s, 300s],
-      //     and run 1 gentle mid-wait retry drag when timeout >= 10s while preserving strict fail-closed semantics.
+      // 6c. Patch staged content.js: RC51 manual moveTimeoutMs + RC52 stability/anti-stall/skeleton self-heal
       let contentJs = fs.readFileSync(contentJsPath, 'utf8');
       if (contentJs.charCodeAt(0) === 0xFEFF) contentJs = contentJs.slice(1);
+      let contentJsModified = false;
+
       if (!contentJs.includes('setMoveTimeoutMs(')) {
         const msgStartAnchor = "else if (req.action === 'startCruiser') cruiser.start(req.range, req.stepSize || 9.0, req.speedMult || 1.0, req.emptySkipThreshold, req.runId);";
         const msgMatches = contentJs.split(msgStartAnchor).length - 1;
@@ -461,6 +558,12 @@ function patchStagedSiblingExtension({
           baseDelayAnchor,
           [
             baseDelayAnchor,
+            '        this.consecutiveWaitLoading = 0;',
+            '        this.reloadRecoveryCount = 0;',
+            '        this.lastReloadRecoveryAt = 0;',
+            '        if (typeof XpiderBingStability !== \'undefined\' && typeof XpiderBingStability.captureBingSessionMeta === \'function\') {',
+            '            try { XpiderBingStability.captureBingSessionMeta(document, window); } catch (_) {}',
+            '        }',
             '        if (moveTimeoutMs !== undefined && moveTimeoutMs !== null && Number.isFinite(Number(moveTimeoutMs)) && Number(moveTimeoutMs) > 0) {',
             '            this.setMoveTimeoutMs(Number(moveTimeoutMs));',
             '        } else if (!(Number.isFinite(this.moveAckTimeoutMs) && this.moveAckTimeoutMs > 0)) {',
@@ -534,12 +637,246 @@ function patchStagedSiblingExtension({
         }
         contentJs = contentJs.replace(moveCallAnchor, 'const ack = await this._confirmMapMoved(moveBeforeSig, 7000, { isSouth, dirX: this.dirX });');
         contentJs = contentJs.replace(southCallAnchor, 'const southAck = await this._confirmMapMoved(southBefore, 8000, { isSouth: true, dirX: this.dirX });');
+        contentJsModified = true;
+      }
 
+      // RC52: Long-cruise stability patches (anti-race, observer filter, single-flight scrape, bounded sector cap, skeleton self-heal + auto-resume)
+      if (!contentJs.includes('RC52_STABILITY_PATCHED')) {
+        // 1. Filter out HUD/banner self-mutations in watchListingContainer
+        const obsAnchor = 'this.rootObserver = new MutationObserver((mutations) => {\r\n      if (!this.active) return;';
+        const obsAnchorLf = 'this.rootObserver = new MutationObserver((mutations) => {\n      if (!this.active) return;';
+        if (contentJs.includes(obsAnchor)) {
+          contentJs = contentJs.replace(
+            obsAnchor,
+            'this.rootObserver = new MutationObserver((mutations) => {\r\n      if (!this.active) return;\r\n      if (typeof XpiderBingStability !== \'undefined\' && XpiderBingStability.isInternalXpiderMutation(mutations)) return;'
+          );
+          contentJsModified = true;
+        } else if (contentJs.includes(obsAnchorLf)) {
+          contentJs = contentJs.replace(
+            obsAnchorLf,
+            'this.rootObserver = new MutationObserver((mutations) => {\n      if (!this.active) return;\n      if (typeof XpiderBingStability !== \'undefined\' && XpiderBingStability.isInternalXpiderMutation(mutations)) return;'
+          );
+          contentJsModified = true;
+        }
+
+        // 2. Single-flight re-entrancy guard on BingMapsBulletproofScraper.scrapeVisibleCards
+        const scrapeAnchor = '  async scrapeVisibleCards() {\r\n    if (!this.active) return;';
+        const scrapeAnchorLf = '  async scrapeVisibleCards() {\n    if (!this.active) return;';
+        if (contentJs.includes(scrapeAnchor)) {
+          contentJs = contentJs.replace(
+            scrapeAnchor,
+            '  async scrapeVisibleCards() {\r\n    if (!this.active || this._scrapingCards) return;\r\n    this._scrapingCards = true;\r\n    try { return await this._scrapeVisibleCardsInner(); } finally { this._scrapingCards = false; }\r\n  }\r\n  async _scrapeVisibleCardsInner() {\r\n    if (!this.active) return;'
+          );
+          contentJsModified = true;
+        } else if (contentJs.includes(scrapeAnchorLf)) {
+          contentJs = contentJs.replace(
+            scrapeAnchorLf,
+            '  async scrapeVisibleCards() {\n    if (!this.active || this._scrapingCards) return;\n    this._scrapingCards = true;\n    try { return await this._scrapeVisibleCardsInner(); } finally { this._scrapingCards = false; }\n  }\n  async _scrapeVisibleCardsInner() {\n    if (!this.active) return;'
+          );
+          contentJsModified = true;
+        }
+
+        // 3. Bounded sector wall-clock cap inside waitUntilFinished (prevents multi-minute sector freezes)
+        const waitLoopAnchor = '    for (let i = 0; i < MAX && this.active; i++) {';
+        if (contentJs.includes(waitLoopAnchor)) {
+          contentJs = contentJs.replace(
+            waitLoopAnchor,
+            '    const _sectorT0 = Date.now();\n    const _MAX_SECTOR_MS = 22000;\n    for (let i = 0; i < MAX && this.active; i++) {\n      if (Date.now() - _sectorT0 > _MAX_SECTOR_MS) {\n        console.log(\'[BING] Sector scrape cap reached (22s); advancing cleanly.\');\n        break;\n      }'
+          );
+          contentJsModified = true;
+        }
+
+        // 4. Prevent startAutoSearchLoop() from colliding with active MapCruiser.run()
+        const autoSearchAnchor = '    const triggerSearch = async (reason) => {\r\n      if (!this.active || searchPending) return;';
+        const autoSearchAnchorLf = '    const triggerSearch = async (reason) => {\n      if (!this.active || searchPending) return;';
+        if (contentJs.includes(autoSearchAnchor)) {
+          contentJs = contentJs.replace(
+            autoSearchAnchor,
+            '    const triggerSearch = async (reason) => {\r\n      if (!this.active || searchPending) return;\r\n      if (typeof XpiderBingStability !== \'undefined\' && XpiderBingStability.shouldDeferAutoSearchToCruiser(typeof cruiser !== \'undefined\' ? cruiser : null)) return;'
+          );
+          contentJsModified = true;
+        } else if (contentJs.includes(autoSearchAnchorLf)) {
+          contentJs = contentJs.replace(
+            autoSearchAnchorLf,
+            '    const triggerSearch = async (reason) => {\n      if (!this.active || searchPending) return;\n      if (typeof XpiderBingStability !== \'undefined\' && XpiderBingStability.shouldDeferAutoSearchToCruiser(typeof cruiser !== \'undefined\' ? cruiser : null)) return;'
+          );
+          contentJsModified = true;
+        }
+
+        // 5. Enhance clickSearchThisArea() via XpiderBingStability (dynamic button text + search submit fallback)
+        const clickAreaAnchor = '  clickSearchThisArea() {\r\n    const SELS = [';
+        const clickAreaAnchorLf = '  clickSearchThisArea() {\n    const SELS = [';
+        const clickAreaPrefix = [
+          '  clickSearchThisArea() {',
+          '    if (typeof XpiderBingStability !== \'undefined\' && typeof XpiderBingStability.triggerBingAreaRefresh === \'function\') {',
+          '      const _stRes = XpiderBingStability.triggerBingAreaRefresh(document, window, { allowSearchSubmit: true });',
+          '      if (_stRes && _stRes.triggered) {',
+          '        console.log(\'[BING] ✅ Area refresh via XpiderBingStability:\', _stRes.method);',
+          '        return _stRes.method;',
+          '      }',
+          '    }',
+          '    const SELS = ['
+        ].join('\n');
+        if (contentJs.includes(clickAreaAnchor)) {
+          contentJs = contentJs.replace(clickAreaAnchor, clickAreaPrefix);
+          contentJsModified = true;
+        } else if (contentJs.includes(clickAreaAnchorLf)) {
+          contentJs = contentJs.replace(clickAreaAnchorLf, clickAreaPrefix);
+          contentJsModified = true;
+        }
+
+        // 6. Restore pending auto-resume checkpoint right before this.run() & clear checkpoint on user/normal stop
+        const runCallAnchor = '        this.hud.update({ status: \'Engaging Precision Scan\', direction: \'Calibrating\' });\r\n        this.run();';
+        const runCallAnchorLf = '        this.hud.update({ status: \'Engaging Precision Scan\', direction: \'Calibrating\' });\n        this.run();';
+        const resumeInject = [
+          '        if (this._pendingResumeState) {',
+          '            const _rs = this._pendingResumeState;',
+          '            this._pendingResumeState = null;',
+          '            if (Number.isFinite(_rs.currentXSteps)) this.currentXSteps = _rs.currentXSteps;',
+          '            if (Number.isFinite(_rs.currentYSteps)) this.currentYSteps = _rs.currentYSteps;',
+          '            if (_rs.dirX === 1 || _rs.dirX === -1) this.dirX = _rs.dirX;',
+          '            if (Number.isFinite(_rs.totalDistance)) this.totalDistance = _rs.totalDistance;',
+          '            if (Number.isFinite(_rs.reloadRecoveryCount)) this.reloadRecoveryCount = _rs.reloadRecoveryCount;',
+          '            if (Number.isFinite(_rs.lastReloadRecoveryAt)) this.lastReloadRecoveryAt = _rs.lastReloadRecoveryAt;',
+          '            console.log(`[BINGCRUISER] ✅ Restored post-reload checkpoint: dist=${this.totalDistance}mi row=${this.currentYSteps} x=${this.currentXSteps} rec=${this.reloadRecoveryCount}`);',
+          '        }',
+          '        this.hud.update({ status: \'Engaging Precision Scan\', direction: \'Calibrating\' });',
+          '        this.run();'
+        ].join('\n');
+        if (contentJs.includes(runCallAnchor)) {
+          contentJs = contentJs.replace(runCallAnchor, resumeInject);
+          contentJsModified = true;
+        } else if (contentJs.includes(runCallAnchorLf)) {
+          contentJs = contentJs.replace(runCallAnchorLf, resumeInject);
+          contentJsModified = true;
+        }
+
+        const stopSigAnchor = "    stop(reason = 'STOPPED_BY_USER') {\r\n        const wasActive = this.active;";
+        const stopSigAnchorLf = "    stop(reason = 'STOPPED_BY_USER') {\n        const wasActive = this.active;";
+        const stopClearInject = "    stop(reason = 'STOPPED_BY_USER') {\n        if (reason !== 'AUTO_RESUME_RELOAD' && typeof XpiderBingStability !== 'undefined') XpiderBingStability.clearAutoResumeCheckpoint();\n        const wasActive = this.active;";
+        if (contentJs.includes(stopSigAnchor)) {
+          contentJs = contentJs.replace(stopSigAnchor, stopClearInject);
+          contentJsModified = true;
+        } else if (contentJs.includes(stopSigAnchorLf)) {
+          contentJs = contentJs.replace(stopSigAnchorLf, stopClearInject);
+          contentJsModified = true;
+        }
+
+        // 7. Break infinite WAIT_LOADING zombie loop with staged refresh -> bounded SPA reload self-heal -> fail-closed halt
+        const waitLoadingAnchor = "                // CONTINUE_ROW / WAIT_LOADING: keep scanning the current row\r\n                this.hud.update({ status: 'Empty (' + (decision.consecutiveEmptyConfirmed || 0) + '/' + (this.scanline.emptySkipThreshold) + '): Moving On' });\r\n                continue;";
+        const waitLoadingAnchorLf = "                // CONTINUE_ROW / WAIT_LOADING: keep scanning the current row\n                this.hud.update({ status: 'Empty (' + (decision.consecutiveEmptyConfirmed || 0) + '/' + (this.scanline.emptySkipThreshold) + '): Moving On' });\n                continue;";
+        const waitLoadingRecoveryBlock = [
+          '                // [RC52] Break infinite WAIT_LOADING skeleton-panel zombie loop with staged self-heal',
+          '                if (decision.action === \'WAIT_LOADING\' && typeof XpiderBingStability !== \'undefined\') {',
+          '                    this.consecutiveWaitLoading = (this.consecutiveWaitLoading || 0) + 1;',
+          '                    const _skel = XpiderBingStability.detectSkeletonStall(document);',
+          '                    const _rec = XpiderBingStability.decideWaitLoadingRecovery({',
+          '                        consecutiveWaitLoading: this.consecutiveWaitLoading,',
+          '                        reloadRecoveryCount: this.reloadRecoveryCount || 0,',
+          '                        lastReloadRecoveryAt: this.lastReloadRecoveryAt || 0,',
+          '                        nowMs: Date.now()',
+          '                    });',
+          '                    this._diag(\'WAIT_LOADING_RECOVERY\', _rec.action, { phase: \'INFO\', reason: _rec.reason, consecutive: this.consecutiveWaitLoading, skeletonStuck: _skel });',
+          '                    if (_rec.action === \'SOFT_REFRESH\' || _rec.action === \'AGGRESSIVE_REFRESH\') {',
+          '                        this.hud.update({ status: \'🔄 Refreshing List (\' + this.consecutiveWaitLoading + \'/3)...\' });',
+          '                        XpiderBingStability.triggerBingAreaRefresh(document, window, { aggressive: _rec.action === \'AGGRESSIVE_REFRESH\', allowSearchSubmit: true });',
+          '                        await this.sleep(2500);',
+          '                        if (!this.active) break;',
+          '                        const _recHas = await this.checkResultsWithTimeout();',
+          '                        if (_recHas) {',
+          '                            this.consecutiveWaitLoading = 0;',
+          '                            if (this.scanline) this.scanline.evaluateStep({ moveConfirmed: true, settled: true, listingCount: 1 }, Date.now());',
+          '                            this.hud.update({ status: \'Scraping results...\' });',
+          '                            await scraper.waitUntilFinished();',
+          '                            this.totalDistance += this.stepSize;',
+          '                            const _nl = scraper ? scraper.processedUrls.size - this.leadsAtStart : 0;',
+          '                            this.hud.update({ distance: this.totalDistance, newLeads: _nl });',
+          '                            sendMessageSafe({ action: \'cruiserUpdate\', data: { direction: moveName, distance: this.totalDistance, newLeads: _nl, status: \'Scanning...\' } });',
+          '                            continue;',
+          '                        }',
+          '                        continue;',
+          '                    }',
+          '                    if (_rec.action === \'RELOAD_AND_RESUME\') {',
+          '                        this.hud.update({ status: \'🔄 Self-Heal Reload (\' + _rec.nextReloadCount + \'/\' + XpiderBingStability.MAX_RELOAD_RECOVERIES + \')...\' });',
+          '                        await XpiderBingStability.saveAutoResumeCheckpoint({',
+          '                            autoResume: true,',
+          '                            range: this.rangeMiles,',
+          '                            stepSize: this.stepSize,',
+          '                            speedMult: this.speedMult,',
+          '                            emptySkipThreshold: this.scanline ? this.scanline.emptySkipThreshold : 3,',
+          '                            moveTimeoutMs: this.moveAckTimeoutMs || 15000,',
+          '                            runId: this.runId,',
+          '                            currentXSteps: this.currentXSteps,',
+          '                            currentYSteps: this.currentYSteps,',
+          '                            dirX: this.dirX,',
+          '                            totalDistance: this.totalDistance,',
+          '                            reloadRecoveryCount: _rec.nextReloadCount,',
+          '                            lastReloadRecoveryAt: Date.now()',
+          '                        });',
+          '                        this.active = false;',
+          '                        this._abortAllSleeps();',
+          '                        try { window.location.reload(); } catch (_) {}',
+          '                        break;',
+          '                    }',
+          '                    if (_rec.action === \'HALT_STALLED_LOADING\') {',
+          '                        this.hud.update({ status: \'⚠️ LIST_PANEL_STALLED_LOADING\' });',
+          '                        this.stop(\'LIST_PANEL_STALLED_LOADING\');',
+          '                        break;',
+          '                    }',
+          '                }',
+          '                // CONTINUE_ROW: keep scanning the current row',
+          '                this.hud.update({ status: \'Empty (\' + (decision.consecutiveEmptyConfirmed || 0) + \'/\' + (this.scanline.emptySkipThreshold) + \'): Moving On\' });',
+          '                continue;'
+        ].join('\n');
+        if (contentJs.includes(waitLoadingAnchor)) {
+          contentJs = contentJs.replace(waitLoadingAnchor, waitLoadingRecoveryBlock);
+          contentJsModified = true;
+        } else if (contentJs.includes(waitLoadingAnchorLf)) {
+          contentJs = contentJs.replace(waitLoadingAnchorLf, waitLoadingRecoveryBlock);
+          contentJsModified = true;
+        }
+
+        // 8. Reset consecutiveWaitLoading whenever results are found
+        const oceanResetAnchor = '            this.oceanCount = 0;';
+        if (contentJs.includes(oceanResetAnchor)) {
+          contentJs = contentJs.replace(
+            oceanResetAnchor,
+            '            this.oceanCount = 0;\n            this.consecutiveWaitLoading = 0;\n            if (typeof XpiderBingStability !== \'undefined\') { try { XpiderBingStability.captureBingSessionMeta(document, window); } catch (_) {} }'
+          );
+          contentJsModified = true;
+        }
+
+        // 9. Auto-resume hook after bounded self-heal reload + marker
+        contentJs += [
+          '',
+          '// RC52_STABILITY_PATCHED',
+          '(function _xpiderRc52AutoResumeOnLoad() {',
+          '  if (typeof XpiderBingStability === \'undefined\' || typeof cruiser === \'undefined\') return;',
+          '  try {',
+          '    XpiderBingStability.consumeAutoResumeCheckpoint().then((cp) => {',
+          '      if (!cp || !cp.autoResume) return;',
+          '      setTimeout(() => {',
+          '        try {',
+          '          if (typeof scraper !== \'undefined\' && scraper && !scraper.active) scraper.start();',
+          '          cruiser._pendingResumeState = cp;',
+          '          cruiser.start(cp.range || 5, cp.stepSize || 9.0, cp.speedMult || 1.0, cp.emptySkipThreshold || 3, cp.runId, cp.moveTimeoutMs);',
+          '        } catch (_) {}',
+          '      }, 2500);',
+          '    }).catch(() => {});',
+          '  } catch (_) {}',
+          '})();',
+          ''
+        ].join('\n');
+        contentJsModified = true;
+      }
+
+      if (contentJsModified) {
         new vm.Script(contentJs, { filename: 'bingmaps/content.js' });
         fs.writeFileSync(contentJsPath, contentJs, 'utf8');
       }
 
       bingMoveTimeoutInstalled = true;
+      bingStabilityInstalled = contentJs.includes('RC52_STABILITY_PATCHED') && fs.existsSync(path.join(modulesDir, 'xpider-bingmaps-cruiser-stability.js'));
     }
   }
 
@@ -557,7 +894,9 @@ function patchStagedSiblingExtension({
     versionBarScriptSrc,
     iconsInstalled,
     cruiserTabGuardInstalled,
-    bingMoveTimeoutInstalled
+    bingMoveTimeoutInstalled,
+    bingStabilityInstalled,
+    bingSessionExportInstalled
   };
 }
 
@@ -570,8 +909,8 @@ if (require.main === module) {
   const role = getArg('--role');
   const src = getArg('--source');
   const dst = getArg('--target');
-  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc51';
-  const rcLabel = getArg('--rc-label') || 'RC51';
+  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc52';
+  const rcLabel = getArg('--rc-label') || 'RC52';
   const commitShort = getArg('--commit-short') || '';
   const enforceMinVersion = args.includes('--enforce-min-version');
   try {
@@ -584,7 +923,7 @@ if (require.main === module) {
       commitShort,
       enforceMinVersion
     });
-    console.log(`SIBLING_PATCHED role=${res.role} id=${res.extensionId} ver=${res.version} peers=${res.peerCount} versionBar=${res.versionBarInjected}(${res.versionBarScriptSrc}) bingMoveTimeout=${res.bingMoveTimeoutInstalled}`);
+    console.log(`SIBLING_PATCHED role=${res.role} id=${res.extensionId} ver=${res.version} peers=${res.peerCount} versionBar=${res.versionBarInjected}(${res.versionBarScriptSrc}) bingMoveTimeout=${res.bingMoveTimeoutInstalled} bingStability=${res.bingStabilityInstalled} bingSessionExport=${res.bingSessionExportInstalled}`);
     process.exit(0);
   } catch (err) {
     console.error(`[SIBLING_PATCH_ERROR] ${err.message}`);

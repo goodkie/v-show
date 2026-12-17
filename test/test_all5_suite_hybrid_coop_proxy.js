@@ -2500,6 +2500,178 @@ async function main() {
     }
   });
 
+  // TEST 27: RC52 Bing Maps Long-Cruise Stability, Skeleton-Stall Self-Heal & Session-Aware Default Export Filenames
+  await runTest('27. RC52 BingMaps stability (anti-race, HUD observer filter, skeleton self-heal + bounded auto-resume) & session export naming (bingmap-restaurant-new york-121226)', async () => {
+    const crypto = require('crypto');
+    const patcherMod = require(path.join(ROOT, 'scripts', 'patch_sibling_coop_proxy.js'));
+    const stabSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'xpider-bingmaps-cruiser-stability.js'), 'utf8');
+    const expSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'xpider-bingmaps-session-export.js'), 'utf8');
+
+    // 1. Verify Session-Aware Default Export Filename Builder (`bingmap-restaurant-new york-121226.csv/.txt/-sheet.csv`)
+    const expSb = { console, Date, Number, Math, String, Boolean, Object, Array, Map, URL, Promise, setTimeout, clearTimeout };
+    expSb.globalThis = expSb;
+    vm.runInNewContext(expSrc, expSb, { filename: 'xpider-bingmaps-session-export.js' });
+    const expApi = expSb.__XPIDER_BING_SESSION_EXPORT__;
+    assert.ok(expApi, 'Session export API missing');
+
+    const dec12 = new Date(2026, 11, 12, 10, 0, 0); // Local Dec 12, 2026 -> 121226
+    const stemFromLeads = expApi.buildSessionExportStem({
+      platform: 'bingmap',
+      tabUrl: 'https://www.bing.com/maps/search?style=r&q=restaurant&mb=41.038~-74.033~41.030~-74.023',
+      leads: [
+        { name: 'A', address: '123 Broadway, New York, NY 10001' },
+        { name: 'B', address: '456 5th Ave, New York, NY 10018' },
+        { name: 'C', address: '10 Main St, Paramus, NJ 07652' }
+      ],
+      date: dec12
+    });
+    assert.strictEqual(stemFromLeads, 'bingmap-restaurant-new york-121226', `Unexpected stem: ${stemFromLeads}`);
+    assert.strictEqual(expApi.buildExportFilename('csv', stemFromLeads), 'bingmap-restaurant-new york-121226.csv');
+    assert.strictEqual(expApi.buildExportFilename('txt', stemFromLeads), 'bingmap-restaurant-new york-121226.txt');
+    assert.strictEqual(expApi.buildExportFilename('sheet', stemFromLeads), 'bingmap-restaurant-new york-121226-sheet.csv');
+
+    // Query with embedded "in <location>" avoids duplicate location tokens
+    const stemInQuery = expApi.buildSessionExportStem({
+      platform: 'bingmap',
+      tabUrl: 'https://www.bing.com/maps/search?q=dentist+in+Los+Angeles',
+      leads: [],
+      date: dec12
+    });
+    assert.strictEqual(stemInQuery, 'bingmap-dentist-los angeles-121226');
+
+    // Korean address & unsafe character sanitization
+    const stemKr = expApi.buildSessionExportStem({
+      platform: 'bingmap',
+      tabUrl: 'https://www.bing.com/maps/search?q=cafe%2Fbakery',
+      leads: [{ name: 'K', address: '서울특별시 강남구 테헤란로 123' }],
+      date: dec12
+    });
+    assert.strictEqual(stemKr, 'bingmap-cafe bakery-서울특별시 강남구-121226');
+    assert.strictEqual(/[<>:"/\\|?*]/.test(expApi.buildExportFilename('csv', stemKr)), false);
+
+    // 2. Verify Long-Cruise Stability & Skeleton-Stall Self-Heal State Machine
+    const storageMem = {};
+    const stabSb = {
+      console, Date, Number, Math, String, Boolean, Object, Array, URL, Promise, setTimeout, clearTimeout,
+      chrome: {
+        runtime: { lastError: null },
+        storage: {
+          local: {
+            get: (keys, cb) => {
+              const out = {};
+              for (const k of keys) if (k in storageMem) out[k] = storageMem[k];
+              cb(out);
+            },
+            set: (obj, cb) => { Object.assign(storageMem, obj); if (cb) cb(); },
+            remove: (keys, cb) => { for (const k of keys) delete storageMem[k]; if (cb) cb(); }
+          }
+        }
+      }
+    };
+    stabSb.globalThis = stabSb;
+    vm.runInNewContext(stabSrc, stabSb, { filename: 'xpider-bingmaps-cruiser-stability.js' });
+    const stab = stabSb.XpiderBingStability;
+    assert.ok(stab, 'XpiderBingStability API missing');
+
+    // AutoSearch deferral when AutoCruiser is active
+    assert.strictEqual(stab.shouldDeferAutoSearchToCruiser({ active: true }), true);
+    assert.strictEqual(stab.shouldDeferAutoSearchToCruiser({ active: false }), false);
+    assert.strictEqual(stab.shouldDeferAutoSearchToCruiser(null), false);
+
+    // MutationObserver filter ignores #autocruiser-hud self-updates, passes listing DOM changes
+    const hudRoot = { nodeType: 1, id: 'autocruiser-hud', parentNode: null };
+    const hudChild = { nodeType: 1, id: 'hud-status', parentNode: hudRoot };
+    const listCard = { nodeType: 1, id: 'b_results', parentNode: null };
+    assert.strictEqual(stab.isInternalXpiderMutation([{ target: hudChild }]), true);
+    assert.strictEqual(stab.isInternalXpiderMutation([{ target: hudChild }, { target: listCard }]), false);
+
+    // Dynamic "Search this area" / "이 지역 검색" text matching + submit fallback
+    let clickedArea = false;
+    const mockDocArea = {
+      querySelector: () => null,
+      querySelectorAll: () => [{
+        offsetParent: {},
+        innerText: '이 지역에서 검색',
+        getAttribute: () => '',
+        getBoundingClientRect: () => ({ left: 10, top: 10, width: 100, height: 30 }),
+        click: () => { clickedArea = true; }
+      }]
+    };
+    const areaRes = stab.triggerBingAreaRefresh(mockDocArea, null, { allowSearchSubmit: true });
+    assert.strictEqual(areaRes.triggered, true);
+    assert.strictEqual(clickedArea, true);
+
+    // WAIT_LOADING recovery progression
+    const t0 = 1797523000000;
+    assert.strictEqual(stab.decideWaitLoadingRecovery({ consecutiveWaitLoading: 1, reloadRecoveryCount: 0, lastReloadRecoveryAt: 0, nowMs: t0 }).action, 'SOFT_REFRESH');
+    assert.strictEqual(stab.decideWaitLoadingRecovery({ consecutiveWaitLoading: 2, reloadRecoveryCount: 0, lastReloadRecoveryAt: 0, nowMs: t0 }).action, 'AGGRESSIVE_REFRESH');
+    const r3 = stab.decideWaitLoadingRecovery({ consecutiveWaitLoading: 3, reloadRecoveryCount: 0, lastReloadRecoveryAt: 0, nowMs: t0 });
+    assert.strictEqual(r3.action, 'RELOAD_AND_RESUME');
+    assert.strictEqual(r3.nextReloadCount, 1);
+    assert.strictEqual(stab.decideWaitLoadingRecovery({ consecutiveWaitLoading: 3, reloadRecoveryCount: 1, lastReloadRecoveryAt: t0 - 10000, nowMs: t0 }).action, 'AGGRESSIVE_REFRESH');
+    assert.strictEqual(stab.decideWaitLoadingRecovery({ consecutiveWaitLoading: 3, reloadRecoveryCount: 5, lastReloadRecoveryAt: t0 - 90000, nowMs: t0 }).action, 'HALT_STALLED_LOADING');
+
+    // Auto-resume checkpoint: atomic single-consume + TTL expiry
+    await stab.saveAutoResumeCheckpoint({ autoResume: true, range: 50, stepSize: 6, currentXSteps: 4, currentYSteps: 2, dirX: -1, totalDistance: 120, reloadRecoveryCount: 1 });
+    const cp1 = await stab.consumeAutoResumeCheckpoint(Date.now());
+    assert.strictEqual(cp1.totalDistance, 120);
+    assert.strictEqual(cp1.dirX, -1);
+    const cp2 = await stab.consumeAutoResumeCheckpoint(Date.now());
+    assert.strictEqual(cp2, null, 'Auto-resume checkpoint must be consumed atomically once');
+    await stab.saveAutoResumeCheckpoint({ autoResume: true, totalDistance: 50 });
+    const cpExpired = await stab.consumeAutoResumeCheckpoint(Date.now() + 300000);
+    assert.strictEqual(cpExpired, null, 'Expired auto-resume checkpoint must never surprise-start');
+
+    // 3. Real read-only BingMaps v1.2.5.1 E2E non-destructive patch verification
+    const realBingSrc = 'E:\\vivpr\\ai\\XPIDER_BingMapsBusinessFinder_Dev_v1.1.60\\candidates\\v1.2.5.1_audit_delta\\extension';
+    if (fs.existsSync(realBingSrc)) {
+      const hashFile = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+      const tracked = ['sidepanel.html', 'sidepanel.js', 'content.js', 'manifest.json'];
+      const beforeHashes = Object.fromEntries(tracked.map(f => [f, hashFile(path.join(realBingSrc, f))]));
+      const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc52_real_bm_'));
+      try {
+        const res = patcherMod.patchStagedSiblingExtension({
+          role: 'bingmaps',
+          sourceExtDir: realBingSrc,
+          targetExtDir: tmpOut,
+          suiteVersion: 'v7.1.0-rc52',
+          rcLabel: 'RC52',
+          enforceMinVersion: true
+        });
+        assert.strictEqual(res.ok, true);
+        assert.strictEqual(res.bingMoveTimeoutInstalled, true);
+        assert.strictEqual(res.bingStabilityInstalled, true);
+        assert.strictEqual(res.bingSessionExportInstalled, true);
+
+        const mf = JSON.parse(fs.readFileSync(path.join(tmpOut, 'manifest.json'), 'utf8'));
+        const csJs = mf.content_scripts[0].js;
+        assert.strictEqual(csJs.includes('modules/xpider-bingmaps-cruiser-stability.js'), true);
+        assert.strictEqual(csJs.indexOf('modules/xpider-bingmaps-cruiser-stability.js') < csJs.indexOf('content.js'), true);
+
+        const spHtml = fs.readFileSync(path.join(tmpOut, 'sidepanel.html'), 'utf8');
+        const spJs = fs.readFileSync(path.join(tmpOut, 'sidepanel.js'), 'utf8');
+        const cJs = fs.readFileSync(path.join(tmpOut, 'content.js'), 'utf8');
+        assert.strictEqual(spHtml.includes('id="xpiderExportFilenameInput"'), true);
+        assert.strictEqual(spHtml.includes('modules/xpider-bingmaps-session-export.js'), true);
+        assert.strictEqual(spJs.includes('buildXpiderBingExportFilenameAsync'), true);
+        assert.strictEqual(spJs.includes('LIST_PANEL_STALLED_LOADING'), true);
+        assert.strictEqual(cJs.includes('isInternalXpiderMutation'), true);
+        assert.strictEqual(cJs.includes('_scrapeVisibleCardsInner'), true);
+        assert.strictEqual(cJs.includes('_MAX_SECTOR_MS'), true);
+        assert.strictEqual(cJs.includes('shouldDeferAutoSearchToCruiser'), true);
+        assert.strictEqual(cJs.includes('WAIT_LOADING_RECOVERY'), true);
+        assert.strictEqual(cJs.includes('RC52_STABILITY_PATCHED'), true);
+
+        // Verify original source remains 100% untouched
+        for (const f of tracked) {
+          assert.strictEqual(hashFile(path.join(realBingSrc, f)), beforeHashes[f], `Original BingMaps source file was mutated: ${f}`);
+        }
+      } finally {
+        fs.rmSync(tmpOut, { recursive: true, force: true });
+      }
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);
