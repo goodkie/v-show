@@ -326,10 +326,11 @@ function loadContentScriptInDom(html, url = 'http://127.0.0.1:8088/contact.html'
             const holdPromise = ctx.cs.handleV7ManualModeHold(form, template, frozenSnapshot, chal);
             await new Promise(r => setTimeout(r, 30));
 
-            // Verify MANUAL_MODE_HOLD sent and modal rendered
-            assert(ctx.sentMessages.some(m => m.action === 'MANUAL_MODE_HOLD'), 'Must emit MANUAL_MODE_HOLD');
-            const panel = ctx.document.getElementById('xpider-v7-manual-hold-panel');
-            assert(panel, 'Manual Registration Hold Modal must be rendered');
+            // Verify MANUAL_MODE_HOLD sent with Side Panel metadata and NO blocking in-page modal by default
+            const holdMsg = ctx.sentMessages.find(m => m.action === 'MANUAL_MODE_HOLD');
+            assert(holdMsg, 'Must emit MANUAL_MODE_HOLD');
+            assert.strictEqual(holdMsg.uiTarget, 'SIDE_PANEL', 'Manual hold UI must target SIDE_PANEL by default');
+            assert.strictEqual(ctx.document.getElementById('xpider-v7-manual-hold-panel'), null, 'Page DOM must NOT be covered by in-page hold modal by default');
 
             // Click "I Registered — Continue" while form is still on page and NO positive confirmation exists
             ctx.window.__xpiderTriggerManualAction('REGISTERED_CONTINUE');
@@ -522,11 +523,11 @@ function loadContentScriptInDom(html, url = 'http://127.0.0.1:8088/contact.html'
             });
             await new Promise(r => setTimeout(r, 20));
 
-            assert(ctx.sentMessages.some(m => m.action === 'MANUAL_MODE_HOLD' && m.validationFailed === true));
-            const panel = ctx.document.getElementById('xpider-v7-manual-hold-panel');
-            assert(panel, 'Semi-Auto assistance panel must render on validation failure');
-            assert.strictEqual(panel.getAttribute('data-mode'), 'SEMI_AUTO');
-            assert(panel.textContent.includes('SEMI-AUTO — OPERATOR ASSISTANCE'));
+            const semiHoldMsg = ctx.sentMessages.find(m => m.action === 'MANUAL_MODE_HOLD' && m.validationFailed === true);
+            assert(semiHoldMsg, 'Must emit MANUAL_MODE_HOLD with validationFailed=true');
+            assert.strictEqual(semiHoldMsg.holdMode, 'SEMI_AUTO');
+            assert.strictEqual(semiHoldMsg.uiTarget, 'SIDE_PANEL');
+            assert.strictEqual(ctx.document.getElementById('xpider-v7-manual-hold-panel'), null, 'Semi-Auto assistance must render in Side Panel without obscuring webpage DOM');
 
             // Test MARK_UNKNOWN action
             ctx.window.__xpiderTriggerManualAction('MARK_UNKNOWN');
