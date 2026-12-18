@@ -90,8 +90,9 @@ function patchStagedSiblingExtension({
   gmapsCruiserEngineSourcePath = path.join(__dirname, 'xpider-gmaps-cruiser-engine.js'),
   gmapsSessionExportSourcePath = path.join(__dirname, 'xpider-gmaps-session-export.js'),
   gmapsNetTapSourcePath = path.join(__dirname, 'xpider-gmaps-network-tap.js'),
-  suiteVersion = 'v7.1.0-rc58',
-  rcLabel = 'RC58',
+  obstacleEscapeSourcePath = path.join(__dirname, 'xpider-cruiser-obstacle-escape.js'),
+  suiteVersion = 'v7.1.0-rc59',
+  rcLabel = 'RC59',
   commitShort = '',
   builtAtUtc = new Date().toISOString(),
   suiteIconsRoot = path.join(__dirname, 'suite-icons'),
@@ -272,8 +273,8 @@ function patchStagedSiblingExtension({
     appShortName: SIBLING_SHORT_NAMES[role] || role,
     appName: String(manifest.name || ''),
     appVersion: String(manifest.version || ''),
-    suiteVersion: String(suiteVersion || 'v7.1.0-rc58'),
-    rcLabel: String(rcLabel || 'RC58'),
+    suiteVersion: String(suiteVersion || 'v7.1.0-rc59'),
+    rcLabel: String(rcLabel || 'RC59'),
     commitShort: String(commitShort || '').trim().toLowerCase(),
     builtAtUtc: String(builtAtUtc || new Date().toISOString()),
     masterExtensionId: SUITE_IDS.autoform,
@@ -320,12 +321,20 @@ function patchStagedSiblingExtension({
   let bingMoveTimeoutInstalled = false;
   let bingStabilityInstalled = false;
   let bingSessionExportInstalled = false;
+  let obstacleEscapeInstalled = false;
   if (role === 'bingmaps') {
     const spHtmlPath = path.join(targetExtDir, 'sidepanel.html');
     const spJsPath = path.join(targetExtDir, 'sidepanel.js');
     const contentJsPath = path.join(targetExtDir, 'content.js');
     const hasFullBingMapsSources = fs.existsSync(spHtmlPath) && fs.existsSync(spJsPath) && fs.existsSync(contentJsPath);
     if (hasFullBingMapsSources) {
+      if (!fs.existsSync(obstacleEscapeSourcePath)) {
+        throw new Error(`OBSTACLE_ESCAPE_SOURCE_NOT_FOUND: ${obstacleEscapeSourcePath}`);
+      }
+      const obsEscCode = fs.readFileSync(obstacleEscapeSourcePath, 'utf8');
+      new vm.Script(obsEscCode, { filename: 'xpider-cruiser-obstacle-escape.js' });
+      fs.writeFileSync(path.join(modulesDir, 'xpider-cruiser-obstacle-escape.js'), obsEscCode, 'utf8');
+
       if (!fs.existsSync(bingMoveTimeoutUiSourcePath)) {
         throw new Error(`BING_MOVE_TIMEOUT_UI_SOURCE_NOT_FOUND: ${bingMoveTimeoutUiSourcePath}`);
       }
@@ -347,14 +356,21 @@ function patchStagedSiblingExtension({
       new vm.Script(expCode, { filename: 'xpider-bingmaps-session-export.js' });
       fs.writeFileSync(path.join(modulesDir, 'xpider-bingmaps-session-export.js'), expCode, 'utf8');
 
-      // 6.0 Inject modules/xpider-bingmaps-cruiser-stability.js into manifest.json content_scripts before content.js
+      // 6.0 Inject modules/xpider-cruiser-obstacle-escape.js + modules/xpider-bingmaps-cruiser-stability.js into manifest.json content_scripts before content.js
       if (Array.isArray(manifest.content_scripts) && manifest.content_scripts.length > 0) {
         let csChanged = false;
         for (const cs of manifest.content_scripts) {
-          if (cs && Array.isArray(cs.js) && cs.js.includes('content.js') && !cs.js.includes('modules/xpider-bingmaps-cruiser-stability.js')) {
-            const idx = cs.js.indexOf('content.js');
-            cs.js.splice(idx, 0, 'modules/xpider-bingmaps-cruiser-stability.js');
-            csChanged = true;
+          if (cs && Array.isArray(cs.js) && cs.js.includes('content.js')) {
+            if (!cs.js.includes('modules/xpider-cruiser-obstacle-escape.js')) {
+              const idxObs = cs.js.indexOf('content.js');
+              cs.js.splice(idxObs, 0, 'modules/xpider-cruiser-obstacle-escape.js');
+              csChanged = true;
+            }
+            if (!cs.js.includes('modules/xpider-bingmaps-cruiser-stability.js')) {
+              const idx = cs.js.indexOf('content.js');
+              cs.js.splice(idx, 0, 'modules/xpider-bingmaps-cruiser-stability.js');
+              csChanged = true;
+            }
           }
         }
         if (csChanged) {
@@ -362,11 +378,17 @@ function patchStagedSiblingExtension({
         }
       }
 
-      // 6a. Patch staged sidepanel.html with Manual Map Move Timeout + Session Export Filename UI
+      // 6a. Patch staged sidepanel.html with Manual Map Move Timeout + RC59 Obstacle Escape hint + Session Export Filename UI
       let spHtml = fs.readFileSync(spHtmlPath, 'utf8');
       if (spHtml.charCodeAt(0) === 0xFEFF) spHtml = spHtml.slice(1);
       // Strip legacy inline oninput on cruiserSkipK (our CSP-safe module wires it)
       spHtml = spHtml.replace(/\s+oninput="document\.getElementById\('cruiserSkipKVal'\)\.textContent=this\.value"/g, '');
+      if (!spHtml.includes('xpiderBingObstacleHint') && spHtml.includes('id="cruiserSkipK"')) {
+        spHtml = spHtml.replace(
+          /(<input[^>]*id="cruiserSkipK"[^>]*>)/,
+          '$1\n          <div id="xpiderBingObstacleHint" style="font-size: 9.5px; color: #94a3b8; margin-top: 4px; line-height: 1.35;">빈 구역 K회 연속 감지 → 동일방향 10회 돌파 → 리드 미감지 시 남쪽+방향반전 30회 이동 후 재탐색 (3사이클 실패 시 \'장애물 발견\' 팝업·일시정지)</div>'
+        );
+      }
       if (!spHtml.includes('xpiderMoveTimeoutControl')) {
         const startBtnAnchor = '<button id="startCruiserBtn"';
         if (!spHtml.includes(startBtnAnchor)) {
@@ -534,7 +556,7 @@ function patchStagedSiblingExtension({
           throw new Error(`BING_CONTENT_START_MSG_ANCHOR_MISMATCH: expected >=2, found ${msgMatches}`);
         }
         contentJs = contentJs.split(msgStartAnchor).join(
-          "else if (req.action === 'startCruiser') cruiser.start(req.range, req.stepSize || 9.0, req.speedMult || 1.0, req.emptySkipThreshold, req.runId, req.moveTimeoutMs);\n  else if (req.action === 'setCruiserMoveTimeout' && cruiser && typeof cruiser.setMoveTimeoutMs === 'function') cruiser.setMoveTimeoutMs(req.moveTimeoutMs);"
+          "else if (req.action === 'startCruiser') cruiser.start(req.range, req.stepSize || 9.0, req.speedMult || 1.0, req.emptySkipThreshold, req.runId, req.moveTimeoutMs);\n  else if (req.action === 'resumeCruiser' && typeof XpiderBingStability !== 'undefined') XpiderBingStability.resumeBingCruiserFromObstacle(cruiser, scraper, sendMessageSafe);\n  else if (req.action === 'setCruiserMoveTimeout' && cruiser && typeof cruiser.setMoveTimeoutMs === 'function') cruiser.setMoveTimeoutMs(req.moveTimeoutMs);"
         );
 
         const startSigAnchor = 'async start(range, stepSize, speedMult, emptySkipThreshold, externalRunId) {';
@@ -569,6 +591,11 @@ function patchStagedSiblingExtension({
             '        this.consecutiveWaitLoading = 0;',
             '        this.reloadRecoveryCount = 0;',
             '        this.lastReloadRecoveryAt = 0;',
+            '        this.paused = false;',
+            '        this.obstacleCtrl = null;',
+            '        if (typeof XpiderBingStability !== \'undefined\' && typeof XpiderBingStability.clearBingObstaclePause === \'function\') {',
+            '            try { XpiderBingStability.clearBingObstaclePause(this, sendMessageSafe); } catch (_) {}',
+            '        }',
             '        if (typeof XpiderBingStability !== \'undefined\' && typeof XpiderBingStability.captureBingSessionMeta === \'function\') {',
             '            try { XpiderBingStability.captureBingSessionMeta(document, window); } catch (_) {}',
             '        }',
@@ -761,7 +788,7 @@ function patchStagedSiblingExtension({
 
         const stopSigAnchor = "    stop(reason = 'STOPPED_BY_USER') {\r\n        const wasActive = this.active;";
         const stopSigAnchorLf = "    stop(reason = 'STOPPED_BY_USER') {\n        const wasActive = this.active;";
-        const stopClearInject = "    stop(reason = 'STOPPED_BY_USER') {\n        if (reason !== 'AUTO_RESUME_RELOAD' && typeof XpiderBingStability !== 'undefined') XpiderBingStability.clearAutoResumeCheckpoint();\n        const wasActive = this.active;";
+        const stopClearInject = "    stop(reason = 'STOPPED_BY_USER') {\n        if (typeof XpiderBingStability !== 'undefined' && typeof XpiderBingStability.clearBingObstaclePause === 'function') XpiderBingStability.clearBingObstaclePause(this, sendMessageSafe);\n        if (reason !== 'AUTO_RESUME_RELOAD' && typeof XpiderBingStability !== 'undefined') XpiderBingStability.clearAutoResumeCheckpoint();\n        const wasActive = this.active;";
         if (contentJs.includes(stopSigAnchor)) {
           contentJs = contentJs.replace(stopSigAnchor, stopClearInject);
           contentJsModified = true;
@@ -770,12 +797,48 @@ function patchStagedSiblingExtension({
           contentJsModified = true;
         }
 
+        // 7a. [RC59] Treat settled 0-card ocean/barren sectors WITHOUT gray skeleton as EMPTY_CONFIRMED and route
+        //     ALL EMPTY_CONFIRMED decisions through the 10-move / 30-move / 3-cycle Obstacle Escape engine!
+        const bingDecisionAnchor = "                const decision = this.scanline.evaluateStep(obs, Date.now());\r\n                this._diag(decision.action, decision.classification, { phase: 'INFO', reason: decision.reason });";
+        const bingDecisionAnchorLf = "                const decision = this.scanline.evaluateStep(obs, Date.now());\n                this._diag(decision.action, decision.classification, { phase: 'INFO', reason: decision.reason });";
+        const bingDecisionRc59 = [
+          '                if (!obs.isLoading && obs.moveConfirmed && obs.listingCount === 0 && !obs.explicitNoResults && !obs.listingContainerPresent && !(typeof XpiderBingStability !== \'undefined\' && XpiderBingStability.detectSkeletonStall(document))) {',
+          '                    obs.explicitNoResults = true;',
+          '                }',
+          '                const decision = this.scanline.evaluateStep(obs, Date.now());',
+          '                this._diag(decision.action, decision.classification, { phase: \'INFO\', reason: decision.reason });',
+          '                if (decision.classification === \'EMPTY_CONFIRMED\' && typeof XpiderBingStability !== \'undefined\' && typeof XpiderBingStability.handleBingEmptySector === \'function\') {',
+          '                    const _rc59Act = await XpiderBingStability.handleBingEmptySector({ cruiser: this, scraper, sendMessageSafe });',
+          '                    if (_rc59Act.action === \'BREAK_LOOP\') break;',
+          '                    if (_rc59Act.action === \'CONTINUE_LOOP\') continue;',
+          '                    if (_rc59Act.action === \'HARVEST_NOW\') { hasResults = true; }',
+          '                }'
+        ].join('\n');
+        if (contentJs.includes(bingDecisionAnchor)) {
+          contentJs = contentJs.replace(bingDecisionAnchor, bingDecisionRc59);
+          contentJsModified = true;
+        } else if (contentJs.includes(bingDecisionAnchorLf)) {
+          contentJs = contentJs.replace(bingDecisionAnchorLf, bingDecisionRc59);
+          contentJsModified = true;
+        }
+        // Guard the legacy ADVANCE_NEXT_SCANLINE / STOP_BOUND_REACHED blocks when RC59 already harvested leads
+        const bingAdvanceAnchor = "                if (decision.action === 'ADVANCE_NEXT_SCANLINE') {";
+        if (contentJs.includes(bingAdvanceAnchor)) {
+          contentJs = contentJs.replace(bingAdvanceAnchor, "                if (!hasResults && decision.action === 'ADVANCE_NEXT_SCANLINE') {");
+          contentJsModified = true;
+        }
+        const bingBoundAnchor = "                if (decision.action === 'STOP_BOUND_REACHED') {";
+        if (contentJs.includes(bingBoundAnchor)) {
+          contentJs = contentJs.replace(bingBoundAnchor, "                if (!hasResults && decision.action === 'STOP_BOUND_REACHED') {");
+          contentJsModified = true;
+        }
+
         // 7. Break infinite WAIT_LOADING zombie loop with staged refresh -> bounded SPA reload self-heal -> fail-closed halt
         const waitLoadingAnchor = "                // CONTINUE_ROW / WAIT_LOADING: keep scanning the current row\r\n                this.hud.update({ status: 'Empty (' + (decision.consecutiveEmptyConfirmed || 0) + '/' + (this.scanline.emptySkipThreshold) + '): Moving On' });\r\n                continue;";
         const waitLoadingAnchorLf = "                // CONTINUE_ROW / WAIT_LOADING: keep scanning the current row\n                this.hud.update({ status: 'Empty (' + (decision.consecutiveEmptyConfirmed || 0) + '/' + (this.scanline.emptySkipThreshold) + '): Moving On' });\n                continue;";
         const waitLoadingRecoveryBlock = [
-          '                // [RC52] Break infinite WAIT_LOADING skeleton-panel zombie loop with staged self-heal',
-          '                if (decision.action === \'WAIT_LOADING\' && typeof XpiderBingStability !== \'undefined\') {',
+          '                // [RC52/RC59] If RC59 obstacle escape just found leads (hasResults=true), fall straight through to harvest!',
+          '                if (!hasResults && decision.action === \'WAIT_LOADING\' && typeof XpiderBingStability !== \'undefined\') {',
           '                    this.consecutiveWaitLoading = (this.consecutiveWaitLoading || 0) + 1;',
           '                    const _skel = XpiderBingStability.detectSkeletonStall(document);',
           '                    const _rec = XpiderBingStability.decideWaitLoadingRecovery({',
@@ -832,9 +895,11 @@ function patchStagedSiblingExtension({
           '                        break;',
           '                    }',
           '                }',
-          '                // CONTINUE_ROW: keep scanning the current row',
-          '                this.hud.update({ status: \'Empty (\' + (decision.consecutiveEmptyConfirmed || 0) + \'/\' + (this.scanline.emptySkipThreshold) + \'): Moving On\' });',
-          '                continue;'
+          '                // CONTINUE_ROW: keep scanning the current row (skip only when still empty)',
+          '                if (!hasResults) {',
+          '                    this.hud.update({ status: \'Empty (\' + (decision.consecutiveEmptyConfirmed || 0) + \'/\' + (this.scanline.emptySkipThreshold) + \'): Moving On\' });',
+          '                    continue;',
+          '                }'
         ].join('\n');
         if (contentJs.includes(waitLoadingAnchor)) {
           contentJs = contentJs.replace(waitLoadingAnchor, waitLoadingRecoveryBlock);
@@ -844,12 +909,12 @@ function patchStagedSiblingExtension({
           contentJsModified = true;
         }
 
-        // 8. Reset consecutiveWaitLoading whenever results are found
+        // 8. Reset consecutiveWaitLoading & RC59 obstacle cycle streak whenever results are found
         const oceanResetAnchor = '            this.oceanCount = 0;';
         if (contentJs.includes(oceanResetAnchor)) {
           contentJs = contentJs.replace(
             oceanResetAnchor,
-            '            this.oceanCount = 0;\n            this.consecutiveWaitLoading = 0;\n            if (typeof XpiderBingStability !== \'undefined\') { try { XpiderBingStability.captureBingSessionMeta(document, window); } catch (_) {} }'
+            '            this.oceanCount = 0;\n            this.consecutiveWaitLoading = 0;\n            if (this.obstacleCtrl && typeof this.obstacleCtrl.onLeadsFound === \'function\') this.obstacleCtrl.onLeadsFound();\n            if (typeof XpiderBingStability !== \'undefined\') { try { XpiderBingStability.captureBingSessionMeta(document, window); } catch (_) {} }'
           );
           contentJsModified = true;
         }
@@ -885,6 +950,7 @@ function patchStagedSiblingExtension({
 
       bingMoveTimeoutInstalled = true;
       bingStabilityInstalled = contentJs.includes('RC52_STABILITY_PATCHED') && fs.existsSync(path.join(modulesDir, 'xpider-bingmaps-cruiser-stability.js'));
+      obstacleEscapeInstalled = contentJs.includes('handleBingEmptySector') && fs.existsSync(path.join(modulesDir, 'xpider-cruiser-obstacle-escape.js'));
     }
   }
 
@@ -909,6 +975,13 @@ function patchStagedSiblingExtension({
       if (!fs.existsSync(gmapsNetTapSourcePath)) {
         throw new Error(`GMAPS_NET_TAP_SOURCE_NOT_FOUND: ${gmapsNetTapSourcePath}`);
       }
+      if (!fs.existsSync(obstacleEscapeSourcePath)) {
+        throw new Error(`OBSTACLE_ESCAPE_SOURCE_NOT_FOUND: ${obstacleEscapeSourcePath}`);
+      }
+
+      const gObsEscCode = fs.readFileSync(obstacleEscapeSourcePath, 'utf8');
+      new vm.Script(gObsEscCode, { filename: 'xpider-cruiser-obstacle-escape.js' });
+      fs.writeFileSync(path.join(modulesDir, 'xpider-cruiser-obstacle-escape.js'), gObsEscCode, 'utf8');
 
       const engineCode = fs.readFileSync(gmapsCruiserEngineSourcePath, 'utf8');
       new vm.Script(engineCode, { filename: 'xpider-gmaps-cruiser-engine.js' });
@@ -922,13 +995,18 @@ function patchStagedSiblingExtension({
       new vm.Script(netTapCode, { filename: 'xpider-gmaps-network-tap.js' });
       fs.writeFileSync(path.join(modulesDir, 'xpider-gmaps-network-tap.js'), netTapCode, 'utf8');
 
-      // 7a. Prepend modules/xpider-gmaps-cruiser-engine.js before content.js AND register MAIN-world document_start network tap
+      // 7a. Prepend modules/xpider-cruiser-obstacle-escape.js + modules/xpider-gmaps-cruiser-engine.js before content.js AND register MAIN-world document_start network tap
       if (Array.isArray(manifest.content_scripts)) {
         let gCsChanged = false;
         let firstMapsMatches = null;
         for (const cs of manifest.content_scripts) {
           if (cs && Array.isArray(cs.js) && cs.js.includes('content.js')) {
             if (!firstMapsMatches && Array.isArray(cs.matches)) firstMapsMatches = cs.matches.slice();
+            if (!cs.js.includes('modules/xpider-cruiser-obstacle-escape.js')) {
+              const idxObs = cs.js.indexOf('content.js');
+              cs.js.splice(idxObs, 0, 'modules/xpider-cruiser-obstacle-escape.js');
+              gCsChanged = true;
+            }
             if (!cs.js.includes('modules/xpider-gmaps-cruiser-engine.js')) {
               const idx = cs.js.indexOf('content.js');
               cs.js.splice(idx, 0, 'modules/xpider-gmaps-cruiser-engine.js');
@@ -992,8 +1070,8 @@ function patchStagedSiblingExtension({
           '            <span id="cruiserEmptySkipVal" class="range-badge">3</span>',
           '          </div>',
           '          <input type="range" id="cruiserEmptySkip" min="2" max="5" step="1" value="3" class="modern-slider">',
-          '          <div style="font-size: 9.5px; color: #94a3b8; margin-top: 4px; line-height: 1.3;">',
-          '            바다·강·산 등 빈 구역 K회 연속 감지 시 다음 탐색 라인(남쪽+방향반전)으로 자동 이동 (2~5회)',
+          '          <div style="font-size: 9.5px; color: #94a3b8; margin-top: 4px; line-height: 1.35;">',
+          '            빈 구역 K회 연속 감지 → 동일방향 10회 돌파 → 리드 미감지 시 남쪽+방향반전 30회 이동 후 재탐색 (3사이클 실패 시 \'장애물 발견\' 팝업·일시정지)',
           '          </div>',
           '        </div>',
           '',
@@ -1066,6 +1144,18 @@ function patchStagedSiblingExtension({
               "            safeSendMessage({ action: 'startScraping' });"
             ].join('\n')
           );
+          gSpJsModified = true;
+        }
+
+        // [RC59] Prevent partial cruiserUpdate payloads from overwriting COVERED with 0.00 Mi or PATTERN with Zig-Zag
+        const gDirOverwriteAnchor = "if (cruiserDir) cruiserDir.innerText = data.direction || 'Zig-Zag';";
+        if (gSpJs.includes(gDirOverwriteAnchor)) {
+          gSpJs = gSpJs.replace(gDirOverwriteAnchor, "if (cruiserDir && data.direction) cruiserDir.innerText = data.direction;");
+          gSpJsModified = true;
+        }
+        const gDistOverwriteAnchor = "if (cruiserDist) cruiserDist.innerText = `${(data.distance || 0).toFixed ? (data.distance || 0).toFixed(2) : 0} Mi`;";
+        if (gSpJs.includes(gDistOverwriteAnchor)) {
+          gSpJs = gSpJs.replace(gDistOverwriteAnchor, "if (cruiserDist && data.distance !== undefined && Number.isFinite(Number(data.distance))) cruiserDist.innerText = `${Number(data.distance).toFixed(2)} Mi`;");
           gSpJsModified = true;
         }
 
@@ -1160,6 +1250,7 @@ function patchStagedSiblingExtension({
       }
 
       gmapsEngineInstalled = gContentJs.includes('RC55_GMAPS_ENGINE_ATTACHED') && fs.existsSync(path.join(modulesDir, 'xpider-gmaps-cruiser-engine.js'));
+      obstacleEscapeInstalled = fs.existsSync(path.join(modulesDir, 'xpider-cruiser-obstacle-escape.js'));
     }
   }
 
@@ -1182,7 +1273,8 @@ function patchStagedSiblingExtension({
     bingSessionExportInstalled,
     gmapsEngineInstalled,
     gmapsSessionExportInstalled,
-    gmapsNetTapInstalled
+    gmapsNetTapInstalled,
+    obstacleEscapeInstalled
   };
 }
 
@@ -1195,8 +1287,8 @@ if (require.main === module) {
   const role = getArg('--role');
   const src = getArg('--source');
   const dst = getArg('--target');
-  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc58';
-  const rcLabel = getArg('--rc-label') || 'RC58';
+  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc59';
+  const rcLabel = getArg('--rc-label') || 'RC59';
   const commitShort = getArg('--commit-short') || '';
   const enforceMinVersion = args.includes('--enforce-min-version');
   try {
@@ -1209,7 +1301,7 @@ if (require.main === module) {
       commitShort,
       enforceMinVersion
     });
-    console.log(`SIBLING_PATCHED role=${res.role} id=${res.extensionId} ver=${res.version} peers=${res.peerCount} versionBar=${res.versionBarInjected}(${res.versionBarScriptSrc}) bingMoveTimeout=${res.bingMoveTimeoutInstalled} bingStability=${res.bingStabilityInstalled} bingSessionExport=${res.bingSessionExportInstalled} gmapsEngine=${res.gmapsEngineInstalled} gmapsSessionExport=${res.gmapsSessionExportInstalled} gmapsNetTap=${res.gmapsNetTapInstalled}`);
+    console.log(`SIBLING_PATCHED role=${res.role} id=${res.extensionId} ver=${res.version} peers=${res.peerCount} versionBar=${res.versionBarInjected}(${res.versionBarScriptSrc}) bingMoveTimeout=${res.bingMoveTimeoutInstalled} bingStability=${res.bingStabilityInstalled} bingSessionExport=${res.bingSessionExportInstalled} gmapsEngine=${res.gmapsEngineInstalled} gmapsSessionExport=${res.gmapsSessionExportInstalled} gmapsNetTap=${res.gmapsNetTapInstalled} obstacleEscape=${res.obstacleEscapeInstalled}`);
     process.exit(0);
   } catch (err) {
     console.error(`[SIBLING_PATCH_ERROR] ${err.message}`);

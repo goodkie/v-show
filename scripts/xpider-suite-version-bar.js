@@ -287,6 +287,135 @@
       }
 
       notifyGuard({ action: 'XPIDER_CRUISER_TAB_GUARD_GET_STATUS' });
+
+      // [RC59] Side Panel "⚠️ 장애물 발견" Pause Popup Card (GMaps & BingMaps synced with map-page modal)
+      const obsCard = document.createElement('div');
+      obsCard.id = 'xpider-sidepanel-obstacle-popup';
+      obsCard.setAttribute('role', 'alert');
+      obsCard.style.display = 'none';
+      obsCard.style.marginTop = '7px';
+      obsCard.style.padding = '9px 10px';
+      obsCard.style.borderRadius = '8px';
+      obsCard.style.background = 'linear-gradient(135deg, rgba(120, 53, 15, 0.92), rgba(69, 26, 3, 0.94))';
+      obsCard.style.border = '1.5px solid #f59e0b';
+      obsCard.style.color = '#fef3c7';
+      obsCard.style.fontSize = '11px';
+      obsCard.style.lineHeight = '1.45';
+
+      const obsTitle = document.createElement('div');
+      obsTitle.style.fontWeight = '800';
+      obsTitle.style.fontSize = '12px';
+      obsTitle.style.color = '#fde68a';
+      obsTitle.style.marginBottom = '4px';
+      obsTitle.textContent = '⚠️ 장애물 발견 — 탐색 일시 정지';
+
+      const obsBody = document.createElement('div');
+      obsBody.id = 'xpider-sidepanel-obstacle-msg';
+      obsBody.style.marginBottom = '7px';
+      obsBody.style.whiteSpace = 'pre-wrap';
+      obsBody.textContent = '3회 연속 회피 탐색에서 리드를 찾지 못해 탐색을 일시 정지했습니다. 지도를 새 지역으로 이동한 뒤 [▶ 탐색 재개]를 누르세요.';
+
+      const obsBtnRow = document.createElement('div');
+      obsBtnRow.style.display = 'flex';
+      obsBtnRow.style.gap = '6px';
+      obsBtnRow.style.flexWrap = 'wrap';
+
+      const obsResumeBtn = document.createElement('button');
+      obsResumeBtn.id = 'xpider-sidepanel-obstacle-resume-btn';
+      obsResumeBtn.type = 'button';
+      obsResumeBtn.textContent = '▶ 탐색 재개';
+      obsResumeBtn.style.background = 'linear-gradient(135deg, #059669, #10b981)';
+      obsResumeBtn.style.color = '#ffffff';
+      obsResumeBtn.style.border = '1px solid rgba(110, 231, 183, 0.75)';
+      obsResumeBtn.style.borderRadius = '6px';
+      obsResumeBtn.style.padding = '4px 10px';
+      obsResumeBtn.style.fontSize = '11px';
+      obsResumeBtn.style.fontWeight = '800';
+      obsResumeBtn.style.cursor = 'pointer';
+
+      const obsStopBtn = document.createElement('button');
+      obsStopBtn.id = 'xpider-sidepanel-obstacle-stop-btn';
+      obsStopBtn.type = 'button';
+      obsStopBtn.textContent = '⏹ 탐색 종료';
+      obsStopBtn.style.background = 'rgba(153, 27, 27, 0.72)';
+      obsStopBtn.style.color = '#fecaca';
+      obsStopBtn.style.border = '1px solid rgba(248, 113, 113, 0.6)';
+      obsStopBtn.style.borderRadius = '6px';
+      obsStopBtn.style.padding = '4px 9px';
+      obsStopBtn.style.fontSize = '11px';
+      obsStopBtn.style.fontWeight = '700';
+      obsStopBtn.style.cursor = 'pointer';
+
+      obsBtnRow.appendChild(obsResumeBtn);
+      obsBtnRow.appendChild(obsStopBtn);
+      obsCard.appendChild(obsTitle);
+      obsCard.appendChild(obsBody);
+      obsCard.appendChild(obsBtnRow);
+      root.appendChild(obsCard);
+
+      const dispatchToActiveMapTab = (actionName) => {
+        try {
+          if (chrome && chrome.tabs && typeof chrome.tabs.query === 'function') {
+            chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+              const t = tabs && tabs[0];
+              if (t && t.id && chrome.tabs.sendMessage) {
+                chrome.tabs.sendMessage(t.id, { action: actionName }, () => { void (chrome.runtime && chrome.runtime.lastError); });
+              }
+            });
+          }
+        } catch (_) {}
+        try {
+          window.postMessage({
+            type: 'XPIDER_INVOKE',
+            channel: 'xpider-ext-send-message',
+            args: { tabId: 999999, message: { action: actionName } }
+          }, '*');
+        } catch (_) {}
+      };
+
+      obsResumeBtn.addEventListener('click', () => {
+        obsCard.style.display = 'none';
+        dispatchToActiveMapTab('resumeCruiser');
+      });
+      obsStopBtn.addEventListener('click', () => {
+        obsCard.style.display = 'none';
+        dispatchToActiveMapTab('stopCruiser');
+      });
+
+      const handleCruiserObstaclePayload = (d) => {
+        if (!d || typeof d !== 'object') return;
+        if (d.obstaclePaused === true) {
+          if (d.obstacleTitle) obsTitle.textContent = `${String(d.obstacleTitle)} — 탐색 일시 정지`;
+          if (d.obstacleMessage) {
+            obsBody.textContent = `${String(d.obstacleMessage)}\n• 수집된 리드(${Number(d.newLeads) || 0}건) 보존됨 — 지도를 이동한 뒤 [▶ 탐색 재개]를 누르세요.`;
+          }
+          obsCard.style.display = 'block';
+        } else if (d.obstaclePaused === false || d.finished === true) {
+          obsCard.style.display = 'none';
+        }
+      };
+
+      if (chrome.runtime.onMessage && typeof chrome.runtime.onMessage.addListener === 'function') {
+        chrome.runtime.onMessage.addListener((msg) => {
+          if (msg && msg.action === 'cruiserUpdate' && msg.data) {
+            handleCruiserObstaclePayload(msg.data);
+          } else if (msg && msg.action === 'cruiserStopped') {
+            obsCard.style.display = 'none';
+          }
+        });
+      }
+      window.addEventListener('message', (ev) => {
+        if (!ev || !ev.data) return;
+        if (ev.data.type === 'XPIDER_INVOKE' && ev.data.channel === 'xpider-ext-send-message') {
+          const act = ev.data.args && ev.data.args.message && ev.data.args.message.action;
+          if (act === 'startCruiser' || act === 'stopCruiser' || act === 'resumeCruiser') {
+            obsCard.style.display = 'none';
+          }
+        }
+        if (ev.data.action === 'cruiserUpdate' && ev.data.data) {
+          handleCruiserObstaclePayload(ev.data.data);
+        }
+      });
     }
 
     const panel = document.createElement('div');

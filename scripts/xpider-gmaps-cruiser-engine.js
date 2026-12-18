@@ -45,6 +45,7 @@
   const SEARCH_AREA_TEXT_RE = /search\s+this\s+area|redo\s+search|이\s*지역\s*검색|현\s*지도에서\s*검색|이\s*지역에서.*검색|rechercher\s+dans\s+cette\s+zone|in\s+diesem\s+bereich\s+suchen|buscar\s+en\s+esta\s+zona|このエリアを検索/i;
   const AUTO_UPDATE_CHECKBOX_RE = /update\s+results\s+when\s+map\s+moves|지도를\s*움직이면\s*결과\s*업데이트|지도를\s*이동할\s*때\s*결과\s*업데이트|지도\s*이동\s*시\s*자동\s*검색/i;
   const NO_RESULTS_TEXT_RE = /no\s+results\s+found|google\s+maps\s+can['’]t\s+find|no\s+places\s+found|zoom\s+out\s+to\s+see|try\s+zooming\s+out|결과를\s*찾을\s*수\s*없|검색\s*결과가\s*없|검색결과가\s*없|결과가\s*없|이\s*지역에.*결과.*없|축소하여.*결과|aucun\s+r[eé]sultat|keine\s+ergebnisse|no\s+hay\s+resultados|検索結果が見つかりません/i;
+  const OCEAN_HOME_EMPTY_RE = /표시할\s*교통\s*정보\s*없음|no\s+traffic\s+information|no\s+traffic\s+info|nothing\s+here\s+yet/i;
   const CAPTCHA_OR_BLOCK_RE = /unusual\s+traffic|our\s+systems\s+have\s+detected|are\s+you\s+a\s+robot|verify\s+you\s+are\s+human|비정상적인\s*트래픽|로봇이\s*아닙니다/i;
   const DETAIL_BACK_OR_CLOSE_RE = /^(back|back\s+to\s+results|close|뒤로|결과로\s*돌아가기|검색결과로\s*돌아가기|닫기)$/i;
   const CARD_SELECTORS = [
@@ -449,6 +450,7 @@
     }
 
     const explicitNoResults = NO_RESULTS_TEXT_RE.test(sidebarText);
+    const oceanHomeEmpty = OCEAN_HOME_EMPTY_RE.test(bodyText.slice(0, 3000));
     const listingCount = cards.length;
     const listingContainerPresent = Boolean(feed || sidebarMain);
 
@@ -478,6 +480,10 @@
     } catch (_) {}
 
     const searchBtnStillUnclicked = Boolean(unclickedSearchBtn && ctx.searchTriggered === false && listingCount === 0 && !explicitNoResults);
+    const settledNow = !isLoading && !searchBtnStillUnclicked;
+    // [RC59] Over open ocean, Google Maps often unmounts div[role="feed"] and shows the home/recent card ("이 지역 / 표시할 교통 정보 없음").
+    // Treat settled 0-card viewports with oceanHomeEmpty or postSettleEmpty=true as EMPTY_CONFIRMED so Empty-Sector Skip NEVER stalls!
+    const oceanOrEmptySettled = Boolean(settledNow && listingCount === 0 && (oceanHomeEmpty || ctx.postSettleEmpty === true));
 
     return {
       moveConfirmed,
@@ -487,10 +493,11 @@
       authBlocked: Boolean(ctx.authBlocked),
       mapError: Boolean(ctx.mapError),
       isLoading: isLoading || searchBtnStillUnclicked,
-      settled: !isLoading && !searchBtnStillUnclicked,
+      settled: settledNow,
       listingCount: autoZoomedOutBarren ? 0 : listingCount,
       listingContainerPresent,
       explicitNoResults: explicitNoResults || autoZoomedOutBarren,
+      oceanOrEmptySettled,
       autoZoomedOutBarren
     };
   }
@@ -516,13 +523,13 @@
     if (count > 0 && !obs.explicitNoResults) {
       return { classification: 'HAS_RESULTS', contributesToEmptySkip: false, reason: 'LISTINGS_FOUND' };
     }
-    if (obs.explicitNoResults || obs.listingContainerPresent) {
+    if (obs.explicitNoResults || obs.listingContainerPresent || obs.oceanOrEmptySettled) {
       return {
         classification: 'EMPTY_CONFIRMED',
         contributesToEmptySkip: true,
         reason: obs.autoZoomedOutBarren
           ? 'GEOGRAPHIC_BARREN_AUTO_ZOOM_OUT'
-          : (obs.explicitNoResults ? 'EMPTY_SECTOR_RUN' : 'GEOGRAPHIC_BARREN_UNCERTAIN')
+          : (obs.explicitNoResults ? 'EMPTY_SECTOR_RUN' : (obs.oceanOrEmptySettled && !obs.listingContainerPresent ? 'OCEAN_OR_EMPTY_NO_FEED' : 'GEOGRAPHIC_BARREN_UNCERTAIN'))
       };
     }
     return { classification: 'LOADING', contributesToEmptySkip: false, reason: 'LISTING_CONTAINER_UNMOUNTED' };
@@ -1101,7 +1108,14 @@
       if (newCount > 0) {
         captureGmapsSessionMeta(document, window, cruiser.searchQuery);
         console.log(`[SCRAPER-RC57] +${newCount} new leads (session total: ${this.totalLeads}, netCache: ${netCache.size()})`);
-        sendToXpider({ action: 'cruiserUpdate', data: { newLeads: this.totalLeads } });
+        const curDirLabel = cruiser && cruiser.direction < 0 ? 'WEST' : 'EAST';
+        sendToXpider({
+          action: 'cruiserUpdate',
+          data: {
+            newLeads: this.totalLeads,
+            ...(cruiser && cruiser.active ? { distance: cruiser.dist || 0, direction: curDirLabel } : {})
+          }
+        });
       }
       if (previewFetchQueue.length > 0 && !previewDraining) {
         setTimeout(() => {
@@ -1246,10 +1260,144 @@
       }
     };
 
-    // 6. Upgrade MapCruiser with ScanlineController (Empty-Sector Skip), proper serpentine flips, & guaranteed lead capture
+    // 6. Upgrade MapCruiser with RC59 3-Cycle Obstacle Escape (10 same-dir -> 30 next-line -> 3-cycle pause + popup)
+    const getObstacleApi = () => {
+      if (typeof globalThis !== 'undefined' && globalThis.XpiderObstacleEscape) return globalThis.XpiderObstacleEscape;
+      if (typeof window !== 'undefined' && window.XpiderObstacleEscape) return window.XpiderObstacleEscape;
+      return null;
+    };
+
+    const origCruiserStop = typeof cruiser.stop === 'function' ? cruiser.stop.bind(cruiser) : () => { cruiser.active = false; };
+    cruiser.stop = function () {
+      this.paused = false;
+      const obsApi = getObstacleApi();
+      if (obsApi && typeof obsApi.dismissObstaclePopupModal === 'function') {
+        obsApi.dismissObstaclePopupModal(document);
+      }
+      if (typeof this._resolveObstaclePause === 'function') {
+        const r = this._resolveObstaclePause;
+        this._resolveObstaclePause = null;
+        try { r('STOP'); } catch (_) {}
+      }
+      sendToXpider({ action: 'cruiserUpdate', data: { obstaclePaused: false } });
+      return origCruiserStop();
+    };
+
+    cruiser.resumeFromObstacle = function () {
+      if (!this.paused) return false;
+      this.paused = false;
+      const obsApi = getObstacleApi();
+      if (obsApi && typeof obsApi.dismissObstaclePopupModal === 'function') {
+        obsApi.dismissObstaclePopupModal(document);
+      }
+      if (this.obstacleCtrl && typeof this.obstacleCtrl.onResumedFromObstacle === 'function') {
+        this.obstacleCtrl.onResumedFromObstacle();
+      }
+      this.noResStreak = 0;
+      const freshQ = getActiveSearchQuery(document, window);
+      if (freshQ) this.searchQuery = freshQ;
+      sendToXpider({
+        action: 'cruiserUpdate',
+        data: {
+          obstaclePaused: false,
+          direction: this.direction > 0 ? 'EAST' : 'WEST',
+          distance: this.dist || 0,
+          newLeads: scraper?.totalLeads ?? 0,
+          status: `▶ 탐색 재개 (${this.direction > 0 ? 'EAST' : 'WEST'})`
+        }
+      });
+      if (typeof this._resolveObstaclePause === 'function') {
+        const r = this._resolveObstaclePause;
+        this._resolveObstaclePause = null;
+        try { r('RESUME'); } catch (_) {}
+      }
+      return true;
+    };
+
+    cruiser._pauseForObstacle = async function (info = {}) {
+      this.paused = true;
+      const obsApi = getObstacleApi();
+      const dirLabel = this.direction > 0 ? 'EAST' : 'WEST';
+      const failedCycles = Number(info.failedCycles) || 3;
+      const maxCycles = Number(info.maxCycles) || 3;
+      const totalLeads = scraper?.totalLeads ?? 0;
+
+      this.hud.update({
+        status: `⚠️ 장애물 발견 — 일시 정지 (${failedCycles}/${maxCycles})`,
+        direction: dirLabel,
+        distance: this.dist,
+        newLeads: totalLeads,
+        streak: `장애물 ${failedCycles}/${maxCycles}`
+      });
+      diagLog('CRUISER', 'OBSTACLE_DETECTED_PAUSED', {
+        failedCycles,
+        maxCycles,
+        threshold: this.emptySkipThreshold,
+        totalLeads,
+        dist: this.dist
+      });
+      sendToXpider({
+        action: 'cruiserUpdate',
+        data: {
+          obstaclePaused: true,
+          obstacleTitle: '⚠️ 장애물 발견',
+          obstacleMessage: `빈 구역(${this.emptySkipThreshold}회) → 동일방향 10회 → 남쪽+방향반전 30회 회피 탐색을 ${failedCycles}회 연속 시도했으나 리드를 찾지 못해 일시 정지했습니다.`,
+          failedCycles,
+          maxCycles,
+          direction: dirLabel,
+          distance: this.dist,
+          newLeads: totalLeads,
+          status: '⚠️ 장애물 발견 — 일시 정지'
+        }
+      });
+
+      const decision = await new Promise((resolve) => {
+        this._resolveObstaclePause = resolve;
+        if (obsApi && typeof obsApi.showObstaclePopupModal === 'function') {
+          obsApi.showObstaclePopupModal(document, {
+            appName: 'GMaps Business Finder',
+            failedCycles,
+            maxCycles,
+            emptySkipThreshold: this.emptySkipThreshold,
+            sameDirMoves: 10,
+            nextLineMoves: 30,
+            totalLeads,
+            onResume: () => this.resumeFromObstacle(),
+            onStop: () => this.stop()
+          });
+        }
+      });
+      return decision;
+    };
+
+    // Listen for Side Panel [▶ 탐색 재개] command (chrome.runtime + XPIDER bridge)
+    if (!cruiser._rc59ResumeListenerBound) {
+      cruiser._rc59ResumeListenerBound = true;
+      try {
+        if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage && typeof chrome.runtime.onMessage.addListener === 'function') {
+          chrome.runtime.onMessage.addListener((req) => {
+            if (req && req.action === 'resumeCruiser') {
+              cruiser.resumeFromObstacle();
+            }
+          });
+        }
+      } catch (_) {}
+      try {
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('message', (ev) => {
+            if (ev && ev.data && ev.data.type === 'XPIDER_CONTENT_MSG' && ev.data.message && ev.data.message.action === 'resumeCruiser') {
+              cruiser.resumeFromObstacle();
+            }
+          });
+        }
+      } catch (_) {}
+    }
+
     cruiser.start = function (config = {}) {
       if (this.active) return;
       this.active = true;
+      this.paused = false;
+      this._resolveObstaclePause = null;
       this.stepSize = Math.max(0.5, Number(config.stepSize) || 5.0);
       this.range = Math.max(this.stepSize, Number(config.range) || 25);
       this.speedMult = Math.max(0.1, Number(config.speedMult) || 0.3);
@@ -1266,6 +1414,32 @@
         stepSizeMiles: this.stepSize,
         rangeMiles: this.range
       });
+      const obsApi = getObstacleApi();
+      this.obstacleCtrl = (obsApi && typeof obsApi.createObstacleEscapeController === 'function')
+        ? obsApi.createObstacleEscapeController({
+          emptySkipThreshold: this.emptySkipThreshold,
+          sameDirMoves: 10,
+          nextLineMoves: 30,
+          maxCycles: 3
+        })
+        : null;
+      if (obsApi && typeof obsApi.dismissObstaclePopupModal === 'function') {
+        obsApi.dismissObstaclePopupModal(document);
+      }
+
+      // [RC59] If searchbox was already cleared over ocean when cruiser starts, recover cached query from storage!
+      if (!this.searchQuery) {
+        try {
+          if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && typeof chrome.storage.local.get === 'function') {
+            chrome.storage.local.get([SESSION_META_KEY], (res) => {
+              const cached = res && res[SESSION_META_KEY];
+              if (!this.searchQuery && cached && (cached.query || cached.rawQuery)) {
+                this.searchQuery = String(cached.query || cached.rawQuery).trim();
+              }
+            });
+          }
+        } catch (_) {}
+      }
 
       captureGmapsSessionMeta(document, window, this.searchQuery);
       try {
@@ -1283,11 +1457,14 @@
         streak: `0/${this.emptySkipThreshold}`
       });
 
-      diagLog('CRUISER', 'CRUISER_START_RC55', {
+      diagLog('CRUISER', 'CRUISER_START_RC59', {
         range: this.range,
         stepSize: this.stepSize,
         speedMult: this.speedMult,
         emptySkipThreshold: this.emptySkipThreshold,
+        sameDirMoves: 10,
+        nextLineMoves: 30,
+        maxObstacleCycles: 3,
         rowWidthSteps: this.scanline.rowWidthSteps,
         query: this.searchQuery || '(none)'
       });
@@ -1308,8 +1485,115 @@
       return res || { moved: false, method: 'retry_failed' };
     };
 
+    // [RC59] Snappy canvas drag for 10-step & 30-step consecutive obstacle-escape moves (falls back to _panWithRetry if needed)
+    cruiser._panFastEscape = async function (mode, cruiserDir) {
+      const before = parseMapCoordsFromUrl(window.location.href);
+      const canvas = typeof this._getMapCanvas === 'function' ? this._getMapCanvas() : null;
+      if (canvas) {
+        try {
+          const rect = canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : { left: 450, top: 80, width: 800, height: 600 };
+          const startX = Math.round(rect.left + Math.max(rect.width * 0.62, 120));
+          const startY = Math.round(rect.top + rect.height * 0.50);
+          const isSouth = (mode === 'SOUTH' || mode === 'REVERSE_SOUTH');
+          const dragDistX = isSouth ? 0 : Math.round((cruiserDir > 0 ? -1 : 1) * Math.min(rect.width * 0.45, 420));
+          const dragDistY = isSouth ? -Math.round(Math.min(rect.height * 0.45, 340)) : 0;
+          const fire = (pType, mType, x, y, buttons) => {
+            try {
+              if (typeof PointerEvent === 'function') {
+                canvas.dispatchEvent(new PointerEvent(pType, {
+                  bubbles: true, cancelable: true, view: window,
+                  clientX: x, clientY: y, button: 0, buttons,
+                  pointerId: 1, pointerType: 'mouse', isPrimary: true
+                }));
+              }
+            } catch (_) {}
+            try {
+              canvas.dispatchEvent(new MouseEvent(mType, {
+                bubbles: true, cancelable: true, view: window,
+                clientX: x, clientY: y, button: 0, buttons
+              }));
+            } catch (_) {}
+          };
+          fire('pointerdown', 'mousedown', startX, startY, 1);
+          const steps = 10;
+          for (let s = 1; s <= steps && this.active; s++) {
+            const ratio = s / steps;
+            fire('pointermove', 'mousemove', Math.round(startX + dragDistX * ratio), Math.round(startY + dragDistY * ratio), 1);
+            await sleep(16);
+          }
+          fire('pointerup', 'mouseup', startX + dragDistX, startY + dragDistY, 0);
+          await sleep(320);
+          const after = parseMapCoordsFromUrl(window.location.href);
+          if (before && after && (Math.abs(before.lat - after.lat) > 1e-5 || Math.abs(before.lng - after.lng) > 1e-5)) {
+            return { moved: true, method: 'fast_canvas_drag' };
+          }
+        } catch (_) {}
+      }
+      return await this._panWithRetry(mode, cruiserDir);
+    };
+
+    cruiser._searchAndObserveViewport = async function (beforeCoords, beforeSigs, moveConfirmed, moveError) {
+      this.hud.update({ status: 'SEARCHING AREA...' });
+      // Keep non-empty searchQuery up to date whenever search box has text
+      const liveQ = getActiveSearchQuery(document, window);
+      if (liveQ) this.searchQuery = liveQ;
+
+      let searchTriggered = await scraper.forceSearchThisArea({
+        allowSearchBoxFallback: false,
+        fallbackQuery: this.searchQuery
+      });
+      if (!searchTriggered) {
+        await sleep(800);
+        if (!this.active) return { aborted: true };
+        searchTriggered = await scraper.forceSearchThisArea({
+          allowSearchBoxFallback: true,
+          fallbackQuery: this.searchQuery
+        });
+      }
+
+      await sleep(1800);
+      if (!this.active) return { aborted: true };
+
+      const afterSigs = snapshotVisibleCardSignatures(document);
+      if (beforeSigs.length > 0 && areCardSignaturesIdentical(beforeSigs, afterSigs)) {
+        diagLog('CRUISER', 'STALE_FEED_DETECTED_RETRY', { cardCount: afterSigs.length });
+        this.hud.update({ status: '🔄 REFRESHING LIST...' });
+        const retryTriggered = await scraper.forceSearchThisArea({
+          allowSearchBoxFallback: true,
+          aggressive: true,
+          fallbackQuery: this.searchQuery
+        });
+        if (retryTriggered) {
+          searchTriggered = true;
+          await sleep(2200);
+          if (!this.active) return { aborted: true };
+        }
+      }
+
+      const makeObs = (postSettleEmpty) => observeGmapsViewport(document, window, {
+        moveConfirmed,
+        moveError,
+        beforeZoom: beforeCoords ? beforeCoords.zoom : null,
+        searchTriggered,
+        postSettleEmpty,
+        freshCardsInSector: Math.max(0, snapshotVisibleCardSignatures(document).filter((s) => !scraper.processedIds.has(s)).length)
+      });
+
+      let obs = makeObs(false);
+      for (let w = 0; w < 5 && obs.isLoading && this.active; w++) {
+        await sleep(750);
+        obs = makeObs(w >= 3);
+      }
+      if (!this.active) return { aborted: true };
+      // Final settled check: if 0 cards and no visible spinner after settle retries, mark postSettleEmpty=true
+      if (!obs.isLoading && obs.listingCount === 0 && !obs.listingContainerPresent && !obs.explicitNoResults) {
+        obs = makeObs(true);
+      }
+      return { aborted: false, obs, cls: classifyViewportState(obs) };
+    };
+
     cruiser._loop = async function () {
-      console.log(`[CRUISER-RC55] Starting serpentine loop (K=${this.emptySkipThreshold}, rowWidth=${this.scanline.rowWidthSteps})...`);
+      console.log(`[CRUISER-RC59] Starting serpentine + 3-cycle obstacle-escape loop (K=${this.emptySkipThreshold}, 10-same -> 30-nextline x3)...`);
       let isFirstSector = true;
       let consecutiveMoveFailures = 0;
 
@@ -1335,7 +1619,7 @@
             this.totalLines++;
             this.direction = cp.dirX;
             const turnDir = this.direction > 0 ? 'EAST' : 'WEST';
-            this.hud.update({ status: `⬇ NEXT LINE (${turnDir})`, direction: turnDir, streak: `0/${this.emptySkipThreshold}` });
+            this.hud.update({ status: `⬇ NEXT LINE (${turnDir})`, direction: turnDir, distance: this.dist, streak: `0/${this.emptySkipThreshold}` });
             diagLog('CRUISER', 'ROW_END_TURN_SOUTH', { row: cp.rowIndex, newDirection: turnDir });
             sendToXpider({ action: 'cruiserUpdate', data: { direction: turnDir, distance: this.dist, newLeads: scraper.totalLeads, status: `Next line (${turnDir})` } });
             const southPan = await this._panWithRetry('REVERSE_SOUTH', this.direction);
@@ -1352,7 +1636,7 @@
             this.dist += this.stepSize;
             this.lineSteps++;
             const dirLabel = this.direction > 0 ? 'EAST' : 'WEST';
-            this.hud.update({ status: `MOVING ${dirLabel}...`, direction: dirLabel });
+            this.hud.update({ status: `MOVING ${dirLabel}...`, direction: dirLabel, distance: this.dist });
             const pan = await this._panWithRetry('HORIZONTAL', this.direction);
             if (!this.active) break;
             moveConfirmed = Boolean(pan && pan.moved);
@@ -1373,148 +1657,166 @@
           consecutiveMoveFailures = 0;
 
           // Wait for Google Maps to settle tiles and render "Search this area"
-          await sleep(900);
+          await sleep(800);
           if (!this.active) break;
 
-          // Trigger area search for the newly moved viewport
-          this.hud.update({ status: 'SEARCHING AREA...' });
-          let searchTriggered = await scraper.forceSearchThisArea({
-            allowSearchBoxFallback: false,
-            fallbackQuery: this.searchQuery
-          });
-          if (!searchTriggered) {
-            await sleep(900);
-            if (!this.active) break;
-            searchTriggered = await scraper.forceSearchThisArea({
-              allowSearchBoxFallback: true,
-              fallbackQuery: this.searchQuery
-            });
-          }
+          const checked = await this._searchAndObserveViewport(beforeCoords, beforeSigs, moveConfirmed, moveError);
+          if (!this.active || checked.aborted) break;
 
-          // Wait for search results to load & settle
-          await sleep(2000);
-          if (!this.active) break;
+          const cls = checked.cls;
 
-          // Anti-stale check: if feed cards are 100% identical to pre-move sector, force one aggressive refresh!
-          const afterSigs = snapshotVisibleCardSignatures(document);
-          if (beforeSigs.length > 0 && areCardSignaturesIdentical(beforeSigs, afterSigs)) {
-            diagLog('CRUISER', 'STALE_FEED_DETECTED_RETRY', { cardCount: afterSigs.length });
-            this.hud.update({ status: '🔄 REFRESHING LIST...' });
-            const retryTriggered = await scraper.forceSearchThisArea({
-              allowSearchBoxFallback: true,
-              aggressive: true,
-              fallbackQuery: this.searchQuery
-            });
-            if (retryTriggered) {
-              searchTriggered = true;
-              await sleep(2400);
-              if (!this.active) break;
-            }
-          }
-
-          // Wait for spinner/progressbar to settle before any empty classification
-          let obs = observeGmapsViewport(document, window, {
-            moveConfirmed,
-            moveError,
-            beforeZoom: beforeCoords ? beforeCoords.zoom : null,
-            searchTriggered,
-            freshCardsInSector: Math.max(0, snapshotVisibleCardSignatures(document).filter((s) => !scraper.processedIds.has(s)).length)
-          });
-          for (let w = 0; w < 5 && obs.isLoading && this.active; w++) {
-            await sleep(750);
-            obs = observeGmapsViewport(document, window, {
-              moveConfirmed,
-              moveError,
-              beforeZoom: beforeCoords ? beforeCoords.zoom : null,
-              searchTriggered,
-              freshCardsInSector: Math.max(0, snapshotVisibleCardSignatures(document).filter((s) => !scraper.processedIds.has(s)).length)
-            });
-          }
-          if (!this.active) break;
-
-          const decision = this.scanline.evaluateStep(obs, Date.now());
-          this.noResStreak = decision.consecutiveEmptyConfirmed || 0;
-
-          if (decision.action === 'HALT_BLOCKED') {
-            this.hud.update({ status: `⛔ ${decision.reason}` });
-            diagLog('ERR', 'CRUISER_HALT_BLOCKED', { reason: decision.reason });
+          if (cls.classification === 'BLOCKED') {
+            this.hud.update({ status: `⛔ ${cls.reason}` });
+            diagLog('ERR', 'CRUISER_HALT_BLOCKED', { reason: cls.reason });
             this.stop();
             break;
           }
 
-          if (decision.action === 'ADVANCE_NEXT_SCANLINE') {
-            const newDir = decision.newDirection > 0 ? 'EAST' : 'WEST';
-            this.direction = decision.newDirection;
-            this.lineSteps = 0;
-            this.totalLines++;
-            this.noResStreak = 0;
-            this.hud.update({
-              status: `🌊 빈구역 ${this.emptySkipThreshold}/${this.emptySkipThreshold} → 남쪽+${newDir}`,
-              direction: newDir,
-              distance: this.dist,
-              newLeads: scraper.totalLeads,
-              streak: `0/${this.emptySkipThreshold}`
-            });
-            diagLog('CRUISER', 'SCANLINE_SKIP', {
-              reason: decision.reason,
-              fromRow: decision.fromRowIndex,
-              toRow: decision.toRowIndex,
-              newDirection: newDir,
-              threshold: this.emptySkipThreshold
-            });
-            sendToXpider({
-              action: 'cruiserUpdate',
-              data: {
-                direction: newDir,
-                distance: this.dist,
-                newLeads: scraper.totalLeads,
-                status: `빈 구역 스킵 → 다음 라인 (${newDir})`
-              }
-            });
-            await this._panWithRetry('REVERSE_SOUTH', this.direction);
-            if (!this.active) break;
-            await sleep(1600);
-            continue;
-          }
-
-          if (decision.action === 'STOP_BOUND_REACHED') {
-            this.hud.update({ status: `🏁 ${decision.reason}` });
-            diagLog('CRUISER', 'SCANLINE_BOUND_STOP', { reason: decision.reason, totalLeads: scraper.totalLeads });
-            this.stop();
-            break;
-          }
-
-          if (decision.action === 'CONTINUE_ROW') {
+          if (cls.classification === 'LOADING') {
+            // Still loading even after settle retries — never fall through into 26s COLLECTING stall!
             const dirLabel = this.direction > 0 ? 'EAST' : 'WEST';
-            this.hud.update({
-              status: `🌊 EMPTY (${decision.consecutiveEmptyConfirmed}/${this.emptySkipThreshold})`,
-              direction: dirLabel,
-              distance: this.dist,
-              newLeads: scraper.totalLeads,
-              streak: `${decision.consecutiveEmptyConfirmed}/${this.emptySkipThreshold}`
-            });
-            diagLog('CRUISER', 'EMPTY_SECTOR_CONFIRMED', {
-              consecutive: decision.consecutiveEmptyConfirmed,
-              threshold: this.emptySkipThreshold,
-              reason: decision.reason
-            });
-            sendToXpider({
-              action: 'cruiserUpdate',
-              data: {
-                direction: dirLabel,
-                distance: this.dist,
-                newLeads: scraper.totalLeads,
-                status: `빈 구역 (${decision.consecutiveEmptyConfirmed}/${this.emptySkipThreshold}) — 이동 중`
-              }
-            });
+            this.hud.update({ status: '⏳ 지도 결과 대기 중...', direction: dirLabel, distance: this.dist });
             await sleep(1200);
             continue;
+          }
+
+          if (cls.classification === 'EMPTY_CONFIRMED') {
+            if (this.obstacleCtrl) {
+              const obsStep = this.obstacleCtrl.onEmptyConfirmed();
+              this.noResStreak = obsStep.consecutiveEmpty || 0;
+
+              if (obsStep.action === 'CONTINUE_ROW') {
+                const dirLabel = this.direction > 0 ? 'EAST' : 'WEST';
+                this.hud.update({
+                  status: `🌊 빈 구역 (${obsStep.consecutiveEmpty}/${this.emptySkipThreshold})`,
+                  direction: dirLabel,
+                  distance: this.dist,
+                  newLeads: scraper.totalLeads,
+                  streak: `${obsStep.consecutiveEmpty}/${this.emptySkipThreshold}`
+                });
+                diagLog('CRUISER', 'EMPTY_SECTOR_CONFIRMED', {
+                  consecutive: obsStep.consecutiveEmpty,
+                  threshold: this.emptySkipThreshold,
+                  failedCycles: obsStep.failedCycles,
+                  reason: cls.reason
+                });
+                sendToXpider({
+                  action: 'cruiserUpdate',
+                  data: {
+                    direction: dirLabel,
+                    distance: this.dist,
+                    newLeads: scraper.totalLeads,
+                    status: `빈 구역 (${obsStep.consecutiveEmpty}/${this.emptySkipThreshold}) — 이동 중`
+                  }
+                });
+                await sleep(900);
+                continue;
+              }
+
+              if (obsStep.action === 'START_OBSTACLE_ESCAPE') {
+                diagLog('CRUISER', 'OBSTACLE_ESCAPE_CYCLE_START', {
+                  cycleNumber: obsStep.cycleNumber,
+                  maxCycles: obsStep.maxCycles,
+                  sameDirMoves: obsStep.sameDirMoves,
+                  nextLineMoves: obsStep.nextLineMoves,
+                  direction: this.direction > 0 ? 'EAST' : 'WEST'
+                });
+                const escapeRes = await this.obstacleCtrl.executeEscapeCycle({
+                  isActive: () => this.active,
+                  getDirection: () => this.direction,
+                  flipDirection: () => {
+                    this.direction *= -1;
+                    this.lineSteps = 0;
+                    this.totalLines++;
+                    return this.direction;
+                  },
+                  moveHorizontal: async (dir) => {
+                    this.dist += this.stepSize;
+                    this.lineSteps++;
+                    return await this._panFastEscape('HORIZONTAL', dir);
+                  },
+                  moveSouth: async (newDir) => {
+                    this.dist += this.stepSize;
+                    return await this._panFastEscape('REVERSE_SOUTH', newDir);
+                  },
+                  searchAndCheckLeads: async () => {
+                    const preCoords = parseMapCoordsFromUrl(window.location.href);
+                    const preSigs = snapshotVisibleCardSignatures(document);
+                    const chk = await this._searchAndObserveViewport(preCoords, preSigs, true, null);
+                    if (chk.aborted || !this.active) return { hasLeads: false, aborted: true };
+                    if (chk.cls.classification === 'BLOCKED') return { hasLeads: false, blocked: true, reason: chk.cls.reason };
+                    const hasLeads = chk.cls.classification === 'HAS_RESULTS';
+                    return { hasLeads, count: chk.obs ? chk.obs.listingCount : 0, cls: chk.cls };
+                  },
+                  onProgress: (p) => {
+                    this.hud.update({
+                      status: p.status,
+                      direction: p.direction,
+                      distance: this.dist,
+                      newLeads: scraper.totalLeads,
+                      streak: `사이클 ${p.cycleNumber}/${p.maxCycles}`
+                    });
+                    sendToXpider({
+                      action: 'cruiserUpdate',
+                      data: {
+                        direction: p.direction,
+                        distance: this.dist,
+                        newLeads: scraper.totalLeads,
+                        status: p.status
+                      }
+                    });
+                  },
+                  sleep,
+                  stepDelayMs: 320,
+                  southDelayMs: 450
+                });
+
+                if (!this.active || escapeRes.outcome === 'STOPPED') break;
+                if (escapeRes.outcome === 'BLOCKED') {
+                  this.hud.update({ status: `⛔ ${escapeRes.reason || 'BLOCKED'}` });
+                  this.stop();
+                  break;
+                }
+                if (escapeRes.outcome === 'MOVE_FAILED') {
+                  this.hud.update({ status: '⚠️ MAP_MOVE_FAILED' });
+                  this.stop();
+                  break;
+                }
+                if (escapeRes.outcome === 'OBSTACLE_PAUSE_REQUIRED') {
+                  const pauseDecision = await this._pauseForObstacle(escapeRes);
+                  if (pauseDecision !== 'RESUME' || !this.active) break;
+                  // Resumed by operator at new map position -> scan current viewport immediately!
+                  isFirstSector = true;
+                  continue;
+                }
+                if (escapeRes.outcome === 'CYCLE_FAILED_CONTINUE_SCAN') {
+                  this.noResStreak = escapeRes.consecutiveEmpty || 0;
+                  diagLog('CRUISER', 'OBSTACLE_ESCAPE_CYCLE_FAILED', {
+                    failedCycles: escapeRes.failedCycles,
+                    maxCycles: escapeRes.maxCycles,
+                    direction: escapeRes.direction
+                  });
+                  await sleep(900);
+                  continue;
+                }
+                // LEADS_FOUND_SAME_DIR or LEADS_FOUND_NEXT_LINE -> fall through to harvest the newly discovered leads!
+                this.noResStreak = 0;
+                diagLog('CRUISER', 'OBSTACLE_ESCAPE_SUCCEEDED', {
+                  outcome: escapeRes.outcome,
+                  cycleNumber: escapeRes.cycleNumber
+                });
+              }
+            }
+          } else if (cls.classification === 'HAS_RESULTS') {
+            this.noResStreak = 0;
+            if (this.obstacleCtrl) this.obstacleCtrl.onLeadsFound();
           }
         } else {
           isFirstSector = false;
           this.lineSteps = 1;
           // Refresh search query capture on start sector
-          if (!this.searchQuery) this.searchQuery = getActiveSearchQuery(document, window);
+          const freshQ = getActiveSearchQuery(document, window);
+          if (freshQ) this.searchQuery = freshQ;
           captureGmapsSessionMeta(document, window, this.searchQuery);
         }
 
@@ -1546,6 +1848,9 @@
             visibleCards: sectorRes ? sectorRes.visibleCards : 0,
             totalLeads: scraper.totalLeads
           });
+          if (sectorRes && sectorRes.visibleCards > 0 && this.obstacleCtrl) {
+            this.obstacleCtrl.onLeadsFound();
+          }
         }
         if (!this.active) break;
 

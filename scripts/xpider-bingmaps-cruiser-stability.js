@@ -45,7 +45,10 @@
     let cur = node;
     while (cur && cur.nodeType) {
       const id = cur.id || '';
-      if (id === 'autocruiser-hud' || id === 'xpider-onboarding-banner' || id === 'xpider-unauthorized-overlay') {
+      if (id === 'autocruiser-hud' || id === 'xpider-onboarding-banner' || id === 'xpider-unauthorized-overlay' || id === 'xpider-obstacle-modal') {
+        return true;
+      }
+      if (typeof cur.getAttribute === 'function' && cur.getAttribute('data-xpider-internal') === '1') {
         return true;
       }
       cur = cur.parentNode;
@@ -410,6 +413,299 @@
     return { action: 'AGGRESSIVE_REFRESH', reason: 'WAIT_LOADING_COOLDOWN_RETRY' };
   }
 
+  /**
+   * [RC59] Shared 3-Cycle Obstacle Escape Runtime Adapter for Bing Maps Business Finder.
+   * Mirrors GMaps RC59 behavior identically:
+   *   K consecutive empty sectors -> 10 consecutive moves in same direction -> check leads ->
+   *   if none: SOUTH 1 step + flip direction + 30 consecutive moves -> check leads ->
+   *   if 3 consecutive cycles fail -> show "⚠️ 장애물 발견" modal + pause until Resume/Stop.
+   */
+  function ensureBingObstacleController(cruiser) {
+    if (!cruiser) return null;
+    const obsApi = (typeof globalThis !== 'undefined' && globalThis.XpiderObstacleEscape) || (typeof window !== 'undefined' && window.XpiderObstacleEscape) || null;
+    if (!obsApi || typeof obsApi.createObstacleEscapeController !== 'function') return null;
+    const k = (cruiser.scanline && cruiser.scanline.emptySkipThreshold) || 3;
+    if (!cruiser.obstacleCtrl || cruiser.obstacleCtrl.emptySkipThreshold !== obsApi.clampSkipThreshold(k)) {
+      cruiser.obstacleCtrl = obsApi.createObstacleEscapeController({
+        emptySkipThreshold: k,
+        sameDirMoves: 10,
+        nextLineMoves: 30,
+        maxCycles: 3
+      });
+    }
+    return cruiser.obstacleCtrl;
+  }
+
+  function clearBingObstaclePause(cruiser, sendMessageSafe) {
+    if (!cruiser) return;
+    cruiser.paused = false;
+    const obsApi = (typeof globalThis !== 'undefined' && globalThis.XpiderObstacleEscape) || null;
+    if (obsApi && typeof obsApi.dismissObstaclePopupModal === 'function' && typeof document !== 'undefined') {
+      obsApi.dismissObstaclePopupModal(document);
+    }
+    if (typeof cruiser._resolveObstaclePause === 'function') {
+      const r = cruiser._resolveObstaclePause;
+      cruiser._resolveObstaclePause = null;
+      try { r('STOP'); } catch (_) {}
+    }
+    if (typeof sendMessageSafe === 'function') {
+      try { sendMessageSafe({ action: 'cruiserUpdate', data: { obstaclePaused: false } }); } catch (_) {}
+    }
+  }
+
+  function resumeBingCruiserFromObstacle(cruiser, scraper, sendMessageSafe) {
+    if (!cruiser || !cruiser.paused) return false;
+    cruiser.paused = false;
+    const obsApi = (typeof globalThis !== 'undefined' && globalThis.XpiderObstacleEscape) || null;
+    if (obsApi && typeof obsApi.dismissObstaclePopupModal === 'function' && typeof document !== 'undefined') {
+      obsApi.dismissObstaclePopupModal(document);
+    }
+    if (cruiser.obstacleCtrl && typeof cruiser.obstacleCtrl.onResumedFromObstacle === 'function') {
+      cruiser.obstacleCtrl.onResumedFromObstacle();
+    }
+    cruiser.consecutiveWaitLoading = 0;
+    const dirLabel = cruiser.dirX >= 0 ? 'EAST' : 'WEST';
+    const newLeads = scraper && scraper.processedUrls ? Math.max(0, scraper.processedUrls.size - (cruiser.leadsAtStart || 0)) : 0;
+    if (cruiser.hud && typeof cruiser.hud.update === 'function') {
+      cruiser.hud.update({ status: `▶ 탐색 재개 (${dirLabel})`, direction: dirLabel });
+    }
+    if (typeof sendMessageSafe === 'function') {
+      try {
+        sendMessageSafe({
+          action: 'cruiserUpdate',
+          data: {
+            obstaclePaused: false,
+            direction: dirLabel,
+            distance: cruiser.totalDistance || 0,
+            newLeads,
+            status: `▶ 탐색 재개 (${dirLabel})`
+          }
+        });
+      } catch (_) {}
+    }
+    if (typeof cruiser._resolveObstaclePause === 'function') {
+      const r = cruiser._resolveObstaclePause;
+      cruiser._resolveObstaclePause = null;
+      try { r('RESUME'); } catch (_) {}
+    }
+    return true;
+  }
+
+  async function performBingFastEscapeMove(cruiser, sendMessageSafe, isSouth, dirX) {
+    const before = typeof cruiser._mapCenterSig === 'function' ? cruiser._mapCenterSig() : null;
+    if (typeof sendMessageSafe === 'function') {
+      if (isSouth) {
+        sendMessageSafe({ action: 'reverseAndMoveSouth', newDirection: dirX, cruiserDir: dirX });
+      } else {
+        sendMessageSafe({ action: 'performHardwareMove', direction: 'HORIZONTAL', cruiserDir: dirX });
+      }
+    }
+    await cruiser.sleep(320);
+    if (!cruiser.active) return { moved: false, aborted: true };
+    const afterHw = typeof cruiser._mapCenterSig === 'function' ? cruiser._mapCenterSig() : null;
+    if (!afterHw || afterHw === before) {
+      if (typeof cruiser._performInPageCanvasDrag === 'function') {
+        const dragged = await cruiser._performInPageCanvasDrag(!!isSouth, dirX);
+        if (dragged) await cruiser.sleep(420);
+      }
+    }
+    if (!cruiser.active) return { moved: false, aborted: true };
+    const afterDrag = typeof cruiser._mapCenterSig === 'function' ? cruiser._mapCenterSig() : null;
+    if (before && afterDrag && afterDrag !== before) {
+      return { moved: true };
+    }
+    if (typeof cruiser._confirmMapMoved === 'function') {
+      const ack = await cruiser._confirmMapMoved(before, 2500, { isSouth: !!isSouth, dirX });
+      return { moved: Boolean(ack && ack.confirmed), error: ack && ack.error };
+    }
+    return { moved: true };
+  }
+
+  async function handleBingEmptySector({ cruiser, scraper, sendMessageSafe }) {
+    const ctrl = ensureBingObstacleController(cruiser);
+    if (!ctrl) return { action: 'FALLBACK_LEGACY' };
+    const obsApi = (typeof globalThis !== 'undefined' && globalThis.XpiderObstacleEscape) || null;
+    const stepRes = ctrl.onEmptyConfirmed();
+    const curDirLabel = cruiser.dirX >= 0 ? 'EAST' : 'WEST';
+    const curLeads = scraper && scraper.processedUrls ? Math.max(0, scraper.processedUrls.size - (cruiser.leadsAtStart || 0)) : 0;
+
+    if (stepRes.action === 'CONTINUE_ROW') {
+      if (cruiser.hud && typeof cruiser.hud.update === 'function') {
+        cruiser.hud.update({ status: `🌊 빈 구역 (${stepRes.consecutiveEmpty}/${stepRes.threshold}) — 이동 중` });
+      }
+      if (typeof sendMessageSafe === 'function') {
+        sendMessageSafe({
+          action: 'cruiserUpdate',
+          data: {
+            direction: curDirLabel,
+            distance: cruiser.totalDistance || 0,
+            newLeads: curLeads,
+            status: `빈 구역 (${stepRes.consecutiveEmpty}/${stepRes.threshold}) — 이동 중`
+          }
+        });
+      }
+      return { action: 'CONTINUE_LOOP' };
+    }
+
+    if (stepRes.action !== 'START_OBSTACLE_ESCAPE') {
+      return { action: 'CONTINUE_LOOP' };
+    }
+
+    if (typeof cruiser._diag === 'function') {
+      cruiser._diag('OBSTACLE_ESCAPE_START', 'OK', {
+        phase: 'START',
+        cycleNumber: stepRes.cycleNumber,
+        maxCycles: stepRes.maxCycles,
+        sameDirMoves: stepRes.sameDirMoves,
+        nextLineMoves: stepRes.nextLineMoves
+      });
+    }
+
+    const escRes = await ctrl.executeEscapeCycle({
+      isActive: () => Boolean(cruiser.active),
+      getDirection: () => cruiser.dirX,
+      flipDirection: () => {
+        cruiser.dirX *= -1;
+        cruiser.targetSteps = 0;
+        cruiser.currentXSteps = 0;
+        cruiser.lineSteps = 0;
+        cruiser.currentYSteps = (cruiser.currentYSteps || 0) + 1;
+        return cruiser.dirX;
+      },
+      moveHorizontal: async (dir) => {
+        cruiser.totalDistance = (cruiser.totalDistance || 0) + (cruiser.stepSize || 9.0);
+        cruiser.currentXSteps = (cruiser.currentXSteps || 0) + 1;
+        cruiser.lineSteps = (cruiser.lineSteps || 0) + 1;
+        return await performBingFastEscapeMove(cruiser, sendMessageSafe, false, dir);
+      },
+      moveSouth: async (newDir) => {
+        cruiser.totalDistance = (cruiser.totalDistance || 0) + (cruiser.stepSize || 9.0);
+        return await performBingFastEscapeMove(cruiser, sendMessageSafe, true, newDir);
+      },
+      searchAndCheckLeads: async () => {
+        if (scraper && typeof scraper.clickSearchThisArea === 'function') {
+          try { scraper.clickSearchThisArea(); } catch (_) {}
+        }
+        triggerBingAreaRefresh(document, window, { aggressive: true, allowSearchSubmit: true });
+        await cruiser.sleep(2200);
+        if (!cruiser.active) return { hasLeads: false, aborted: true };
+        let found = false;
+        if (typeof cruiser.checkResultsWithTimeout === 'function') {
+          found = Boolean(await cruiser.checkResultsWithTimeout());
+        }
+        if (!cruiser.active) return { hasLeads: false, aborted: true };
+        if (found) return { hasLeads: true, count: 1 };
+        const o = typeof cruiser._observeViewport === 'function' ? cruiser._observeViewport(true, null) : { listingCount: 0, captchaDetected: false };
+        if (o.captchaDetected) return { hasLeads: false, blocked: true, reason: 'CAPTCHA_BLOCKED' };
+        return { hasLeads: Number(o.listingCount || 0) > 0, count: Number(o.listingCount || 0) };
+      },
+      onProgress: (p) => {
+        const nl = scraper && scraper.processedUrls ? Math.max(0, scraper.processedUrls.size - (cruiser.leadsAtStart || 0)) : 0;
+        if (cruiser.hud && typeof cruiser.hud.update === 'function') {
+          cruiser.hud.update({ status: p.status, direction: p.direction, distance: cruiser.totalDistance || 0, newLeads: nl });
+        }
+        if (typeof sendMessageSafe === 'function') {
+          sendMessageSafe({
+            action: 'cruiserUpdate',
+            data: { direction: p.direction, distance: cruiser.totalDistance || 0, newLeads: nl, status: p.status }
+          });
+        }
+      },
+      sleep: (ms) => cruiser.sleep(ms),
+      stepDelayMs: 320,
+      southDelayMs: 450
+    });
+
+    if (!cruiser.active || escRes.outcome === 'STOPPED') {
+      return { action: 'BREAK_LOOP' };
+    }
+    if (escRes.outcome === 'BLOCKED') {
+      if (cruiser.hud) cruiser.hud.update({ status: '⛔ ' + (escRes.reason || 'BLOCKED') });
+      cruiser.stop(escRes.reason || 'BLOCKED');
+      return { action: 'BREAK_LOOP' };
+    }
+    if (escRes.outcome === 'MOVE_FAILED') {
+      if (cruiser.hud) cruiser.hud.update({ status: '⚠️ MAP_MOVE_TIMEOUT' });
+      cruiser.stop('MAP_MOVE_TIMEOUT');
+      return { action: 'BREAK_LOOP' };
+    }
+    if (escRes.outcome === 'LEADS_FOUND_SAME_DIR' || escRes.outcome === 'LEADS_FOUND_NEXT_LINE') {
+      cruiser.oceanCount = 0;
+      cruiser.consecutiveWaitLoading = 0;
+      if (typeof cruiser._diag === 'function') {
+        cruiser._diag('OBSTACLE_ESCAPE_OK', 'OK', { phase: 'END', outcome: escRes.outcome, cycleNumber: escRes.cycleNumber });
+      }
+      return { action: 'HARVEST_NOW' };
+    }
+    if (escRes.outcome === 'OBSTACLE_PAUSE_REQUIRED') {
+      cruiser.paused = true;
+      const dirLabel = cruiser.dirX >= 0 ? 'EAST' : 'WEST';
+      const totalLeads = scraper && scraper.processedUrls ? scraper.processedUrls.size : 0;
+      if (cruiser.hud && typeof cruiser.hud.update === 'function') {
+        cruiser.hud.update({ status: `⚠️ 장애물 발견 — 일시 정지 (${escRes.failedCycles}/${escRes.maxCycles})`, direction: dirLabel });
+      }
+      if (typeof cruiser._diag === 'function') {
+        cruiser._diag('OBSTACLE_DETECTED_PAUSED', 'PAUSED', {
+          phase: 'INFO',
+          failedCycles: escRes.failedCycles,
+          maxCycles: escRes.maxCycles,
+          totalLeads
+        });
+      }
+      if (typeof sendMessageSafe === 'function') {
+        sendMessageSafe({
+          action: 'cruiserUpdate',
+          data: {
+            obstaclePaused: true,
+            obstacleTitle: '⚠️ 장애물 발견',
+            obstacleMessage: `빈 구역(${ctrl.emptySkipThreshold}회) → 동일방향 10회 → 남쪽+방향반전 30회 회피 탐색을 ${escRes.failedCycles}회 연속 시도했으나 리드를 찾지 못해 일시 정지했습니다.`,
+            failedCycles: escRes.failedCycles,
+            maxCycles: escRes.maxCycles,
+            direction: dirLabel,
+            distance: cruiser.totalDistance || 0,
+            newLeads: Math.max(0, totalLeads - (cruiser.leadsAtStart || 0)),
+            status: '⚠️ 장애물 발견 — 일시 정지'
+          }
+        });
+      }
+
+      const pauseDecision = await new Promise((resolve) => {
+        cruiser._resolveObstaclePause = resolve;
+        if (obsApi && typeof obsApi.showObstaclePopupModal === 'function' && typeof document !== 'undefined') {
+          obsApi.showObstaclePopupModal(document, {
+            appName: 'Bing Maps Business Finder',
+            failedCycles: escRes.failedCycles,
+            maxCycles: escRes.maxCycles,
+            emptySkipThreshold: ctrl.emptySkipThreshold,
+            sameDirMoves: 10,
+            nextLineMoves: 30,
+            totalLeads,
+            onResume: () => resumeBingCruiserFromObstacle(cruiser, scraper, sendMessageSafe),
+            onStop: () => cruiser.stop('STOPPED_BY_USER')
+          });
+        }
+      });
+
+      if (pauseDecision !== 'RESUME' || !cruiser.active) {
+        return { action: 'BREAK_LOOP' };
+      }
+      // Resumed by user at new map location -> trigger immediate search & harvest if populated
+      if (scraper && typeof scraper.clickSearchThisArea === 'function') {
+        try { scraper.clickSearchThisArea(); } catch (_) {}
+      }
+      triggerBingAreaRefresh(document, window, { aggressive: true, allowSearchSubmit: true });
+      await cruiser.sleep(2000);
+      if (!cruiser.active) return { action: 'BREAK_LOOP' };
+      if (typeof cruiser.checkResultsWithTimeout === 'function' && await cruiser.checkResultsWithTimeout()) {
+        return { action: 'HARVEST_NOW' };
+      }
+      return { action: 'CONTINUE_LOOP' };
+    }
+
+    // CYCLE_FAILED_CONTINUE_SCAN -> keep scanning on new scanline
+    return { action: 'CONTINUE_LOOP' };
+  }
+
   globalThis.XpiderBingStability = Object.freeze({
     SESSION_META_KEY,
     AUTORESUME_KEY,
@@ -429,7 +725,11 @@
     saveAutoResumeCheckpoint,
     clearAutoResumeCheckpoint,
     consumeAutoResumeCheckpoint,
-    decideWaitLoadingRecovery
+    decideWaitLoadingRecovery,
+    ensureBingObstacleController,
+    clearBingObstaclePause,
+    resumeBingCruiserFromObstacle,
+    handleBingEmptySector
   });
 
   // Capture session meta on initial page load & URL changes (lightweight, read-only)
