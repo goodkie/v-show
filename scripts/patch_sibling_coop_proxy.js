@@ -91,8 +91,8 @@ function patchStagedSiblingExtension({
   gmapsSessionExportSourcePath = path.join(__dirname, 'xpider-gmaps-session-export.js'),
   gmapsNetTapSourcePath = path.join(__dirname, 'xpider-gmaps-network-tap.js'),
   obstacleEscapeSourcePath = path.join(__dirname, 'xpider-cruiser-obstacle-escape.js'),
-  suiteVersion = 'v7.1.0-rc59',
-  rcLabel = 'RC59',
+  suiteVersion = 'v7.1.0-rc60',
+  rcLabel = 'RC60',
   commitShort = '',
   builtAtUtc = new Date().toISOString(),
   suiteIconsRoot = path.join(__dirname, 'suite-icons'),
@@ -273,8 +273,8 @@ function patchStagedSiblingExtension({
     appShortName: SIBLING_SHORT_NAMES[role] || role,
     appName: String(manifest.name || ''),
     appVersion: String(manifest.version || ''),
-    suiteVersion: String(suiteVersion || 'v7.1.0-rc59'),
-    rcLabel: String(rcLabel || 'RC59'),
+    suiteVersion: String(suiteVersion || 'v7.1.0-rc60'),
+    rcLabel: String(rcLabel || 'RC60'),
     commitShort: String(commitShort || '').trim().toLowerCase(),
     builtAtUtc: String(builtAtUtc || new Date().toISOString()),
     masterExtensionId: SUITE_IDS.autoform,
@@ -386,7 +386,7 @@ function patchStagedSiblingExtension({
       if (!spHtml.includes('xpiderBingObstacleHint') && spHtml.includes('id="cruiserSkipK"')) {
         spHtml = spHtml.replace(
           /(<input[^>]*id="cruiserSkipK"[^>]*>)/,
-          '$1\n          <div id="xpiderBingObstacleHint" style="font-size: 9.5px; color: #94a3b8; margin-top: 4px; line-height: 1.35;">빈 구역 K회 연속 감지 → 동일방향 10회 돌파 → 리드 미감지 시 남쪽+방향반전 30회 이동 후 재탐색 (3사이클 실패 시 \'장애물 발견\' 팝업·일시정지)</div>'
+          '$1\n          <div id="xpiderBingObstacleHint" style="font-size: 9.5px; color: #94a3b8; margin-top: 4px; line-height: 1.35;">빈 구역 K회 연속 감지 → 동일방향 K회 이동 → 리드 미감지 시 남쪽+방향반전 K회 이동 후 재탐색 (3사이클 실패 시 \'장애물 발견\' 팝업·일시정지)</div>'
         );
       }
       if (!spHtml.includes('xpiderMoveTimeoutControl')) {
@@ -1071,7 +1071,7 @@ function patchStagedSiblingExtension({
           '          </div>',
           '          <input type="range" id="cruiserEmptySkip" min="2" max="5" step="1" value="3" class="modern-slider">',
           '          <div style="font-size: 9.5px; color: #94a3b8; margin-top: 4px; line-height: 1.35;">',
-          '            빈 구역 K회 연속 감지 → 동일방향 10회 돌파 → 리드 미감지 시 남쪽+방향반전 30회 이동 후 재탐색 (3사이클 실패 시 \'장애물 발견\' 팝업·일시정지)',
+          '            빈 구역 K회 연속 감지 → 동일방향 K회 이동 → 리드 미감지 시 남쪽+방향반전 K회 이동 후 재탐색 (3사이클 실패 시 \'장애물 발견\' 팝업·일시정지)',
           '          </div>',
           '        </div>',
           '',
@@ -1287,8 +1287,8 @@ if (require.main === module) {
   const role = getArg('--role');
   const src = getArg('--source');
   const dst = getArg('--target');
-  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc59';
-  const rcLabel = getArg('--rc-label') || 'RC59';
+  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc60';
+  const rcLabel = getArg('--rc-label') || 'RC60';
   const commitShort = getArg('--commit-short') || '';
   const enforceMinVersion = args.includes('--enforce-min-version');
   try {

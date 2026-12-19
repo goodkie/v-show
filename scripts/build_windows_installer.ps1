@@ -80,7 +80,7 @@ try {
   $extBuildMeta = @{
     app = "XPIDER AutoForm Sender Pro"
     packageVersion = "7.1.0"
-    rcLabel = "RC59"
+    rcLabel = "RC60"
     manifestVersion = $mf.version
     commitShort = $gitShort
     commitFull = $gitFull
@@ -113,14 +113,14 @@ try {
     )
     foreach ($s in $siblings) {
       $dstExt = Join-Path $suiteRoot $s.Folder
-      $patchOut = (& $nodePortable $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc59" --rc-label "RC59" --commit-short $gitShort --enforce-min-version) | Out-String
+      $patchOut = (& $nodePortable $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc60" --rc-label "RC60" --commit-short $gitShort --enforce-min-version) | Out-String
       if ($LASTEXITCODE -ne 0) { throw "PUBLIC_SUITE_PATCH_FAILED role=$($s.Role) exit=$LASTEXITCODE out=$patchOut" }
       Write-Output $patchOut.Trim()
       if ($s.Role -eq "bingmaps" -and (($patchOut -notmatch "bingMoveTimeout=true") -or ($patchOut -notmatch "bingStability=true") -or ($patchOut -notmatch "bingSessionExport=true") -or ($patchOut -notmatch "obstacleEscape=true"))) {
-        throw "BINGMAPS_RC59_PATCH_MISSING: $patchOut"
+        throw "BINGMAPS_RC60_PATCH_MISSING: $patchOut"
       }
       if ($s.Role -eq "gmaps" -and (($patchOut -notmatch "gmapsEngine=true") -or ($patchOut -notmatch "gmapsSessionExport=true") -or ($patchOut -notmatch "gmapsNetTap=true") -or ($patchOut -notmatch "obstacleEscape=true"))) {
-        throw "GMAPS_RC59_PATCH_MISSING: $patchOut"
+        throw "GMAPS_RC60_PATCH_MISSING: $patchOut"
       }
     }
   }
@@ -128,7 +128,7 @@ try {
   $prov = @{
     app = if ($suiteBundled) { "XPIDER All-5 Hybrid Proxy Suite (Public Clean)" } else { "XPIDER AutoForm Sender Pro" }
     packageVersion = if ($suiteBundled) { "7.1.0-all5" } else { "7.1.0" }
-    rcLabel = "RC59"
+    rcLabel = "RC60"
     manifestVersion = $mf.version
     pinnedExtensionId = "ldlijlaccfeelfdhgnjbibniocefckjj"
     suiteBundled = $suiteBundled

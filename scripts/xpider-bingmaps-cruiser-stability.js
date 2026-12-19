@@ -414,10 +414,10 @@
   }
 
   /**
-   * [RC59] Shared 3-Cycle Obstacle Escape Runtime Adapter for Bing Maps Business Finder.
-   * Mirrors GMaps RC59 behavior identically:
-   *   K consecutive empty sectors -> 10 consecutive moves in same direction -> check leads ->
-   *   if none: SOUTH 1 step + flip direction + 30 consecutive moves -> check leads ->
+   * [RC60] Shared 3-Cycle Obstacle Escape Runtime Adapter for Bing Maps Business Finder.
+   * Mirrors GMaps RC60 behavior identically:
+   *   K consecutive empty sectors -> K consecutive moves in same direction -> check leads ->
+   *   if none: SOUTH 1 step + flip direction + K consecutive moves -> check leads ->
    *   if 3 consecutive cycles fail -> show "⚠️ 장애물 발견" modal + pause until Resume/Stop.
    */
   function ensureBingObstacleController(cruiser) {
@@ -425,11 +425,17 @@
     const obsApi = (typeof globalThis !== 'undefined' && globalThis.XpiderObstacleEscape) || (typeof window !== 'undefined' && window.XpiderObstacleEscape) || null;
     if (!obsApi || typeof obsApi.createObstacleEscapeController !== 'function') return null;
     const k = (cruiser.scanline && cruiser.scanline.emptySkipThreshold) || 3;
-    if (!cruiser.obstacleCtrl || cruiser.obstacleCtrl.emptySkipThreshold !== obsApi.clampSkipThreshold(k)) {
+    const clampedK = obsApi.clampSkipThreshold(k);
+    if (
+      !cruiser.obstacleCtrl ||
+      cruiser.obstacleCtrl.emptySkipThreshold !== clampedK ||
+      cruiser.obstacleCtrl.sameDirMoves !== clampedK ||
+      cruiser.obstacleCtrl.nextLineMoves !== clampedK
+    ) {
       cruiser.obstacleCtrl = obsApi.createObstacleEscapeController({
-        emptySkipThreshold: k,
-        sameDirMoves: 10,
-        nextLineMoves: 30,
+        emptySkipThreshold: clampedK,
+        sameDirMoves: clampedK,
+        nextLineMoves: clampedK,
         maxCycles: 3
       });
     }
@@ -658,7 +664,7 @@
           data: {
             obstaclePaused: true,
             obstacleTitle: '⚠️ 장애물 발견',
-            obstacleMessage: `빈 구역(${ctrl.emptySkipThreshold}회) → 동일방향 10회 → 남쪽+방향반전 30회 회피 탐색을 ${escRes.failedCycles}회 연속 시도했으나 리드를 찾지 못해 일시 정지했습니다.`,
+            obstacleMessage: `빈 구역(${ctrl.emptySkipThreshold}회) → 동일방향 ${ctrl.sameDirMoves}회 → 남쪽+방향반전 ${ctrl.nextLineMoves}회 회피 탐색을 ${escRes.failedCycles}회 연속 시도했으나 리드를 찾지 못해 일시 정지했습니다.`,
             failedCycles: escRes.failedCycles,
             maxCycles: escRes.maxCycles,
             direction: dirLabel,
@@ -677,8 +683,8 @@
             failedCycles: escRes.failedCycles,
             maxCycles: escRes.maxCycles,
             emptySkipThreshold: ctrl.emptySkipThreshold,
-            sameDirMoves: 10,
-            nextLineMoves: 30,
+            sameDirMoves: ctrl.sameDirMoves,
+            nextLineMoves: ctrl.nextLineMoves,
             totalLeads,
             onResume: () => resumeBingCruiserFromObstacle(cruiser, scraper, sendMessageSafe),
             onStop: () => cruiser.stop('STOPPED_BY_USER')

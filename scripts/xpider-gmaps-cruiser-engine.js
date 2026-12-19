@@ -1341,7 +1341,7 @@
         data: {
           obstaclePaused: true,
           obstacleTitle: '⚠️ 장애물 발견',
-          obstacleMessage: `빈 구역(${this.emptySkipThreshold}회) → 동일방향 10회 → 남쪽+방향반전 30회 회피 탐색을 ${failedCycles}회 연속 시도했으나 리드를 찾지 못해 일시 정지했습니다.`,
+          obstacleMessage: `빈 구역(${this.emptySkipThreshold}회) → 동일방향 ${this.emptySkipThreshold}회 → 남쪽+방향반전 ${this.emptySkipThreshold}회 회피 탐색을 ${failedCycles}회 연속 시도했으나 리드를 찾지 못해 일시 정지했습니다.`,
           failedCycles,
           maxCycles,
           direction: dirLabel,
@@ -1359,8 +1359,8 @@
             failedCycles,
             maxCycles,
             emptySkipThreshold: this.emptySkipThreshold,
-            sameDirMoves: 10,
-            nextLineMoves: 30,
+            sameDirMoves: this.emptySkipThreshold,
+            nextLineMoves: this.emptySkipThreshold,
             totalLeads,
             onResume: () => this.resumeFromObstacle(),
             onStop: () => this.stop()
@@ -1418,8 +1418,8 @@
       this.obstacleCtrl = (obsApi && typeof obsApi.createObstacleEscapeController === 'function')
         ? obsApi.createObstacleEscapeController({
           emptySkipThreshold: this.emptySkipThreshold,
-          sameDirMoves: 10,
-          nextLineMoves: 30,
+          sameDirMoves: this.emptySkipThreshold,
+          nextLineMoves: this.emptySkipThreshold,
           maxCycles: 3
         })
         : null;
@@ -1457,13 +1457,13 @@
         streak: `0/${this.emptySkipThreshold}`
       });
 
-      diagLog('CRUISER', 'CRUISER_START_RC59', {
+      diagLog('CRUISER', 'CRUISER_START_RC60', {
         range: this.range,
         stepSize: this.stepSize,
         speedMult: this.speedMult,
         emptySkipThreshold: this.emptySkipThreshold,
-        sameDirMoves: 10,
-        nextLineMoves: 30,
+        sameDirMoves: this.emptySkipThreshold,
+        nextLineMoves: this.emptySkipThreshold,
         maxObstacleCycles: 3,
         rowWidthSteps: this.scanline.rowWidthSteps,
         query: this.searchQuery || '(none)'
@@ -1485,7 +1485,7 @@
       return res || { moved: false, method: 'retry_failed' };
     };
 
-    // [RC59] Snappy canvas drag for 10-step & 30-step consecutive obstacle-escape moves (falls back to _panWithRetry if needed)
+    // [RC60] Snappy canvas drag for K-step same-dir & K-step next-line consecutive obstacle-escape moves (falls back to _panWithRetry if needed)
     cruiser._panFastEscape = async function (mode, cruiserDir) {
       const before = parseMapCoordsFromUrl(window.location.href);
       const canvas = typeof this._getMapCanvas === 'function' ? this._getMapCanvas() : null;
@@ -1593,7 +1593,7 @@
     };
 
     cruiser._loop = async function () {
-      console.log(`[CRUISER-RC59] Starting serpentine + 3-cycle obstacle-escape loop (K=${this.emptySkipThreshold}, 10-same -> 30-nextline x3)...`);
+      console.log(`[CRUISER-RC60] Starting serpentine + 3-cycle obstacle-escape loop (K=${this.emptySkipThreshold}, K-same -> K-nextline x3)...`);
       let isFirstSector = true;
       let consecutiveMoveFailures = 0;
 

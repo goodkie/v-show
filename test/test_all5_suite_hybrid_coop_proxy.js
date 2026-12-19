@@ -3360,12 +3360,14 @@ async function main() {
     assert.strictEqual(barSrc.includes('loadedCommitShort'), true);
   });
 
-  await runTest('32. RC59: 10-Same-Dir -> 30-Next-Line -> 3-Cycle Obstacle Escape + Popup Pause + Ocean Stall Fix (GMaps & BingMaps)', async () => {
+  await runTest('32. RC60: K-Same-Dir -> K-Next-Line -> 3-Cycle Obstacle Escape + Popup Pause + Ocean Stall Fix (GMaps & BingMaps)', async () => {
     const obsMod = require('../scripts/xpider-cruiser-obstacle-escape');
     const gEngine = require('../scripts/xpider-gmaps-cruiser-engine');
+    require('../scripts/xpider-bingmaps-cruiser-stability');
+    const bStab = globalThis.XpiderBingStability;
     const patcherMod = require('../scripts/patch_sibling_coop_proxy');
 
-    // 1. K=5 threshold -> 4 consecutive empty = CONTINUE_ROW, 5th = START_OBSTACLE_ESCAPE (cycle 1/3)
+    // 1. K=5 threshold -> 4 consecutive empty = CONTINUE_ROW, 5th = START_OBSTACLE_ESCAPE (sameDirMoves=5, nextLineMoves=5, cycle 1/3)
     const ctrl1 = obsMod.createObstacleEscapeController({ emptySkipThreshold: 5 });
     for (let i = 1; i <= 4; i++) {
       const r = ctrl1.onEmptyConfirmed();
@@ -3375,10 +3377,10 @@ async function main() {
     const trig1 = ctrl1.onEmptyConfirmed();
     assert.strictEqual(trig1.action, 'START_OBSTACLE_ESCAPE');
     assert.strictEqual(trig1.cycleNumber, 1);
-    assert.strictEqual(trig1.sameDirMoves, 10);
-    assert.strictEqual(trig1.nextLineMoves, 30);
+    assert.strictEqual(trig1.sameDirMoves, 5, 'RC60: sameDirMoves must default to K (5)');
+    assert.strictEqual(trig1.nextLineMoves, 5, 'RC60: nextLineMoves must default to K (5)');
 
-    // 2. Phase A success: 10 consecutive moves in SAME direction -> leads found -> 0 south/30 moves & failedCycles=0
+    // 2. Phase A success (K=5): 5 consecutive moves in SAME direction -> leads found -> 0 south/next-line moves & failedCycles=0
     let dir1 = 1;
     let sameMoves1 = 0;
     let southMoves1 = 0;
@@ -3388,22 +3390,22 @@ async function main() {
       getDirection: () => dir1,
       flipDirection: () => { dir1 *= -1; return dir1; },
       moveHorizontal: async (_d, meta) => {
-        if (meta.phase === 'SAME_DIR_10') sameMoves1++;
-        if (meta.phase === 'NEXT_LINE_30') nextLineMoves1++;
+        if (meta.phase === 'SAME_DIR_K') sameMoves1++;
+        if (meta.phase === 'NEXT_LINE_K') nextLineMoves1++;
         return { moved: true };
       },
       moveSouth: async () => { southMoves1++; return { moved: true }; },
-      searchAndCheckLeads: async (meta) => ({ hasLeads: meta.phase === 'POST_SAME_DIR_10', count: 5 }),
+      searchAndCheckLeads: async (meta) => ({ hasLeads: meta.phase === 'POST_SAME_DIR_K', count: 5 }),
       stepDelayMs: 0,
       southDelayMs: 0
     });
     assert.strictEqual(resA.outcome, 'LEADS_FOUND_SAME_DIR');
-    assert.strictEqual(sameMoves1, 10, 'Phase A must execute exactly 10 same-direction moves');
+    assert.strictEqual(sameMoves1, 5, 'Phase A (K=5) must execute exactly K=5 same-direction moves');
     assert.strictEqual(southMoves1, 0, 'Phase A success must NOT perform south move');
-    assert.strictEqual(nextLineMoves1, 0, 'Phase A success must NOT perform 30 next-line moves');
+    assert.strictEqual(nextLineMoves1, 0, 'Phase A success must NOT perform K next-line moves');
     assert.strictEqual(ctrl1.getState().failedCycles, 0);
 
-    // 3. Phase B success: 10 same-dir fails -> 1 SOUTH + direction flip + 30 flipped moves -> leads found!
+    // 3. Phase B success (K=5): 5 same-dir fails -> 1 SOUTH + direction flip + 5 flipped moves -> leads found!
     const ctrl2 = obsMod.createObstacleEscapeController({ emptySkipThreshold: 5 });
     for (let i = 0; i < 5; i++) ctrl2.onEmptyConfirmed();
     let dir2 = 1;
@@ -3415,15 +3417,60 @@ async function main() {
       flipDirection: () => { dir2 *= -1; return dir2; },
       moveHorizontal: async (d, meta) => { moveDirs2.push({ phase: meta.phase, d }); return { moved: true }; },
       moveSouth: async (newD) => { south2++; assert.strictEqual(newD, -1); return { moved: true }; },
-      searchAndCheckLeads: async (meta) => ({ hasLeads: meta.phase === 'POST_NEXT_LINE_30', count: 8 }),
+      searchAndCheckLeads: async (meta) => ({ hasLeads: meta.phase === 'POST_NEXT_LINE_K', count: 8 }),
       stepDelayMs: 0,
       southDelayMs: 0
     });
     assert.strictEqual(resB.outcome, 'LEADS_FOUND_NEXT_LINE');
     assert.strictEqual(south2, 1, 'Phase B must perform 1 south move');
-    assert.strictEqual(moveDirs2.filter(m => m.phase === 'SAME_DIR_10' && m.d === 1).length, 10);
-    assert.strictEqual(moveDirs2.filter(m => m.phase === 'NEXT_LINE_30' && m.d === -1).length, 30);
+    assert.strictEqual(moveDirs2.filter(m => m.phase === 'SAME_DIR_K' && m.d === 1).length, 5);
+    assert.strictEqual(moveDirs2.filter(m => m.phase === 'NEXT_LINE_K' && m.d === -1).length, 5);
     assert.strictEqual(ctrl2.getState().failedCycles, 0);
+
+    // 3b. Dynamic K=3 verification: K=3 -> 3 same-dir + 1 SOUTH + 3 flipped-dir moves!
+    const ctrlK3 = obsMod.createObstacleEscapeController({ emptySkipThreshold: 3 });
+    for (let i = 0; i < 2; i++) assert.strictEqual(ctrlK3.onEmptyConfirmed().action, 'CONTINUE_ROW');
+    const trigK3 = ctrlK3.onEmptyConfirmed();
+    assert.strictEqual(trigK3.action, 'START_OBSTACLE_ESCAPE');
+    assert.strictEqual(trigK3.sameDirMoves, 3);
+    assert.strictEqual(trigK3.nextLineMoves, 3);
+    let dirK3 = 1;
+    const moveDirsK3 = [];
+    let southK3 = 0;
+    const resK3 = await ctrlK3.executeEscapeCycle({
+      isActive: () => true,
+      getDirection: () => dirK3,
+      flipDirection: () => { dirK3 *= -1; return dirK3; },
+      moveHorizontal: async (d, meta) => { moveDirsK3.push({ phase: meta.phase, d }); return { moved: true }; },
+      moveSouth: async (newD) => { southK3++; assert.strictEqual(newD, -1); return { moved: true }; },
+      searchAndCheckLeads: async (meta) => ({ hasLeads: meta.phase === 'POST_NEXT_LINE_K', count: 4 }),
+      stepDelayMs: 0,
+      southDelayMs: 0
+    });
+    assert.strictEqual(resK3.outcome, 'LEADS_FOUND_NEXT_LINE');
+    assert.strictEqual(southK3, 1);
+    assert.strictEqual(moveDirsK3.filter(m => m.phase === 'SAME_DIR_K' && m.d === 1).length, 3);
+    assert.strictEqual(moveDirsK3.filter(m => m.phase === 'NEXT_LINE_K' && m.d === -1).length, 3);
+
+    // 3c. BingMaps ensureBingObstacleController dynamically binds sameDirMoves=K & nextLineMoves=K
+    const prevObsGlobal = globalThis.XpiderObstacleEscape;
+    globalThis.XpiderObstacleEscape = obsMod;
+    try {
+      const mockBingCruiser = { scanline: { emptySkipThreshold: 4 } };
+      const bCtrl4 = bStab.ensureBingObstacleController(mockBingCruiser);
+      assert.strictEqual(bCtrl4.emptySkipThreshold, 4);
+      assert.strictEqual(bCtrl4.sameDirMoves, 4);
+      assert.strictEqual(bCtrl4.nextLineMoves, 4);
+      // Changing K re-syncs controller
+      mockBingCruiser.scanline.emptySkipThreshold = 2;
+      const bCtrl2 = bStab.ensureBingObstacleController(mockBingCruiser);
+      assert.strictEqual(bCtrl2.emptySkipThreshold, 2);
+      assert.strictEqual(bCtrl2.sameDirMoves, 2);
+      assert.strictEqual(bCtrl2.nextLineMoves, 2);
+    } finally {
+      if (prevObsGlobal === undefined) delete globalThis.XpiderObstacleEscape;
+      else globalThis.XpiderObstacleEscape = prevObsGlobal;
+    }
 
     // 4. 3 consecutive failed cycles -> Cycle 1 & 2 continue scan; Cycle 3 returns OBSTACLE_PAUSE_REQUIRED!
     const ctrl3 = obsMod.createObstacleEscapeController({ emptySkipThreshold: 5 });
@@ -3490,13 +3537,13 @@ async function main() {
     assert.strictEqual(oceanCls.classification, 'EMPTY_CONFIRMED');
     assert.strictEqual(oceanCls.reason, 'OCEAN_OR_EMPTY_NO_FEED');
 
-    // 6. Real read-only GMaps v1.1.74 AND BingMaps v1.2.5.1 E2E patching verifies obstacle escape module + Side Panel popup wiring
+    // 6. Real read-only GMaps v1.1.74 AND BingMaps v1.2.5.1 E2E patching verifies K-move obstacle escape + Side Panel hint & popup wiring
     const realGmaps = 'E:\\vivpr\\ai\\XPIDER_GMapsBusinessFinder_Dev_v1.1.61\\candidates\\v1.1.74_gmaps_candidate\\extension';
     const realBing = 'E:\\vivpr\\ai\\XPIDER_BingMapsBusinessFinder_Dev_v1.1.60\\candidates\\v1.2.5.1_audit_delta\\extension';
     if (fs.existsSync(realGmaps)) {
-      const tmpG = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc59_gmaps_'));
+      const tmpG = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc60_gmaps_'));
       try {
-        const resG = patcherMod.patchStagedSiblingExtension({ role: 'gmaps', sourceExtDir: realGmaps, targetExtDir: tmpG, suiteVersion: 'v7.1.0-rc59', rcLabel: 'RC59', enforceMinVersion: true });
+        const resG = patcherMod.patchStagedSiblingExtension({ role: 'gmaps', sourceExtDir: realGmaps, targetExtDir: tmpG, suiteVersion: 'v7.1.0-rc60', rcLabel: 'RC60', enforceMinVersion: true });
         assert.strictEqual(resG.obstacleEscapeInstalled, true);
         const mfG = JSON.parse(fs.readFileSync(path.join(tmpG, 'manifest.json'), 'utf8'));
         assert.strictEqual(mfG.content_scripts[0].js.includes('modules/xpider-cruiser-obstacle-escape.js'), true);
@@ -3504,14 +3551,18 @@ async function main() {
         assert.strictEqual(barG.includes('xpider-sidepanel-obstacle-popup'), true);
         const spG = fs.readFileSync(path.join(tmpG, 'sidepanel.js'), 'utf8');
         assert.strictEqual(spG.includes('data.distance !== undefined'), true, 'GMaps sidepanel must preserve COVERED distance on partial cruiserUpdate');
+        const htmlG = fs.readFileSync(path.join(tmpG, 'sidepanel.html'), 'utf8');
+        assert.strictEqual(htmlG.includes('동일방향 K회 이동'), true, 'GMaps sidepanel hint must reflect K moves');
+        assert.strictEqual(htmlG.includes('남쪽+방향반전 K회 이동'), true, 'GMaps sidepanel hint must reflect K next-line moves');
+        assert.strictEqual(htmlG.includes('10회') || htmlG.includes('30회'), false, 'GMaps sidepanel must not contain stale 10/30 wording');
       } finally {
         fs.rmSync(tmpG, { recursive: true, force: true });
       }
     }
     if (fs.existsSync(realBing)) {
-      const tmpB = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc59_bing_'));
+      const tmpB = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc60_bing_'));
       try {
-        const resB = patcherMod.patchStagedSiblingExtension({ role: 'bingmaps', sourceExtDir: realBing, targetExtDir: tmpB, suiteVersion: 'v7.1.0-rc59', rcLabel: 'RC59', enforceMinVersion: true });
+        const resB = patcherMod.patchStagedSiblingExtension({ role: 'bingmaps', sourceExtDir: realBing, targetExtDir: tmpB, suiteVersion: 'v7.1.0-rc60', rcLabel: 'RC60', enforceMinVersion: true });
         assert.strictEqual(resB.obstacleEscapeInstalled, true);
         const mfB = JSON.parse(fs.readFileSync(path.join(tmpB, 'manifest.json'), 'utf8'));
         assert.strictEqual(mfB.content_scripts[0].js.includes('modules/xpider-cruiser-obstacle-escape.js'), true);
@@ -3520,6 +3571,9 @@ async function main() {
         assert.strictEqual(cntB.includes('resumeBingCruiserFromObstacle'), true);
         const htmlB = fs.readFileSync(path.join(tmpB, 'sidepanel.html'), 'utf8');
         assert.strictEqual(htmlB.includes('xpiderBingObstacleHint'), true);
+        assert.strictEqual(htmlB.includes('동일방향 K회 이동'), true, 'BingMaps sidepanel hint must reflect K moves');
+        assert.strictEqual(htmlB.includes('남쪽+방향반전 K회 이동'), true, 'BingMaps sidepanel hint must reflect K next-line moves');
+        assert.strictEqual(htmlB.includes('10회') || htmlB.includes('30회'), false, 'BingMaps sidepanel must not contain stale 10/30 wording');
       } finally {
         fs.rmSync(tmpB, { recursive: true, force: true });
       }

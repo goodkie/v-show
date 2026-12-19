@@ -1,13 +1,13 @@
 /**
- * XPIDER Shared AutoCruiser Pro Obstacle Escape Engine (RC59 · GMaps & BingMaps · MV3 CSP-Safe)
+ * XPIDER Shared AutoCruiser Pro Obstacle Escape Engine (RC60 · GMaps & BingMaps · MV3 CSP-Safe)
  *
  * Implements the exact 3-cycle obstacle-escape state machine for both GMaps Business Finder
  * and Bing Maps Business Finder:
  *   1. Detect K consecutive empty sectors (K = configured Empty-Sector Skip, clamped 2..5).
- *   2. Phase A: Perform 10 consecutive fast moves in the SAME horizontal direction -> search & check leads.
+ *   2. Phase A: Perform K consecutive fast moves in the SAME horizontal direction -> search & check leads.
  *      - If leads found: reset consecutiveEmpty & failedCycles to 0, resume normal harvesting!
  *   3. Phase B (if still no leads): Advance to next scanline (1 SOUTH move + flip horizontal direction
- *      EAST <-> WEST), perform 30 consecutive fast moves in the flipped direction -> search & check leads.
+ *      EAST <-> WEST), perform K consecutive fast moves in the flipped direction -> search & check leads.
  *      - If leads found: reset consecutiveEmpty & failedCycles to 0, resume normal harvesting!
  *   4. Cycle tracking: If still no leads, increment failedCycles (1 -> 2 -> 3).
  *      - Cycles 1 & 2: resume normal lead scanning from the landing position (if any lead is found,
@@ -28,8 +28,8 @@
   const DEFAULT_SKIP_THRESHOLD = 3;
   const MIN_SKIP_THRESHOLD = 2;
   const MAX_SKIP_THRESHOLD = 5;
-  const SAME_DIR_ESCAPE_MOVES = 10;
-  const NEXT_LINE_ESCAPE_MOVES = 30;
+  const SAME_DIR_ESCAPE_MOVES = DEFAULT_SKIP_THRESHOLD;
+  const NEXT_LINE_ESCAPE_MOVES = DEFAULT_SKIP_THRESHOLD;
   const MAX_OBSTACLE_CYCLES = 3;
   const MODAL_ID = 'xpider-obstacle-modal';
 
@@ -45,8 +45,10 @@
 
   function createObstacleEscapeController(options = {}) {
     const emptySkipThreshold = clampSkipThreshold(options.emptySkipThreshold);
-    const sameDirMoves = Math.max(1, Number(options.sameDirMoves) || SAME_DIR_ESCAPE_MOVES);
-    const nextLineMoves = Math.max(1, Number(options.nextLineMoves) || NEXT_LINE_ESCAPE_MOVES);
+    const rawSameDir = Number(options.sameDirMoves);
+    const rawNextLine = Number(options.nextLineMoves);
+    const sameDirMoves = (Number.isFinite(rawSameDir) && rawSameDir >= 1) ? Math.round(rawSameDir) : emptySkipThreshold;
+    const nextLineMoves = (Number.isFinite(rawNextLine) && rawNextLine >= 1) ? Math.round(rawNextLine) : emptySkipThreshold;
     const maxCycles = Math.max(1, Number(options.maxCycles) || MAX_OBSTACLE_CYCLES);
 
     const state = {
@@ -110,8 +112,8 @@
 
     /**
      * Executes one full obstacle-escape cycle:
-     *   Phase A: 10 consecutive moves in the same direction -> search & check leads
-     *   Phase B: 1 SOUTH move + flip direction + 30 consecutive moves -> search & check leads
+     *   Phase A: K consecutive moves in the same direction -> search & check leads
+     *   Phase B: 1 SOUTH move + flip direction + K consecutive moves -> search & check leads
      *   Phase C: If still no leads -> failedCycles++; pause after 3 consecutive failed cycles.
      */
     async function executeEscapeCycle(hooks = {}) {
@@ -130,7 +132,7 @@
       state.inEscape = true;
 
       try {
-        // ── PHASE A: 10 consecutive moves in the SAME horizontal direction ──
+        // ── PHASE A: K consecutive moves in the SAME horizontal direction ──
         const startDir = Number(getDirection()) >= 0 ? 1 : -1;
         const startDirLabel = dirToLabel(startDir);
         let consecutiveMoveFail = 0;
@@ -138,10 +140,10 @@
         for (let i = 1; i <= state.sameDirMoves; i++) {
           if (!isActive()) {
             state.inEscape = false;
-            return { outcome: 'STOPPED', phase: 'SAME_DIR_10', step: i, cycleNumber, state: getState() };
+            return { outcome: 'STOPPED', phase: 'SAME_DIR_K', step: i, cycleNumber, state: getState() };
           }
           onProgress({
-            phase: 'SAME_DIR_10',
+            phase: 'SAME_DIR_K',
             step: i,
             total: state.sameDirMoves,
             direction: startDirLabel,
@@ -150,16 +152,16 @@
             maxCycles: state.maxCycles,
             status: `🌊 빈구역 돌파 [사이클 ${cycleNumber}/${state.maxCycles}] 동일방향 ${i}/${state.sameDirMoves} (${startDirLabel})`
           });
-          const mv = await moveHorizontal(startDir, { phase: 'SAME_DIR_10', step: i, total: state.sameDirMoves, cycleNumber });
+          const mv = await moveHorizontal(startDir, { phase: 'SAME_DIR_K', step: i, total: state.sameDirMoves, cycleNumber });
           if (!isActive()) {
             state.inEscape = false;
-            return { outcome: 'STOPPED', phase: 'SAME_DIR_10', step: i, cycleNumber, state: getState() };
+            return { outcome: 'STOPPED', phase: 'SAME_DIR_K', step: i, cycleNumber, state: getState() };
           }
           if (mv && mv.moved === false) {
             consecutiveMoveFail++;
             if (consecutiveMoveFail >= 4) {
               state.inEscape = false;
-              return { outcome: 'MOVE_FAILED', phase: 'SAME_DIR_10', step: i, cycleNumber, reason: mv.error || 'MAP_MOVE_FAILED', state: getState() };
+              return { outcome: 'MOVE_FAILED', phase: 'SAME_DIR_K', step: i, cycleNumber, reason: mv.error || 'MAP_MOVE_FAILED', state: getState() };
             }
           } else {
             consecutiveMoveFail = 0;
@@ -171,11 +173,11 @@
 
         if (!isActive()) {
           state.inEscape = false;
-          return { outcome: 'STOPPED', phase: 'POST_SAME_DIR_10', cycleNumber, state: getState() };
+          return { outcome: 'STOPPED', phase: 'POST_SAME_DIR_K', cycleNumber, state: getState() };
         }
 
         onProgress({
-          phase: 'CHECK_SAME_DIR_10',
+          phase: 'CHECK_SAME_DIR_K',
           step: state.sameDirMoves,
           total: state.sameDirMoves,
           direction: startDirLabel,
@@ -185,14 +187,14 @@
           status: `🔍 동일방향 ${state.sameDirMoves}회 이동 완료 — 리드 탐색 확인 중 (사이클 ${cycleNumber}/${state.maxCycles})`
         });
 
-        const check1 = await searchAndCheckLeads({ phase: 'POST_SAME_DIR_10', cycleNumber, direction: startDir });
+        const check1 = await searchAndCheckLeads({ phase: 'POST_SAME_DIR_K', cycleNumber, direction: startDir });
         if (!isActive()) {
           state.inEscape = false;
-          return { outcome: 'STOPPED', phase: 'POST_SAME_DIR_10', cycleNumber, state: getState() };
+          return { outcome: 'STOPPED', phase: 'POST_SAME_DIR_K', cycleNumber, state: getState() };
         }
         if (check1 && check1.blocked) {
           state.inEscape = false;
-          return { outcome: 'BLOCKED', phase: 'POST_SAME_DIR_10', cycleNumber, reason: check1.reason || 'BLOCKED', state: getState() };
+          return { outcome: 'BLOCKED', phase: 'POST_SAME_DIR_K', cycleNumber, reason: check1.reason || 'BLOCKED', state: getState() };
         }
         if (check1 && check1.hasLeads) {
           state.totalEscapesSucceeded++;
@@ -209,7 +211,7 @@
           return { outcome: 'LEADS_FOUND_SAME_DIR', cycleNumber, check: check1, state: getState() };
         }
 
-        // ── PHASE B: Next Scanline (SOUTH + Flip Direction) + 30 consecutive moves ──
+        // ── PHASE B: Next Scanline (SOUTH + Flip Direction) + K consecutive moves ──
         const flippedRaw = flipDirection();
         const nextDir = Number(flippedRaw) >= 0 ? 1 : -1;
         const nextDirLabel = dirToLabel(nextDir);
@@ -238,10 +240,10 @@
         for (let j = 1; j <= state.nextLineMoves; j++) {
           if (!isActive()) {
             state.inEscape = false;
-            return { outcome: 'STOPPED', phase: 'NEXT_LINE_30', step: j, cycleNumber, state: getState() };
+            return { outcome: 'STOPPED', phase: 'NEXT_LINE_K', step: j, cycleNumber, state: getState() };
           }
           onProgress({
-            phase: 'NEXT_LINE_30',
+            phase: 'NEXT_LINE_K',
             step: j,
             total: state.nextLineMoves,
             direction: nextDirLabel,
@@ -250,16 +252,16 @@
             maxCycles: state.maxCycles,
             status: `🌊 다음 라인 이동 [사이클 ${cycleNumber}/${state.maxCycles}] ${nextDirLabel} ${j}/${state.nextLineMoves}`
           });
-          const mv2 = await moveHorizontal(nextDir, { phase: 'NEXT_LINE_30', step: j, total: state.nextLineMoves, cycleNumber });
+          const mv2 = await moveHorizontal(nextDir, { phase: 'NEXT_LINE_K', step: j, total: state.nextLineMoves, cycleNumber });
           if (!isActive()) {
             state.inEscape = false;
-            return { outcome: 'STOPPED', phase: 'NEXT_LINE_30', step: j, cycleNumber, state: getState() };
+            return { outcome: 'STOPPED', phase: 'NEXT_LINE_K', step: j, cycleNumber, state: getState() };
           }
           if (mv2 && mv2.moved === false) {
             consecutiveMoveFail++;
             if (consecutiveMoveFail >= 4) {
               state.inEscape = false;
-              return { outcome: 'MOVE_FAILED', phase: 'NEXT_LINE_30', step: j, cycleNumber, reason: mv2.error || 'MAP_MOVE_FAILED', state: getState() };
+              return { outcome: 'MOVE_FAILED', phase: 'NEXT_LINE_K', step: j, cycleNumber, reason: mv2.error || 'MAP_MOVE_FAILED', state: getState() };
             }
           } else {
             consecutiveMoveFail = 0;
@@ -271,11 +273,11 @@
 
         if (!isActive()) {
           state.inEscape = false;
-          return { outcome: 'STOPPED', phase: 'POST_NEXT_LINE_30', cycleNumber, state: getState() };
+          return { outcome: 'STOPPED', phase: 'POST_NEXT_LINE_K', cycleNumber, state: getState() };
         }
 
         onProgress({
-          phase: 'CHECK_NEXT_LINE_30',
+          phase: 'CHECK_NEXT_LINE_K',
           step: state.nextLineMoves,
           total: state.nextLineMoves,
           direction: nextDirLabel,
@@ -285,14 +287,14 @@
           status: `🔍 다음 라인 ${state.nextLineMoves}회 이동 완료 — 리드 탐색 시작 (사이클 ${cycleNumber}/${state.maxCycles})`
         });
 
-        const check2 = await searchAndCheckLeads({ phase: 'POST_NEXT_LINE_30', cycleNumber, direction: nextDir });
+        const check2 = await searchAndCheckLeads({ phase: 'POST_NEXT_LINE_K', cycleNumber, direction: nextDir });
         if (!isActive()) {
           state.inEscape = false;
-          return { outcome: 'STOPPED', phase: 'POST_NEXT_LINE_30', cycleNumber, state: getState() };
+          return { outcome: 'STOPPED', phase: 'POST_NEXT_LINE_K', cycleNumber, state: getState() };
         }
         if (check2 && check2.blocked) {
           state.inEscape = false;
-          return { outcome: 'BLOCKED', phase: 'POST_NEXT_LINE_30', cycleNumber, reason: check2.reason || 'BLOCKED', state: getState() };
+          return { outcome: 'BLOCKED', phase: 'POST_NEXT_LINE_K', cycleNumber, reason: check2.reason || 'BLOCKED', state: getState() };
         }
         if (check2 && check2.hasLeads) {
           state.totalEscapesSucceeded++;
@@ -309,7 +311,7 @@
           return { outcome: 'LEADS_FOUND_NEXT_LINE', cycleNumber, check: check2, state: getState() };
         }
 
-        // ── PHASE C: Cycle failed (0 leads found after both 10-step & 30-step moves) ──
+        // ── PHASE C: Cycle failed (0 leads found after both K-step same-dir & K-step next-line moves) ──
         state.failedCycles++;
         state.inEscape = false;
 
@@ -397,8 +399,10 @@
     const failedCycles = Number(opts.failedCycles) || MAX_OBSTACLE_CYCLES;
     const maxCycles = Number(opts.maxCycles) || MAX_OBSTACLE_CYCLES;
     const threshold = clampSkipThreshold(opts.emptySkipThreshold);
-    const sameDirMoves = Number(opts.sameDirMoves) || SAME_DIR_ESCAPE_MOVES;
-    const nextLineMoves = Number(opts.nextLineMoves) || NEXT_LINE_ESCAPE_MOVES;
+    const rawSameDir = Number(opts.sameDirMoves);
+    const rawNextLine = Number(opts.nextLineMoves);
+    const sameDirMoves = (Number.isFinite(rawSameDir) && rawSameDir >= 1) ? Math.round(rawSameDir) : threshold;
+    const nextLineMoves = (Number.isFinite(rawNextLine) && rawNextLine >= 1) ? Math.round(rawNextLine) : threshold;
     const totalLeads = Math.max(0, Number(opts.totalLeads) || 0);
     const onResume = typeof opts.onResume === 'function' ? opts.onResume : () => {};
     const onStop = typeof opts.onStop === 'function' ? opts.onStop : () => {};
