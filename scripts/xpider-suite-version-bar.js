@@ -638,7 +638,7 @@
 
       installBtn.disabled = true;
       setPanelTone('');
-      statusEl.textContent = `⏳ ${assetName} 다운로드 및 SHA-256 검증 중... (잠시만 기다려 주세요)`;
+      statusEl.textContent = `⏳ ${assetName} 백그라운드 다운로드를 시작하는 중...`;
 
       try {
         const res = await sendToMaster({
@@ -647,14 +647,83 @@
           confirmInstall: true,
           tagName: targetTag,
           launchSilent: true,
+          asyncMode: true,
           sidecarPort: 18990
-        }, 145000);
+        }, 35000);
 
         if (!res || !res.ok) {
           setPanelTone('err');
           statusEl.textContent = `❌ 업데이트 설치 실패: ${(res && (res.message || res.reason || res.error)) || 'INSTALL_FAILED'}`;
           return;
         }
+
+        // [RC61] Async background download + live % progress polling (zero SIDECAR_TIMEOUT on slow connections!)
+        if (res.asyncJob === true || res.status === 'INSTALL_JOB_STARTED' || res.status === 'INSTALL_JOB_IN_PROGRESS') {
+          const hostingTier = String(res.updaterTier || '').trim();
+          const pollStartAt = Date.now();
+          let consecutivePollFail = 0;
+          let lastPhase = (res.job && res.job.phase) || 'STARTING';
+          let lastVerifiedSha = '';
+
+          const formatJobProgress = (st) => {
+            const pct = Number(st.percent || 0);
+            const dlMb = st.downloadedBytes > 0 ? (st.downloadedBytes / (1024 * 1024)).toFixed(1) : '0.0';
+            const totMb = st.totalBytes > 0 ? (st.totalBytes / (1024 * 1024)).toFixed(1) : '';
+            const spd = st.speedKBps > 0 ? ` · ${st.speedKBps} KB/s` : '';
+            if (st.phase === 'DOWNLOADING' && totMb) {
+              return `⏳ ${st.assetName || assetName} 다운로드 중... ${pct}% (${dlMb} / ${totMb} MB${spd})\n• 백그라운드 스트리밍 다운로드 진행 중 (느린 회선에서도 타임아웃 없이 완료됩니다)`;
+            }
+            return `⏳ ${st.message || `${assetName} 다운로드 및 SHA-256 무결성 검증 중...`}`;
+          };
+
+          if (res.job) statusEl.textContent = formatJobProgress(res.job);
+
+          while (Date.now() - pollStartAt < 930000) {
+            await new Promise((r) => setTimeout(r, 1200));
+            const st = await sendToMaster({
+              action: 'XPIDER_COOP_GET_INSTALL_STATUS',
+              protocol: PROTOCOL,
+              preferredTier: hostingTier,
+              sidecarPort: 18990
+            }, 12000);
+
+            if (!st || !st.handledByMaster || st.httpStatus === 0) {
+              consecutivePollFail++;
+              if ((lastPhase === 'LAUNCHING_INSTALLER' || lastPhase === 'VERIFYING_SHA256') && consecutivePollFail >= 2) {
+                setPanelTone('ok');
+                statusEl.textContent = `✅ 최신 버전 설치기가 실행되어 로컬 서비스를 재시작하는 중입니다!\n${lastVerifiedSha ? `• SHA-256 검증: ${lastVerifiedSha.slice(0, 24)}...\n` : ''}• 약 5초 후 chrome://extensions에서 XPIDER 확장의 새로고침(↻)을 눌러 반영하세요.`;
+                return;
+              }
+              if (consecutivePollFail >= 8) {
+                setPanelTone('err');
+                statusEl.textContent = `❌ 업데이트 진행 상태 조회 실패: ${(st && (st.error || st.reason)) || 'COMPANION_DISCONNECTED'}`;
+                return;
+              }
+              continue;
+            }
+            consecutivePollFail = 0;
+            if (st.phase) lastPhase = st.phase;
+            if (st.verifiedSha256) lastVerifiedSha = String(st.verifiedSha256);
+
+            if (st.inProgress === true) {
+              statusEl.textContent = formatJobProgress(st);
+              continue;
+            }
+            if (st.ok && (st.phase === 'INSTALLER_LAUNCHED' || st.status === 'INSTALLER_LAUNCHED' || st.phase === 'VERIFIED_DRY_RUN')) {
+              setPanelTone('ok');
+              statusEl.textContent = `✅ ${st.message || '최신 버전 설치를 시작했습니다!'}\n• SHA-256 검증: ${String(st.verifiedSha256 || '').slice(0, 24)}...\n• 약 5초 후 chrome://extensions에서 XPIDER 확장의 새로고침(↻)을 눌러 반영하세요.`;
+              return;
+            }
+            setPanelTone('err');
+            statusEl.textContent = `❌ 업데이트 설치 실패: ${st.message || st.reason || st.error || 'INSTALL_FAILED'}`;
+            return;
+          }
+          setPanelTone('err');
+          statusEl.textContent = '❌ 업데이트 다운로드가 15분을 초과했습니다. 네트워크 상태를 확인하거나 [🔗 GitHub 릴리스]에서 직접 설치하세요.';
+          return;
+        }
+
+        // Synchronous legacy fallback response
         setPanelTone('ok');
         statusEl.textContent = `✅ ${res.message || '최신 버전 설치를 시작했습니다!'}\n• SHA-256 검증: ${String(res.verifiedSha256 || '').slice(0, 24)}...\n• 약 5초 후 chrome://extensions에서 XPIDER 확장의 새로고침(↻)을 눌러 반영하세요.`;
       } catch (err) {

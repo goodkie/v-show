@@ -12613,14 +12613,14 @@ if (typeof document !== 'undefined') {
 
                 installBtn.disabled = true;
                 setPanelClass('');
-                if (statusEl) statusEl.textContent = `⏳ ${assetName} 다운로드 및 SHA-256 무결성 검증 중... (잠시만 기다려 주세요)`;
+                if (statusEl) statusEl.textContent = `⏳ ${assetName} 백그라운드 다운로드를 시작하는 중...`;
 
                 try {
                     const r = await sendBgUpdateMsg({
                         action: 'INSTALL_APP_UPDATE',
                         sidecarPort: 18990,
-                        payload: { confirmInstall: true, tagName: targetTag, launchSilent: true }
-                    }, 145000);
+                        payload: { confirmInstall: true, tagName: targetTag, launchSilent: true, asyncMode: true }
+                    }, 35000);
                     if (!r || !r.ok || !r.data || !r.data.ok) {
                         setPanelClass('is-err');
                         const reason = (r && r.data && (r.data.message || r.data.reason)) || (r && r.error) || 'INSTALL_FAILED';
@@ -12628,6 +12628,66 @@ if (typeof document !== 'undefined') {
                         return;
                     }
                     const d = r.data;
+                    if (d.asyncJob === true || d.status === 'INSTALL_JOB_STARTED' || d.status === 'INSTALL_JOB_IN_PROGRESS') {
+                        const hostingTier = String(r.updaterTier || (r.debugTrace && r.debugTrace.updaterTier) || '').trim();
+                        const pollStartAt = Date.now();
+                        let consecutivePollFail = 0;
+                        let lastPhase = (d.job && d.job.phase) || 'STARTING';
+                        let lastVerifiedSha = '';
+                        const formatProgress = (st) => {
+                            const pct = Number(st.percent || 0);
+                            const dlMb = st.downloadedBytes > 0 ? (st.downloadedBytes / (1024 * 1024)).toFixed(1) : '0.0';
+                            const totMb = st.totalBytes > 0 ? (st.totalBytes / (1024 * 1024)).toFixed(1) : '';
+                            const spd = st.speedKBps > 0 ? ` · ${st.speedKBps} KB/s` : '';
+                            if (st.phase === 'DOWNLOADING' && totMb) {
+                                return `⏳ ${st.assetName || assetName} 다운로드 중... ${pct}% (${dlMb} / ${totMb} MB${spd})\n• 백그라운드 스트리밍 다운로드 진행 중 (타임아웃 없음)`;
+                            }
+                            return `⏳ ${st.message || `${assetName} 다운로드 및 SHA-256 무결성 검증 중...`}`;
+                        };
+                        if (d.job && statusEl) statusEl.textContent = formatProgress(d.job);
+
+                        while (Date.now() - pollStartAt < 930000) {
+                            await new Promise((res) => setTimeout(res, 1200));
+                            const pr = await sendBgUpdateMsg({
+                                action: 'GET_APP_UPDATE_INSTALL_STATUS',
+                                sidecarPort: 18990,
+                                preferredTier: hostingTier
+                            }, 12000);
+                            const st = (pr && pr.data && typeof pr.data === 'object') ? pr.data : null;
+                            if (!pr || !pr.ok || !st) {
+                                consecutivePollFail++;
+                                if ((lastPhase === 'LAUNCHING_INSTALLER' || lastPhase === 'VERIFYING_SHA256') && consecutivePollFail >= 2) {
+                                    setPanelClass('is-ok');
+                                    if (statusEl) statusEl.textContent = `✅ 최신 버전 설치기가 실행되어 로컬 서비스를 재시작하는 중입니다!\n${lastVerifiedSha ? `• SHA-256 검증: ${lastVerifiedSha.slice(0, 24)}...\n` : ''}• 약 5초 후 chrome://extensions에서 XPIDER 확장의 새로고침(↻)을 눌러 반영하세요.`;
+                                    return;
+                                }
+                                if (consecutivePollFail >= 8) {
+                                    setPanelClass('is-err');
+                                    if (statusEl) statusEl.textContent = `❌ 업데이트 진행 상태 조회 실패: ${(pr && pr.error) || 'COMPANION_DISCONNECTED'}`;
+                                    return;
+                                }
+                                continue;
+                            }
+                            consecutivePollFail = 0;
+                            if (st.phase) lastPhase = st.phase;
+                            if (st.verifiedSha256) lastVerifiedSha = String(st.verifiedSha256);
+                            if (st.inProgress === true) {
+                                if (statusEl) statusEl.textContent = formatProgress(st);
+                                continue;
+                            }
+                            if (st.ok && (st.phase === 'INSTALLER_LAUNCHED' || st.status === 'INSTALLER_LAUNCHED' || st.phase === 'VERIFIED_DRY_RUN')) {
+                                setPanelClass('is-ok');
+                                if (statusEl) statusEl.textContent = `✅ ${st.message || '최신 버전 설치를 시작했습니다!'}\n• SHA-256 검증: ${String(st.verifiedSha256 || '').slice(0, 24)}...\n• 약 5초 후 chrome://extensions에서 XPIDER 확장의 새로고침(↻)을 눌러 반영하세요.`;
+                                return;
+                            }
+                            setPanelClass('is-err');
+                            if (statusEl) statusEl.textContent = `❌ 업데이트 다운로드/설치 실패: ${st.message || st.reason || 'INSTALL_FAILED'}`;
+                            return;
+                        }
+                        setPanelClass('is-err');
+                        if (statusEl) statusEl.textContent = '❌ 업데이트 다운로드가 15분을 초과했습니다. 네트워크 확인 후 다시 시도해 주세요.';
+                        return;
+                    }
                     setPanelClass('is-ok');
                     if (statusEl) {
                         statusEl.textContent = `✅ ${d.message || '최신 버전 설치를 시작했습니다!'}\n• SHA-256 검증: ${String(d.verifiedSha256 || '').slice(0, 24)}...\n• 약 5초 후 chrome://extensions에서 XPIDER 확장의 새로고침(↻)을 눌러 반영하세요.`;

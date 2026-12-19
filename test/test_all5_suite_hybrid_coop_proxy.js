@@ -3580,6 +3580,300 @@ async function main() {
     }
   });
 
+  await runTest('33. RC61: Zero-SIDECAR_TIMEOUT Async Streaming Updater + Live Progress Polling + SHA-256 Cache Reuse + 18989/18990 Endpoints', async () => {
+    const crypto = require('node:crypto');
+    const { XpiderAppUpdater } = require('../companion/xpider-app-updater');
+    const { PrivacyRelayService } = require('../companion/privacy-relay-service');
+    const { EmailTestSidecar } = require('../companion/email-test-sidecar');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc61_async_upd_'));
+    const binPayload = Buffer.concat([Buffer.from('MZ_FAKE_XPIDER_INSTALLER_RC61_'), Buffer.alloc(64 * 1024, 0x41)]);
+    const binSha256 = crypto.createHash('sha256').update(binPayload).digest('hex');
+    const shaManifestText = `${binSha256}  XPIDER_V7.1.0_SETUP_abcdef12.exe\n`;
+    const mockReleases = [{
+      draft: false,
+      prerelease: true,
+      tag_name: 'v7.1.0-rc61-abcdef12',
+      name: 'XPIDER v7.1.0 RC61',
+      published_at: '2026-12-19T22:50:00Z',
+      html_url: 'https://github.com/goodkie/v-show/releases/tag/v7.1.0-rc61-abcdef12',
+      body: 'RC61 async updater test',
+      assets: [
+        { name: 'XPIDER_V7.1.0_SETUP_abcdef12.exe', size: binPayload.length, browser_download_url: 'https://github.com/goodkie/v-show/releases/download/v7.1.0-rc61-abcdef12/XPIDER_V7.1.0_SETUP_abcdef12.exe' },
+        { name: 'XPIDER_V7.1.0_abcdef12.sha256.txt', size: shaManifestText.length, browser_download_url: 'https://github.com/goodkie/v-show/releases/download/v7.1.0-rc61-abcdef12/XPIDER_V7.1.0_abcdef12.sha256.txt' }
+      ]
+    }];
+
+    let binFetchCount = 0;
+    const makeStreamFetch = (chunkDelayMs = 35, stallAfterChunk = -1) => async (u) => {
+      const s = String(u);
+      if (s.startsWith('https://api.github.com/repos/goodkie/v-show/releases')) {
+        return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => mockReleases };
+      }
+      if (s.endsWith('.sha256.txt')) {
+        return { ok: true, status: 200, headers: { get: () => 'text/plain' }, text: async () => shaManifestText };
+      }
+      if (s.endsWith('.exe')) {
+        binFetchCount++;
+        const chunks = [
+          binPayload.subarray(0, 16384),
+          binPayload.subarray(16384, 32768),
+          binPayload.subarray(32768, 49152),
+          binPayload.subarray(49152)
+        ];
+        let idx = 0;
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: (k) => (String(k).toLowerCase() === 'content-length' ? String(binPayload.length) : null) },
+          body: {
+            getReader: () => ({
+              read: async () => {
+                if (stallAfterChunk >= 0 && idx >= stallAfterChunk) {
+                  await new Promise(() => {}); // deliberate stall
+                }
+                if (idx >= chunks.length) return { done: true, value: undefined };
+                await new Promise((r) => setTimeout(r, chunkDelayMs));
+                const v = chunks[idx++];
+                return { done: false, value: v };
+              },
+              cancel: async () => {}
+            })
+          }
+        };
+      }
+      return { ok: false, status: 404, headers: { get: () => null } };
+    };
+
+    const httpJson = (port, method, reqPath, tok, bodyObj) => new Promise((resolve, reject) => {
+      const payload = bodyObj ? JSON.stringify(bodyObj) : null;
+      const headers = {};
+      if (tok) headers.Authorization = `Bearer ${tok}`;
+      if (payload) {
+        headers['Content-Type'] = 'application/json';
+        headers['Content-Length'] = Buffer.byteLength(payload);
+      }
+      const req = http.request({ host: '127.0.0.1', port, method, path: reqPath, headers }, (res) => {
+        let b = '';
+        res.on('data', d => { b += d; });
+        res.on('end', () => {
+          let j = {};
+          try { j = JSON.parse(b); } catch (_) {}
+          resolve({ status: res.statusCode, json: j });
+        });
+      });
+      req.on('error', reject);
+      if (payload) req.end(payload); else req.end();
+    });
+
+    try {
+      // 1. Unit test: fail-closed confirmInstall=false + async 202 immediate return + live progress + idempotent duplicate click
+      let spawnArgsCaptured = null;
+      const upd = new XpiderAppUpdater({
+        appRoot: path.join(tmpDir, 'App'),
+        stateDir: path.join(tmpDir, 'Sidecar'),
+        trustedTestMode: true,
+        fetchImpl: makeStreamFetch(45),
+        spawnImpl: (exe, args) => { spawnArgsCaptured = { exe, args }; return { unref() {} }; }
+      });
+
+      const unconf = upd.startInstallJob({ confirmInstall: false });
+      assert.strictEqual(unconf.ok, false);
+      assert.strictEqual(unconf.statusCode, 400);
+      assert.strictEqual(unconf.reason, 'UPDATE_CONFIRMATION_REQUIRED');
+
+      const tStart = Date.now();
+      const started = upd.startInstallJob({ confirmInstall: true, tagName: 'v7.1.0-rc61-abcdef12', launchSilent: true });
+      assert.strictEqual(started.ok, true);
+      assert.strictEqual(started.statusCode, 202);
+      assert.strictEqual(started.asyncJob, true);
+      assert.strictEqual(started.status, 'INSTALL_JOB_STARTED');
+      assert.ok(Date.now() - tStart < 250, 'startInstallJob MUST return 202 immediately without blocking on download!');
+
+      // Wait briefly so download is in-flight, verify duplicate startInstallJob attaches idempotently (202 INSTALL_JOB_IN_PROGRESS)
+      await new Promise((r) => setTimeout(r, 40));
+      const dup = upd.startInstallJob({ confirmInstall: true, tagName: 'v7.1.0-rc61-abcdef12', launchSilent: true });
+      assert.strictEqual(dup.ok, true);
+      assert.strictEqual(dup.statusCode, 202);
+      assert.strictEqual(dup.status, 'INSTALL_JOB_IN_PROGRESS');
+
+      let sawProgress = false;
+      let finalSt = null;
+      for (let i = 0; i < 60; i++) {
+        const st = upd.getInstallJobStatus();
+        if (st.phase === 'DOWNLOADING' && st.downloadedBytes > 0) sawProgress = true;
+        if (!st.inProgress && st.phase !== 'IDLE') {
+          finalSt = st;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      assert.ok(finalSt, 'Async install job must complete cleanly');
+      assert.strictEqual(finalSt.ok, true);
+      assert.strictEqual(finalSt.phase, 'INSTALLER_LAUNCHED');
+      assert.strictEqual(finalSt.verifiedSha256, binSha256);
+      assert.strictEqual(finalSt.cachedReuse, false);
+      assert.strictEqual(binFetchCount, 1);
+      assert.ok(spawnArgsCaptured && spawnArgsCaptured.args.includes('--delay-ms') && spawnArgsCaptured.args.includes('2500'), 'Silent installer must use 2500ms delay so poller reads INSTALLER_LAUNCHED cleanly');
+      assert.strictEqual(sawProgress || finalSt.downloadedBytes === binPayload.length, true);
+
+      // 2. SHA-256 Cache Reuse: second install of same tag skips binary network download (binFetchCount stays 1!)
+      const reuse = await upd.downloadAndInstallUpdate({ confirmInstall: true, tagName: 'v7.1.0-rc61-abcdef12', dryRun: true });
+      assert.strictEqual(reuse.ok, true);
+      assert.strictEqual(reuse.cachedReuse, true);
+      assert.strictEqual(binFetchCount, 1, 'Verified cached EXE must be reused without re-downloading!');
+
+      // 3. Per-chunk Stall Watchdog test: stalled stream aborts with DOWNLOAD_STALL_TIMEOUT (not hung forever)
+      const updStall = new XpiderAppUpdater({
+        appRoot: path.join(tmpDir, 'AppStall'),
+        stateDir: path.join(tmpDir, 'SidecarStall'),
+        trustedTestMode: true,
+        fetchImpl: makeStreamFetch(10, 1)
+      });
+      const stallRes = await updStall.downloadAndInstallUpdate({
+        confirmInstall: true,
+        tagName: 'v7.1.0-rc61-abcdef12',
+        dryRun: true,
+        stallTimeoutMs: 250
+      });
+      assert.strictEqual(stallRes.ok, false);
+      assert.strictEqual(stallRes.reason, 'DOWNLOAD_STALL_TIMEOUT');
+
+      // 4. Live PrivacyRelayService (18989) & EmailTestSidecar (18990) async endpoints + auth + background.js preferredTier
+      const relayPort = 19968;
+      const proxyPort = 19967;
+      const scPort = 19969;
+      const relayTok = 'rc61_relay_token_0123456789abcdef';
+      const scTok = 'rc61_sidecar_token_0123456789abcdef';
+      const cfgPath = path.join(tmpDir, 'egress_pool_config.json');
+      const tokPath = path.join(tmpDir, '.control_token');
+      fs.writeFileSync(cfgPath, JSON.stringify({ schemaVersion: 1, nodes: [] }), 'utf8');
+      fs.writeFileSync(tokPath, relayTok, 'utf8');
+
+      const relay = new PrivacyRelayService({
+        controlPort: relayPort,
+        proxyPort,
+        configFile: cfgPath,
+        tokenFile: tokPath,
+        controlToken: relayTok,
+        appRoot: path.join(tmpDir, 'RelayApp'),
+        updaterStateDir: path.join(tmpDir, 'RelayState'),
+        trustedTestMode: true,
+        updaterFetchImpl: makeStreamFetch(20)
+      });
+      const sidecar = new EmailTestSidecar({
+        port: scPort,
+        stateDir: path.join(tmpDir, 'SidecarState'),
+        appRoot: path.join(tmpDir, 'SidecarApp'),
+        trustedTestMode: true,
+        token: scTok
+      });
+      sidecar.appUpdater.fetchImpl = makeStreamFetch(20);
+
+      try {
+        await relay.start();
+        await sidecar.start();
+
+        // Unauthenticated status -> 401 on BOTH 18989 and 18990
+        assert.strictEqual((await httpJson(relayPort, 'GET', '/app/update/install/status', null, null)).status, 401);
+        assert.strictEqual((await httpJson(scPort, 'GET', '/app/update/install/status', null, null)).status, 401);
+
+        // Start async job on 18989 -> immediate 202 -> poll status until VERIFIED_DRY_RUN
+        const rStart = await httpJson(relayPort, 'POST', '/app/update/install', relayTok, {
+          confirmInstall: true,
+          tagName: 'v7.1.0-rc61-abcdef12',
+          asyncMode: true,
+          dryRun: true
+        });
+        assert.strictEqual(rStart.status, 202);
+        assert.strictEqual(rStart.json.asyncJob, true);
+        assert.strictEqual(rStart.json.hostService, 'privacy_relay_18989');
+
+        let rFinal = null;
+        for (let i = 0; i < 40; i++) {
+          const rPol = await httpJson(relayPort, 'GET', '/app/update/install/status', relayTok, null);
+          assert.strictEqual(rPol.status, 200);
+          if (!rPol.json.inProgress && rPol.json.phase !== 'IDLE') { rFinal = rPol.json; break; }
+          await new Promise((r) => setTimeout(r, 30));
+        }
+        assert.ok(rFinal && rFinal.ok && rFinal.phase === 'VERIFIED_DRY_RUN');
+
+        // Start async job on 18990 -> immediate 202 -> poll status until VERIFIED_DRY_RUN
+        const sStart = await httpJson(scPort, 'POST', '/app/update/install', scTok, {
+          confirmInstall: true,
+          tagName: 'v7.1.0-rc61-abcdef12',
+          asyncMode: true,
+          dryRun: true
+        });
+        assert.strictEqual(sStart.status, 202);
+        assert.strictEqual(sStart.json.asyncJob, true);
+        assert.strictEqual(sStart.json.hostService, 'sidecar_18990');
+
+        let sFinal = null;
+        for (let i = 0; i < 40; i++) {
+          const sPol = await httpJson(scPort, 'GET', '/app/update/install/status', scTok, null);
+          assert.strictEqual(sPol.status, 200);
+          if (!sPol.json.inProgress && sPol.json.phase !== 'IDLE') { sFinal = sPol.json; break; }
+          await new Promise((r) => setTimeout(r, 30));
+        }
+        assert.ok(sFinal && sFinal.ok && sFinal.phase === 'VERIFIED_DRY_RUN');
+
+        // Verify background.js callLocalEmailSidecarForUpdater preferredTier routing to 18989!
+        const bgSrc = fs.readFileSync(BACKGROUND_PATH, 'utf8');
+        const bgMod = { exports: {} };
+        const sandbox = {
+          module: bgMod,
+          exports: bgMod.exports,
+          chrome: {
+            storage: { local: { get: (_k, cb) => { if (cb) cb({}); return Promise.resolve({}); }, set: (_o, cb) => { if (cb) cb(); return Promise.resolve(); }, remove: (_k, cb) => { if (cb) cb(); return Promise.resolve(); } }, onChanged: { addListener: () => {} } },
+            proxy: { settings: { onChange: { addListener: () => {} }, get: (_d, cb) => cb && cb({ levelOfControl: 'controllable_by_this_extension', value: { mode: 'system' } }), set: (_d, cb) => cb && cb(), clear: (_d, cb) => cb && cb() } },
+            privacy: { network: { webRTCIPHandlingPolicy: { set: (_d, cb) => cb && cb(), clear: (_d, cb) => cb && cb() }, networkPredictionEnabled: { set: (_d, cb) => cb && cb(), clear: (_d, cb) => cb && cb() } } },
+            runtime: { id: SUITE_IDS.autoform, lastError: null, getManifest: () => ({ version: '7.0.0' }), onMessage: { addListener: () => {} }, onMessageExternal: { addListener: () => {} }, onInstalled: { addListener: () => {} }, onStartup: { addListener: () => {} }, sendMessage: (_a, _b, cb) => { if (typeof cb === 'function') cb({}); } },
+            tabs: { onRemoved: { addListener: () => {} }, onUpdated: { addListener: () => {} }, query: (_q, cb) => cb && cb([]) },
+            windows: { onRemoved: { addListener: () => {} } },
+            alarms: { onAlarm: { addListener: () => {} }, create: () => {}, clear: () => {} },
+            webRequest: { onAuthRequired: { addListener: () => {} } },
+            action: { onClicked: { addListener: () => {} } },
+            sidePanel: { setPanelBehavior: () => Promise.resolve() },
+            declarativeNetRequest: { updateDynamicRules: () => Promise.resolve(), getDynamicRules: () => Promise.resolve([]) }
+          },
+          importScripts: () => {},
+          fetch: globalThis.fetch,
+          AbortController, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+          console: { log: () => {}, info: () => {}, debug: () => {}, warn: () => {}, error: () => {} },
+          URL, URLSearchParams, Date, Math, JSON, Object, Array, Set, Map, RegExp, Error, Promise, Number, String, Boolean
+        };
+        sandbox.self = sandbox;
+        sandbox.globalThis = sandbox;
+        vm.runInNewContext(bgSrc, sandbox, { filename: 'background.js' });
+        const bgExports = bgMod.exports;
+        const bgStat = await bgExports.callLocalEmailSidecarForUpdater('GET_APP_UPDATE_INSTALL_STATUS', {
+          port: scPort,
+          relayControlPort: relayPort,
+          relayTokenOverride: relayTok,
+          preferredTier: 'privacy_relay_18989',
+          timeoutMs: 8000
+        });
+        assert.strictEqual(bgStat.ok, true);
+        assert.strictEqual(bgStat.updaterTier, 'privacy_relay_18989');
+        assert.strictEqual(bgStat.data.phase, 'VERIFIED_DRY_RUN');
+      } finally {
+        await relay.stop().catch(() => {});
+        await sidecar.stop().catch(() => {});
+      }
+
+      // 5. Static wiring check across all 3 UI surfaces
+      const barSrc = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'xpider-suite-version-bar.js'), 'utf8');
+      const popupSrc = fs.readFileSync(path.join(__dirname, '..', 'extension', 'popup.js'), 'utf8');
+      const studioSrc = fs.readFileSync(path.join(__dirname, '..', 'extension', 'email-studio', 'email-template-studio.js'), 'utf8');
+      assert.strictEqual(barSrc.includes('asyncMode: true') && barSrc.includes('XPIDER_COOP_GET_INSTALL_STATUS'), true);
+      assert.strictEqual(popupSrc.includes('asyncMode: true') && popupSrc.includes('GET_APP_UPDATE_INSTALL_STATUS'), true);
+      assert.strictEqual(studioSrc.includes('asyncMode: true') && studioSrc.includes('GET_APP_UPDATE_INSTALL_STATUS'), true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

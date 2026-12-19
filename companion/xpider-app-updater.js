@@ -22,6 +22,8 @@ const GITHUB_REPO = 'v-show';
 const GITHUB_RELEASES_API = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases?per_page=15`;
 const MAX_INSTALLER_BYTES = 120 * 1024 * 1024; // 120 MB safety ceiling
 const MAX_REDIRECTS = 6;
+const DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS = 45000; // Abort only if 0 bytes arrive for 45s
+const DEFAULT_DOWNLOAD_TOTAL_TIMEOUT_MS = 900000; // 15 min absolute ceiling for very slow links
 
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'api.github.com',
@@ -183,6 +185,93 @@ function selectReleaseFromList(releases, requestedTagName = '', includePrereleas
   return candidates[0] || null;
 }
 
+async function readResponseToBufferWithProgress(resp, {
+  expectedTotalBytes = 0,
+  maxBytes = MAX_INSTALLER_BYTES,
+  stallTimeoutMs = DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS,
+  totalTimeoutMs = DEFAULT_DOWNLOAD_TOTAL_TIMEOUT_MS,
+  onProgress = null
+} = {}) {
+  const hdrLen = resp && resp.headers && typeof resp.headers.get === 'function'
+    ? Number(resp.headers.get('content-length') || 0)
+    : 0;
+  const totalBytes = (Number.isFinite(hdrLen) && hdrLen > 0)
+    ? hdrLen
+    : (Number.isFinite(Number(expectedTotalBytes)) && Number(expectedTotalBytes) > 0 ? Number(expectedTotalBytes) : 0);
+
+  if (resp && resp.body && typeof resp.body.getReader === 'function') {
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let downloadedBytes = 0;
+    const startedAt = Date.now();
+    let lastEmitAt = 0;
+    const effStallMs = Math.max(200, Number(stallTimeoutMs) || DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS);
+    const effTotalMs = Math.max(effStallMs, Number(totalTimeoutMs) || DEFAULT_DOWNLOAD_TOTAL_TIMEOUT_MS);
+
+    try {
+      while (true) {
+        const elapsedTotal = Date.now() - startedAt;
+        const remainingTotal = effTotalMs - elapsedTotal;
+        if (remainingTotal <= 0) {
+          try { await reader.cancel('DOWNLOAD_TOTAL_TIMEOUT'); } catch (_) {}
+          throw Object.assign(new Error(`DOWNLOAD_TOTAL_TIMEOUT (${effTotalMs}ms)`), { code: 'DOWNLOAD_TOTAL_TIMEOUT' });
+        }
+        const readBudget = Math.min(effStallMs, remainingTotal);
+        let stallTimer = null;
+        const readRes = await Promise.race([
+          reader.read(),
+          new Promise((_, reject) => {
+            stallTimer = setTimeout(() => {
+              reject(Object.assign(new Error(`DOWNLOAD_STALL_TIMEOUT (${effStallMs}ms)`), { code: 'DOWNLOAD_STALL_TIMEOUT' }));
+            }, readBudget);
+          })
+        ]).finally(() => {
+          if (stallTimer) clearTimeout(stallTimer);
+        });
+
+        if (!readRes || readRes.done) break;
+        const val = readRes.value;
+        if (val && val.byteLength > 0) {
+          const chunkBuf = Buffer.isBuffer(val) ? val : Buffer.from(val.buffer, val.byteOffset, val.byteLength);
+          downloadedBytes += chunkBuf.length;
+          if (downloadedBytes > maxBytes) {
+            try { await reader.cancel('INSTALLER_SIZE_OUT_OF_RANGE'); } catch (_) {}
+            throw Object.assign(new Error(`INSTALLER_SIZE_OUT_OF_RANGE (${downloadedBytes} > ${maxBytes})`), { code: 'INSTALLER_SIZE_OUT_OF_RANGE' });
+          }
+          chunks.push(chunkBuf);
+          const now = Date.now();
+          if (typeof onProgress === 'function' && (now - lastEmitAt >= 200 || (totalBytes > 0 && downloadedBytes >= totalBytes))) {
+            lastEmitAt = now;
+            const sec = Math.max(0.05, (now - startedAt) / 1000);
+            const speedKBps = Math.round((downloadedBytes / 1024) / sec);
+            const percent = totalBytes > 0 ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
+            try { onProgress({ downloadedBytes, totalBytes, percent, speedKBps }); } catch (_) {}
+          }
+        }
+      }
+    } catch (err) {
+      try { await reader.cancel(err && err.code ? err.code : 'DOWNLOAD_ERROR'); } catch (_) {}
+      throw err;
+    }
+
+    const buf = Buffer.concat(chunks, downloadedBytes);
+    if (typeof onProgress === 'function') {
+      const sec = Math.max(0.05, (Date.now() - startedAt) / 1000);
+      const speedKBps = Math.round((buf.length / 1024) / sec);
+      try { onProgress({ downloadedBytes: buf.length, totalBytes: totalBytes || buf.length, percent: 100, speedKBps }); } catch (_) {}
+    }
+    return buf;
+  }
+
+  // Fallback for test mocks or responses without ReadableStream body
+  const ab = await resp.arrayBuffer();
+  const buf = Buffer.from(ab);
+  if (typeof onProgress === 'function') {
+    try { onProgress({ downloadedBytes: buf.length, totalBytes: totalBytes || buf.length, percent: 100, speedKBps: 0 }); } catch (_) {}
+  }
+  return buf;
+}
+
 class XpiderAppUpdater {
   constructor(options = {}) {
     this.appRoot = options.appRoot || path.resolve(__dirname, '..');
@@ -195,6 +284,129 @@ class XpiderAppUpdater {
       ? options.spawnImpl
       : spawn;
     this._installInFlight = false;
+    this._installJob = null;
+  }
+
+  _updateInstallJob(patch) {
+    if (!this._installJob) return null;
+    this._installJob = {
+      ...this._installJob,
+      ...patch,
+      updatedAt: new Date().toISOString()
+    };
+    return this._installJob;
+  }
+
+  getInstallJobStatus() {
+    if (!this._installJob) {
+      return {
+        ok: true,
+        statusCode: 200,
+        inProgress: false,
+        phase: 'IDLE',
+        status: 'IDLE',
+        job: null
+      };
+    }
+    const snap = { ...this._installJob };
+    return {
+      ok: snap.inProgress ? true : Boolean(snap.ok),
+      statusCode: 200,
+      inProgress: Boolean(snap.inProgress),
+      ...snap,
+      job: snap
+    };
+  }
+
+  startInstallJob({
+    confirmInstall = false,
+    tagName = '',
+    launchSilent = true,
+    dryRun = false,
+    fetchImpl = null,
+    spawnImpl = null,
+    stallTimeoutMs = null,
+    totalTimeoutMs = null
+  } = {}) {
+    if (confirmInstall !== true) {
+      return {
+        ok: false,
+        statusCode: 400,
+        reason: 'UPDATE_CONFIRMATION_REQUIRED',
+        message: '최신 버전 다운로드 및 설치를 실행하려면 확인(confirmInstall=true)이 필요합니다.'
+      };
+    }
+    if (this._installInFlight && this._installJob) {
+      const snap = { ...this._installJob };
+      return {
+        ok: true,
+        statusCode: 202,
+        asyncJob: true,
+        status: 'INSTALL_JOB_IN_PROGRESS',
+        jobId: snap.jobId,
+        job: snap,
+        message: snap.message || '업데이트 다운로드/설치가 이미 진행 중입니다.'
+      };
+    }
+
+    const jobId = `upd_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const nowIso = new Date().toISOString();
+    this._installJob = {
+      jobId,
+      inProgress: true,
+      ok: true,
+      phase: 'STARTING',
+      status: 'INSTALL_JOB_STARTED',
+      tagName: String(tagName || '').trim(),
+      assetName: '',
+      downloadedBytes: 0,
+      totalBytes: 0,
+      percent: 0,
+      speedKBps: 0,
+      cachedReuse: false,
+      verifiedSha256: '',
+      installDir: '',
+      extensionDir: '',
+      reason: null,
+      message: '백그라운드 업데이트 다운로드를 시작합니다...',
+      startedAt: nowIso,
+      updatedAt: nowIso,
+      finishedAt: null
+    };
+
+    // Kick off async download/verify/install in background — HTTP 202 returns immediately (< 50ms) so zero SIDECAR_TIMEOUT!
+    Promise.resolve().then(() => this.downloadAndInstallUpdate({
+      confirmInstall: true,
+      tagName,
+      launchSilent,
+      dryRun,
+      fetchImpl,
+      spawnImpl,
+      stallTimeoutMs,
+      totalTimeoutMs,
+      _existingJobId: jobId
+    })).catch((err) => {
+      this._updateInstallJob({
+        inProgress: false,
+        ok: false,
+        phase: 'FAILED',
+        status: 'FAILED',
+        reason: (err && err.code) || 'UPDATE_INSTALL_EXCEPTION',
+        message: `업데이트 다운로드/설치 중 예외가 발생했습니다: ${(err && err.message) || 'UNKNOWN_ERROR'}`,
+        finishedAt: new Date().toISOString()
+      });
+    });
+
+    const snap = { ...this._installJob };
+    return {
+      ok: true,
+      statusCode: 202,
+      asyncJob: true,
+      status: 'INSTALL_JOB_STARTED',
+      jobId,
+      job: snap,
+      message: snap.message
+    };
   }
 
   getCurrentVersionInfo() {
@@ -276,7 +488,10 @@ class XpiderAppUpdater {
     launchSilent = true,
     dryRun = false,
     fetchImpl = null,
-    spawnImpl = null
+    spawnImpl = null,
+    stallTimeoutMs = null,
+    totalTimeoutMs = null,
+    _existingJobId = null
   } = {}) {
     if (confirmInstall !== true) {
       return {
@@ -298,127 +513,232 @@ class XpiderAppUpdater {
     const doFetch = (this.trustedTestMode && typeof fetchImpl === 'function') ? fetchImpl : this.fetchImpl;
     const doSpawn = (this.trustedTestMode && typeof spawnImpl === 'function') ? spawnImpl : this.spawnImpl;
     let downloadedPath = '';
+    let shouldDeleteOnError = false;
+
+    const nowIso = new Date().toISOString();
+    if (!_existingJobId || !this._installJob || this._installJob.jobId !== _existingJobId) {
+      this._installJob = {
+        jobId: _existingJobId || `upd_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        inProgress: true,
+        ok: true,
+        phase: 'FETCH_RELEASE',
+        status: 'IN_PROGRESS',
+        tagName: String(tagName || '').trim(),
+        assetName: '',
+        downloadedBytes: 0,
+        totalBytes: 0,
+        percent: 0,
+        speedKBps: 0,
+        cachedReuse: false,
+        verifiedSha256: '',
+        installDir: '',
+        extensionDir: '',
+        reason: null,
+        message: 'GitHub 공식 릴리스 정보를 조회하는 중...',
+        startedAt: nowIso,
+        updatedAt: nowIso,
+        finishedAt: null
+      };
+    } else {
+      this._updateInstallJob({
+        inProgress: true,
+        phase: 'FETCH_RELEASE',
+        status: 'IN_PROGRESS',
+        message: 'GitHub 공식 릴리스 정보를 조회하는 중...'
+      });
+    }
+
+    const failAndRecord = (statusCode, reason, message, extra = {}) => {
+      const out = { ok: false, statusCode, reason, message, ...extra };
+      this._updateInstallJob({
+        inProgress: false,
+        ok: false,
+        phase: 'FAILED',
+        status: 'FAILED',
+        reason,
+        message,
+        finishedAt: new Date().toISOString()
+      });
+      return out;
+    };
 
     try {
       const listResp = await fetchGithubChecked(GITHUB_RELEASES_API, {
         fetchImpl: doFetch,
         accept: 'application/vnd.github+json',
-        timeoutMs: 12000
+        timeoutMs: 18000
       });
       if (!listResp.ok) {
-        return {
-          ok: false,
-          statusCode: 502,
-          reason: `GITHUB_API_HTTP_${listResp.status}`,
-          message: `GitHub 릴리스 목록 조회 실패 (HTTP ${listResp.status}).`
-        };
+        return failAndRecord(502, `GITHUB_API_HTTP_${listResp.status}`, `GitHub 릴리스 목록 조회 실패 (HTTP ${listResp.status}).`);
       }
       const releases = await listResp.json();
       const targetRel = selectReleaseFromList(releases, tagName, true);
       if (!targetRel) {
-        return {
-          ok: false,
-          statusCode: 404,
-          reason: 'TARGET_RELEASE_NOT_FOUND',
-          message: '요청한 GitHub 릴리스 또는 Windows 설치기 자산을 찾지 못했습니다.'
-        };
+        return failAndRecord(404, 'TARGET_RELEASE_NOT_FOUND', '요청한 GitHub 릴리스 또는 Windows 설치기 자산을 찾지 못했습니다.');
       }
       if (!targetRel.shaAsset || !targetRel.shaAsset.downloadUrl) {
-        return {
-          ok: false,
-          statusCode: 400,
-          reason: 'MISSING_SHA256_CHECKSUM_ASSET',
-          message: '보안 검증용 .sha256.txt 체크섬 파일이 없는 릴리스는 자동 설치가 차단됩니다 (Fail-Closed).'
-        };
+        return failAndRecord(400, 'MISSING_SHA256_CHECKSUM_ASSET', '보안 검증용 .sha256.txt 체크섬 파일이 없는 릴리스는 자동 설치가 차단됩니다 (Fail-Closed).');
       }
       if (!isAllowedGithubHttpsUrl(targetRel.setupAsset.downloadUrl) || !isAllowedGithubHttpsUrl(targetRel.shaAsset.downloadUrl)) {
-        return {
-          ok: false,
-          statusCode: 400,
-          reason: 'DISALLOWED_ASSET_URL',
-          message: '공식 GitHub HTTPS 자산 URL이 아니므로 설치를 차단했습니다.'
-        };
+        return failAndRecord(400, 'DISALLOWED_ASSET_URL', '공식 GitHub HTTPS 자산 URL이 아니므로 설치를 차단했습니다.');
       }
 
+      const safeFileName = path.basename(targetRel.setupAsset.name).replace(/[^A-Za-z0-9._-]/g, '_');
+      const expectedTotalBytes = Number(targetRel.setupAsset.size || 0);
+      this._updateInstallJob({
+        phase: 'VERIFY_CHECKSUM',
+        tagName: targetRel.tagName,
+        assetName: safeFileName,
+        totalBytes: expectedTotalBytes,
+        message: `${targetRel.tagName} 공식 SHA-256 체크섬 파일 확인 중...`
+      });
+
       // 1. Download & parse official SHA-256 manifest
-      const shaResp = await fetchGithubChecked(targetRel.shaAsset.downloadUrl, { fetchImpl: doFetch, timeoutMs: 12000 });
+      const shaResp = await fetchGithubChecked(targetRel.shaAsset.downloadUrl, { fetchImpl: doFetch, timeoutMs: 20000 });
       if (!shaResp.ok) {
-        return {
-          ok: false,
-          statusCode: 502,
-          reason: `SHA256_DOWNLOAD_HTTP_${shaResp.status}`,
-          message: `체크섬 파일 다운로드 실패 (HTTP ${shaResp.status}).`
-        };
+        return failAndRecord(502, `SHA256_DOWNLOAD_HTTP_${shaResp.status}`, `체크섬 파일 다운로드 실패 (HTTP ${shaResp.status}).`);
       }
       const shaText = await shaResp.text();
       const expectedSha256 = parseExpectedSha256ForAsset(shaText, targetRel.setupAsset.name);
       if (!expectedSha256) {
-        return {
-          ok: false,
-          statusCode: 400,
-          reason: 'SHA256_ENTRY_NOT_FOUND',
-          message: `체크섬 파일에서 ${targetRel.setupAsset.name}의 SHA-256 항목을 찾을 수 없어 설치를 차단했습니다.`
-        };
-      }
-
-      // 2. Download installer binary with size cap and compute SHA-256
-      const binResp = await fetchGithubChecked(targetRel.setupAsset.downloadUrl, { fetchImpl: doFetch, timeoutMs: 90000 });
-      if (!binResp.ok) {
-        return {
-          ok: false,
-          statusCode: 502,
-          reason: `INSTALLER_DOWNLOAD_HTTP_${binResp.status}`,
-          message: `설치기 다운로드 실패 (HTTP ${binResp.status}).`
-        };
-      }
-      const ab = await binResp.arrayBuffer();
-      const buf = Buffer.from(ab);
-      if (buf.length === 0 || buf.length > MAX_INSTALLER_BYTES) {
-        return {
-          ok: false,
-          statusCode: 400,
-          reason: 'INSTALLER_SIZE_OUT_OF_RANGE',
-          message: `다운로드된 설치기 크기(${buf.length} bytes)가 안전 범위를 벗어났습니다.`
-        };
-      }
-      const actualSha256 = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
-      if (actualSha256 !== expectedSha256) {
-        return {
-          ok: false,
-          statusCode: 400,
-          reason: 'UPDATE_SHA256_MISMATCH',
-          expectedSha256,
-          actualSha256,
-          message: `SHA-256 무결성 검증 실패! 기대값(${expectedSha256.slice(0, 12)}...) != 실제값(${actualSha256.slice(0, 12)}...) — 안전을 위해 설치를 중단했습니다.`
-        };
+        return failAndRecord(400, 'SHA256_ENTRY_NOT_FOUND', `체크섬 파일에서 ${targetRel.setupAsset.name}의 SHA-256 항목을 찾을 수 없어 설치를 차단했습니다.`);
       }
 
       const updatesDir = path.join(this.stateDir, 'updates');
       fs.mkdirSync(updatesDir, { recursive: true });
-      const safeFileName = path.basename(targetRel.setupAsset.name).replace(/[^A-Za-z0-9._-]/g, '_');
       downloadedPath = path.join(updatesDir, safeFileName);
-      fs.writeFileSync(downloadedPath, buf);
+
+      // 2. Reuse verified cached EXE if already downloaded with matching SHA-256!
+      let buf = null;
+      let actualSha256 = '';
+      let cachedReuse = false;
+      if (fs.existsSync(downloadedPath)) {
+        try {
+          const st = fs.statSync(downloadedPath);
+          if (st.isFile() && st.size > 0 && st.size <= MAX_INSTALLER_BYTES) {
+            const existingBuf = fs.readFileSync(downloadedPath);
+            const existingSha = crypto.createHash('sha256').update(existingBuf).digest('hex').toLowerCase();
+            if (existingSha === expectedSha256) {
+              buf = existingBuf;
+              actualSha256 = existingSha;
+              cachedReuse = true;
+              this._updateInstallJob({
+                phase: 'VERIFYING_SHA256',
+                downloadedBytes: buf.length,
+                totalBytes: buf.length,
+                percent: 100,
+                cachedReuse: true,
+                message: `✅ 기존 다운로드 파일(${safeFileName}) SHA-256 일치 확인 — 즉시 설치 진행 중...`
+              });
+            }
+          }
+        } catch (_) {}
+      }
+
+      // 3. Stream installer binary with per-chunk stall watchdog (no fixed 90s ceiling!) and compute SHA-256
+      if (!buf) {
+        this._updateInstallJob({
+          phase: 'DOWNLOADING',
+          downloadedBytes: 0,
+          totalBytes: expectedTotalBytes,
+          percent: 0,
+          speedKBps: 0,
+          message: `${safeFileName} 다운로드 시작...`
+        });
+
+        const binResp = await fetchGithubChecked(targetRel.setupAsset.downloadUrl, { fetchImpl: doFetch, timeoutMs: 30000 });
+        if (!binResp.ok) {
+          return failAndRecord(502, `INSTALLER_DOWNLOAD_HTTP_${binResp.status}`, `설치기 다운로드 실패 (HTTP ${binResp.status}).`);
+        }
+
+        buf = await readResponseToBufferWithProgress(binResp, {
+          expectedTotalBytes,
+          maxBytes: MAX_INSTALLER_BYTES,
+          stallTimeoutMs: stallTimeoutMs || DEFAULT_DOWNLOAD_STALL_TIMEOUT_MS,
+          totalTimeoutMs: totalTimeoutMs || DEFAULT_DOWNLOAD_TOTAL_TIMEOUT_MS,
+          onProgress: ({ downloadedBytes, totalBytes, percent, speedKBps }) => {
+            const dlMb = (downloadedBytes / (1024 * 1024)).toFixed(1);
+            const totMb = totalBytes > 0 ? (totalBytes / (1024 * 1024)).toFixed(1) : '?';
+            const spdTxt = speedKBps > 0 ? ` · ${speedKBps} KB/s` : '';
+            this._updateInstallJob({
+              phase: 'DOWNLOADING',
+              downloadedBytes,
+              totalBytes: totalBytes || expectedTotalBytes,
+              percent,
+              speedKBps,
+              message: `${safeFileName} 다운로드 중... ${percent}% (${dlMb} / ${totMb} MB${spdTxt})`
+            });
+          }
+        });
+
+        if (buf.length === 0 || buf.length > MAX_INSTALLER_BYTES) {
+          return failAndRecord(400, 'INSTALLER_SIZE_OUT_OF_RANGE', `다운로드된 설치기 크기(${buf.length} bytes)가 안전 범위를 벗어났습니다.`);
+        }
+
+        this._updateInstallJob({
+          phase: 'VERIFYING_SHA256',
+          downloadedBytes: buf.length,
+          totalBytes: buf.length,
+          percent: 100,
+          message: `${safeFileName} SHA-256 무결성 검증 중...`
+        });
+
+        actualSha256 = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
+        if (actualSha256 !== expectedSha256) {
+          return failAndRecord(
+            400,
+            'UPDATE_SHA256_MISMATCH',
+            `SHA-256 무결성 검증 실패! 기대값(${expectedSha256.slice(0, 12)}...) != 실제값(${actualSha256.slice(0, 12)}...) — 안전을 위해 설치를 중단했습니다.`,
+            { expectedSha256, actualSha256 }
+          );
+        }
+
+        shouldDeleteOnError = true;
+        fs.writeFileSync(downloadedPath, buf);
+        shouldDeleteOnError = false;
+      }
 
       const installDir = this.resolveInstallTargetDir();
       if (dryRun === true) {
-        return {
+        const dryOut = {
           ok: true,
           statusCode: 200,
           dryRun: true,
           status: 'VERIFIED_DRY_RUN',
           tagName: targetRel.tagName,
+          commitShort: targetRel.commitShort,
           assetName: safeFileName,
           bytes: buf.length,
           verifiedSha256: actualSha256,
+          cachedReuse,
           downloadedPath,
           installDir,
           stateDir: this.stateDir,
           dataPreserved: true
         };
+        this._updateInstallJob({
+          inProgress: false,
+          ok: true,
+          phase: 'VERIFIED_DRY_RUN',
+          status: 'VERIFIED_DRY_RUN',
+          verifiedSha256: actualSha256,
+          cachedReuse,
+          installDir,
+          message: `✅ ${targetRel.tagName} (${safeFileName}) SHA-256 검증 완료 (Dry Run).`,
+          finishedAt: new Date().toISOString()
+        });
+        return dryOut;
       }
 
+      this._updateInstallJob({
+        phase: 'LAUNCHING_INSTALLER',
+        verifiedSha256: actualSha256,
+        installDir,
+        message: `✅ SHA-256 무결성 검증 통과 — 5종 스위트 설치기를 실행하는 중...`
+      });
+
       const args = launchSilent
-        ? ['--silent', '--skip-browser', '--delay-ms', '1200', '--restart-sidecar', '--install-dir', installDir, '--state-dir', this.stateDir]
+        ? ['--silent', '--skip-browser', '--delay-ms', '2500', '--restart-sidecar', '--install-dir', installDir, '--state-dir', this.stateDir]
         : ['--install-dir', installDir, '--state-dir', this.stateDir];
 
       const child = doSpawn(downloadedPath, args, {
@@ -427,6 +747,25 @@ class XpiderAppUpdater {
         windowsHide: Boolean(launchSilent)
       });
       if (child && typeof child.unref === 'function') child.unref();
+
+      const okMsg = `✅ ${targetRel.tagName} (${safeFileName}) SHA-256 무결성 검증 완료 후 설치를 시작했습니다! 기존 API 키·OAuth·계정·설정은 100% 유지됩니다. 약 5초 후 chrome://extensions에서 XPIDER 새로고침(🔄)을 눌러 최신 버전을 적용하세요.`;
+      const extDir = path.join(installDir, 'extension');
+      this._updateInstallJob({
+        inProgress: false,
+        ok: true,
+        phase: 'INSTALLER_LAUNCHED',
+        status: 'INSTALLER_LAUNCHED',
+        tagName: targetRel.tagName,
+        commitShort: targetRel.commitShort,
+        assetName: safeFileName,
+        bytes: buf.length,
+        verifiedSha256: actualSha256,
+        cachedReuse,
+        installDir,
+        extensionDir: extDir,
+        message: okMsg,
+        finishedAt: new Date().toISOString()
+      });
 
       return {
         ok: true,
@@ -437,23 +776,23 @@ class XpiderAppUpdater {
         assetName: safeFileName,
         bytes: buf.length,
         verifiedSha256: actualSha256,
+        cachedReuse,
         downloadedPath,
         installDir,
         stateDir: this.stateDir,
-        extensionDir: path.join(installDir, 'extension'),
+        extensionDir: extDir,
         dataPreserved: true,
-        message: `✅ ${targetRel.tagName} (${safeFileName}) SHA-256 무결성 검증 완료 후 설치를 시작했습니다! 기존 API 키·OAuth·계정·설정은 100% 유지됩니다. 약 5초 후 chrome://extensions에서 XPIDER 새로고침(🔄)을 눌러 최신 버전을 적용하세요.`
+        message: okMsg
       };
     } catch (err) {
-      if (downloadedPath && fs.existsSync(downloadedPath)) {
+      if (shouldDeleteOnError && downloadedPath && fs.existsSync(downloadedPath)) {
         try { fs.unlinkSync(downloadedPath); } catch (_) {}
       }
-      return {
-        ok: false,
-        statusCode: 502,
-        reason: err?.code || 'UPDATE_INSTALL_FAILED',
-        message: `업데이트 다운로드/설치 중 오류가 발생했습니다: ${err?.message || 'UNKNOWN_ERROR'}`
-      };
+      return failAndRecord(
+        502,
+        err?.code || 'UPDATE_INSTALL_FAILED',
+        `업데이트 다운로드/설치 중 오류가 발생했습니다: ${err?.message || 'UNKNOWN_ERROR'}`
+      );
     } finally {
       this._installInFlight = false;
     }

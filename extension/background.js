@@ -5734,26 +5734,33 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
         case 'REMOVE_GMAIL_WEB_COMPOSE_ITEM':
         case 'GET_APP_VERSION_INFO':
         case 'CHECK_APP_UPDATE':
-        case 'INSTALL_APP_UPDATE': {
+        case 'INSTALL_APP_UPDATE':
+        case 'GET_APP_UPDATE_INSTALL_STATUS': {
             (async () => {
                 const bgT0 = Date.now();
                 const reqPort = Number(request.sidecarPort);
                 const ctrlPort = (Number.isInteger(reqPort) && reqPort >= 1024 && reqPort <= 65535) ? reqPort : 18990;
+                const isAsyncStart = request.action === 'INSTALL_APP_UPDATE' && request.payload && request.payload.asyncMode === true;
                 const actionTimeout = request.action === 'INSTALL_APP_UPDATE'
-                    ? 125000
-                    : (request.action === 'GET_APP_VERSION_INFO' ? 8000 : 18000);
+                    ? (isAsyncStart ? 25000 : 300000)
+                    : (request.action === 'GET_APP_VERSION_INFO' || request.action === 'GET_APP_UPDATE_INSTALL_STATUS' ? 8000 : 18000);
                 try {
                     const res = await callLocalEmailSidecarForUpdater(request.action, {
                         port: ctrlPort,
                         payload: request.payload || null,
                         timeoutMs: actionTimeout,
-                        loadedCommitShort: String(request.loadedCommitShort || '').trim()
+                        loadedCommitShort: String(request.loadedCommitShort || '').trim(),
+                        preferredTier: String(request.preferredTier || (request.action === 'GET_APP_UPDATE_INSTALL_STATUS' ? (globalThis.__xpiderLastInstallJobTier || '') : '')).trim()
                     });
+                    if (request.action === 'INSTALL_APP_UPDATE' && res && res.ok && res.updaterTier) {
+                        globalThis.__xpiderLastInstallJobTier = res.updaterTier;
+                    }
                     sendResponse({
                         ok: Boolean(res && res.ok),
                         httpStatus: res ? res.httpStatus : 0,
                         data: (res && res.data) || {},
                         error: (res && res.error) || null,
+                        updaterTier: (res && res.updaterTier) || null,
                         debugTrace: {
                             action: request.action,
                             elapsedMs: Date.now() - bgT0,
@@ -12472,13 +12479,15 @@ async function callLocalEmailSidecarForUpdater(action, {
     payload = null,
     timeoutMs = 18000,
     loadedCommitShort = '',
+    preferredTier = '',
     fetchImpl = null,
     relayTokenOverride = null
 } = {}) {
     const routeTable = {
         GET_APP_VERSION_INFO: { method: 'GET', path: '/app/update/current' },
         CHECK_APP_UPDATE: { method: 'GET', path: '/app/update/check' },
-        INSTALL_APP_UPDATE: { method: 'POST', path: '/app/update/install' }
+        INSTALL_APP_UPDATE: { method: 'POST', path: '/app/update/install' },
+        GET_APP_UPDATE_INSTALL_STATUS: { method: 'GET', path: '/app/update/install/status' }
     };
     const spec = routeTable[action];
     if (!spec) {
@@ -12487,10 +12496,13 @@ async function callLocalEmailSidecarForUpdater(action, {
     const doFetchImpl = typeof fetchImpl === 'function' ? fetchImpl : fetch;
     const ctrlPort = (Number.isInteger(Number(port)) && Number(port) >= 1024 && Number(port) <= 65535) ? Number(port) : 18990;
     const relayPort = (Number.isInteger(Number(relayControlPort)) && Number(relayControlPort) >= 1024 && Number(relayControlPort) <= 65535) ? Number(relayControlPort) : 18989;
-    const totalBudgetMs = Math.max(4000, Number(timeoutMs) || (action === 'INSTALL_APP_UPDATE' ? 125000 : 18000));
+    const isSyncInstall = action === 'INSTALL_APP_UPDATE' && !(payload && payload.asyncMode === true);
+    const totalBudgetMs = Math.max(4000, Number(timeoutMs) || (isSyncInstall ? 300000 : (action === 'INSTALL_APP_UPDATE' ? 25000 : 18000)));
     const deadlineAt = Date.now() + totalBudgetMs;
     const remainingMs = () => Math.max(0, deadlineAt - Date.now());
     const isPost = spec.method === 'POST';
+    const perPortCapMs = isSyncInstall ? 290000 : (action === 'INSTALL_APP_UPDATE' ? 14000 : 10000);
+    const preferRelayFirst = preferredTier === 'privacy_relay_18989';
 
     const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
     const ensureBypass = async (p) => {
@@ -12541,11 +12553,12 @@ async function callLocalEmailSidecarForUpdater(action, {
     };
 
     let lastErr = null;
+    let sidecarAlreadyAlive = false;
 
-    // ── TIER 1: Email Sidecar (18990) FAST-PATH if ALREADY RUNNING (zero WMI cold-start stall!) ──
-    await ensureBypass(ctrlPort);
-    const sidecarAlreadyAlive = await probeLocalAlive(ctrlPort, 700);
-    if (sidecarAlreadyAlive && remainingMs() >= 1500) {
+    const trySidecarWarm = async () => {
+        await ensureBypass(ctrlPort);
+        sidecarAlreadyAlive = await probeLocalAlive(ctrlPort, 700);
+        if (!sidecarAlreadyAlive || remainingMs() < 1500) return null;
         try {
             let tok = globalThis.__xpiderPairedSidecarToken || null;
             if (!tok) {
@@ -12557,7 +12570,7 @@ async function callLocalEmailSidecarForUpdater(action, {
                 tok = (pairRes && pairRes.token) || null;
             }
             if (tok && remainingMs() >= 1200) {
-                let res1 = await callPortUpdater(ctrlPort, tok, action === 'INSTALL_APP_UPDATE' ? Math.min(115000, remainingMs()) : Math.min(10000, remainingMs()));
+                let res1 = await callPortUpdater(ctrlPort, tok, Math.min(perPortCapMs, remainingMs()));
                 if (res1.httpStatus === 401 && remainingMs() >= 2500) {
                     globalThis.__xpiderPairedSidecarToken = null;
                     const pair2 = await pairEmailSidecarTokenSingleFlight(ctrlPort, {
@@ -12566,7 +12579,7 @@ async function callLocalEmailSidecarForUpdater(action, {
                         timeoutMs: Math.min(4000, remainingMs())
                     });
                     if (pair2 && pair2.token && remainingMs() >= 1200) {
-                        res1 = await callPortUpdater(ctrlPort, pair2.token, Math.min(9000, remainingMs()));
+                        res1 = await callPortUpdater(ctrlPort, pair2.token, Math.min(perPortCapMs, remainingMs()));
                     }
                 }
                 if (res1.ok || (res1.httpStatus >= 400 && res1.httpStatus < 500 && res1.httpStatus !== 401 && res1.httpStatus !== 404)) {
@@ -12577,10 +12590,11 @@ async function callLocalEmailSidecarForUpdater(action, {
         } catch (err1) {
             lastErr = (err1 && err1.message) || 'SIDECAR_18990_ERROR';
         }
-    }
+        return null;
+    };
 
-    // ── TIER 2: Always-On Privacy Relay Control Plane (18989) — 24/7 Supervised, Zero Cold-Start! ──
-    if (remainingMs() >= 1800) {
+    const tryPrivacyRelay = async () => {
+        if (remainingMs() < 1800) return null;
         await ensureBypass(relayPort);
         try {
             let relayTok = relayTokenOverride || null;
@@ -12594,14 +12608,14 @@ async function callLocalEmailSidecarForUpdater(action, {
                 }
             }
             if (relayTok && remainingMs() >= 1200) {
-                let res2 = await callPortUpdater(relayPort, relayTok, action === 'INSTALL_APP_UPDATE' ? Math.min(115000, remainingMs()) : Math.min(10000, remainingMs()));
+                let res2 = await callPortUpdater(relayPort, relayTok, Math.min(perPortCapMs, remainingMs()));
                 if (res2.httpStatus === 401 && pg && typeof pg.fetchRelayControlToken === 'function' && remainingMs() >= 2500) {
                     const freshRelayTok = await Promise.race([
                         pg.fetchRelayControlToken().catch(() => null),
                         new Promise(r => setTimeout(() => r(null), Math.min(2500, remainingMs())))
                     ]);
                     if (freshRelayTok && remainingMs() >= 1200) {
-                        res2 = await callPortUpdater(relayPort, freshRelayTok, Math.min(9000, remainingMs()));
+                        res2 = await callPortUpdater(relayPort, freshRelayTok, Math.min(perPortCapMs, remainingMs()));
                     }
                 }
                 if (res2.ok || (res2.httpStatus >= 400 && res2.httpStatus < 500 && res2.httpStatus !== 401 && res2.httpStatus !== 404)) {
@@ -12612,7 +12626,14 @@ async function callLocalEmailSidecarForUpdater(action, {
         } catch (err2) {
             lastErr = (err2 && err2.message) || 'RELAY_18989_ERROR';
         }
-    }
+        return null;
+    };
+
+    // ── TIER 1 & TIER 2 (honor preferredTier when polling an active async install job!) ──
+    const primaryRes = preferRelayFirst ? await tryPrivacyRelay() : await trySidecarWarm();
+    if (primaryRes) return primaryRes;
+    const secondaryRes = preferRelayFirst ? await trySidecarWarm() : await tryPrivacyRelay();
+    if (secondaryRes) return secondaryRes;
 
     // ── TIER 3: Single Bounded Cold Wake of Email Sidecar (18990) (only if 18989 didn't support /app/update/*) ──
     if (!sidecarAlreadyAlive && remainingMs() >= 5500) {
@@ -12625,7 +12646,7 @@ async function callLocalEmailSidecarForUpdater(action, {
             });
             const coldTok = (pairCold && pairCold.token) || globalThis.__xpiderPairedSidecarToken || null;
             if (coldTok && remainingMs() >= 1500) {
-                const res3 = await callPortUpdater(ctrlPort, coldTok, action === 'INSTALL_APP_UPDATE' ? Math.min(105000, remainingMs()) : Math.min(7500, remainingMs()));
+                const res3 = await callPortUpdater(ctrlPort, coldTok, Math.min(perPortCapMs, remainingMs()));
                 if (res3.ok || (res3.httpStatus >= 400 && res3.httpStatus < 500 && res3.httpStatus !== 401)) {
                     return { ...res3, updaterTier: 'sidecar_18990_cold_wake' };
                 }
@@ -12680,7 +12701,8 @@ function handleExternalCooperativeProxyMessage(request, sender, sendResponse) {
         'XPIDER_COOP_PROXY_STATUS',
         'XPIDER_COOP_GET_VERSION_INFO',
         'XPIDER_COOP_CHECK_UPDATE',
-        'XPIDER_COOP_INSTALL_UPDATE'
+        'XPIDER_COOP_INSTALL_UPDATE',
+        'XPIDER_COOP_GET_INSTALL_STATUS'
     ];
     if (!allowedActions.includes(request.action)) {
         return false;
@@ -12693,11 +12715,12 @@ function handleExternalCooperativeProxyMessage(request, sender, sendResponse) {
         return false;
     }
 
-    // [RC37 Suite Master Updater Hub] Strictly allow ONLY the 4 trusted sibling suite extensions
+    // [RC37/RC61 Suite Master Updater Hub] Strictly allow ONLY the 4 trusted sibling suite extensions
     if (
         request.action === 'XPIDER_COOP_GET_VERSION_INFO' ||
         request.action === 'XPIDER_COOP_CHECK_UPDATE' ||
-        request.action === 'XPIDER_COOP_INSTALL_UPDATE'
+        request.action === 'XPIDER_COOP_INSTALL_UPDATE' ||
+        request.action === 'XPIDER_COOP_GET_INSTALL_STATUS'
     ) {
         if (!XPIDER_COOP_SUITE_PEER_IDS.includes(senderId)) {
             sendResponse({ ok: false, error: 'UNAUTHORIZED_SENDER', reason: 'NOT_TRUSTED_XPIDER_SIBLING' });
@@ -12717,31 +12740,43 @@ function handleExternalCooperativeProxyMessage(request, sender, sendResponse) {
             try {
                 const reqPort = Number(request.sidecarPort);
                 const ctrlPort = (Number.isInteger(reqPort) && reqPort >= 1024 && reqPort <= 65535) ? reqPort : 18990;
+                const wantAsync = request.asyncMode === true;
                 const actionMap = {
                     XPIDER_COOP_GET_VERSION_INFO: { act: 'GET_APP_VERSION_INFO', timeoutMs: 8000, payload: null },
                     XPIDER_COOP_CHECK_UPDATE: { act: 'CHECK_APP_UPDATE', timeoutMs: 18000, payload: null },
+                    XPIDER_COOP_GET_INSTALL_STATUS: { act: 'GET_APP_UPDATE_INSTALL_STATUS', timeoutMs: 8000, payload: null },
                     XPIDER_COOP_INSTALL_UPDATE: {
                         act: 'INSTALL_APP_UPDATE',
-                        timeoutMs: 125000,
+                        timeoutMs: wantAsync ? 25000 : 300000,
                         payload: {
                             confirmInstall: true,
                             tagName: String(request.tagName || '').trim(),
-                            launchSilent: request.launchSilent !== false
+                            launchSilent: request.launchSilent !== false,
+                            ...(wantAsync ? { asyncMode: true } : {})
                         }
                     }
                 };
                 const mapped = actionMap[request.action];
+                const prefTier = String(
+                    request.preferredTier ||
+                    (request.action === 'XPIDER_COOP_GET_INSTALL_STATUS' ? (globalThis.__xpiderLastInstallJobTier || '') : '')
+                ).trim();
                 const res = await callLocalEmailSidecarForUpdater(mapped.act, {
                     port: ctrlPort,
                     payload: mapped.payload,
                     timeoutMs: mapped.timeoutMs,
-                    loadedCommitShort: String(request.loadedCommitShort || '').trim()
+                    loadedCommitShort: String(request.loadedCommitShort || '').trim(),
+                    preferredTier: prefTier
                 });
+                if (request.action === 'XPIDER_COOP_INSTALL_UPDATE' && res && res.ok && res.updaterTier) {
+                    globalThis.__xpiderLastInstallJobTier = res.updaterTier;
+                }
                 const d = (res && res.data && typeof res.data === 'object') ? res.data : {};
                 sendResponse({
                     ...d,
                     ok: Boolean(res && res.ok && d.ok),
                     httpStatus: res ? res.httpStatus : 0,
+                    updaterTier: (res && res.updaterTier) || null,
                     error: (res && res.ok && d.ok) ? null : (d.message || d.reason || (res && res.error) || 'SIDECAR_UPDATER_ERROR'),
                     handledByMaster: true,
                     masterId: selfId,

@@ -1601,7 +1601,7 @@ function callBg(msg, opts = {}) {
             : ((action === 'VERIFY_RECIPIENT_DOMAINS_DNS' || action === 'START_SECOND_WAVE') ? 30000 : 20000))))));
   const timeoutMs = Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : defaultTimeoutMs;
   const startedAt = Date.now();
-  const isNoisyPoll = action === 'GET_CAMPAIGN_PROGRESS' || action === 'GET_EMAIL_SIDECAR_LOGS';
+  const isNoisyPoll = action === 'GET_CAMPAIGN_PROGRESS' || action === 'GET_EMAIL_SIDECAR_LOGS' || action === 'GET_APP_UPDATE_INSTALL_STATUS';
   if (!isNoisyPoll) {
     studioDebugLog('INFO', 'BG', `REQ ${action}`, { port: msg?.sidecarPort || 18990, timeoutMs });
   }
@@ -8002,7 +8002,7 @@ function createBuiltinRecipientManager() {
 
       if (instBtn) instBtn.disabled = true;
       if (card) card.className = 'app-update-card';
-      if (txt) txt.textContent = `⏳ GitHub에서 ${assetName} 다운로드 및 SHA-256 무결성 검증 중... (약 50MB · 잠시만 기다려 주세요)`;
+      if (txt) txt.textContent = `⏳ GitHub에서 ${assetName} 백그라운드 다운로드를 시작하는 중...`;
 
       try {
         const { sidecarPort, sidecarToken } = getSidecarConfig();
@@ -8010,23 +8010,84 @@ function createBuiltinRecipientManager() {
           action: 'INSTALL_APP_UPDATE',
           sidecarPort,
           sidecarToken,
-          payload: { confirmInstall: true, tagName: targetTag, launchSilent: true }
-        }, { timeoutMs: 130000 });
+          payload: { confirmInstall: true, tagName: targetTag, launchSilent: true, asyncMode: true }
+        }, { timeoutMs: 35000 });
         if (!r?.ok || !r.data?.ok) {
           if (card) card.className = 'app-update-card err';
           if (txt) txt.textContent = `❌ 업데이트 다운로드/설치 실패: ${r?.data?.message || r?.data?.reason || r?.error || 'INSTALL_FAILED'}`;
           return;
         }
+        const renderDone = (d) => {
+          if (card) card.className = 'app-update-card ok';
+          if (txt) {
+            txt.textContent = [
+              `✅ ${d.message || '최신 버전 설치를 시작했습니다!'}`,
+              `• 검증된 SHA-256: ${String(d.verifiedSha256 || '').slice(0, 24)}...`,
+              `• 설치 폴더: ${d.installDir || '%LOCALAPPDATA%\\XPIDER\\App'} (확장 폴더: ${d.extensionDir || ''})`,
+              `• 다음 단계: 약 5초 후 Chrome의 chrome://extensions에서 XPIDER 확장을 새로고침(🔄)하거나 위 확장 폴더를 로드하세요.`
+            ].join('\n');
+          }
+        };
         const d = r.data;
-        if (card) card.className = 'app-update-card ok';
-        if (txt) {
-          txt.textContent = [
-            `✅ ${d.message || '최신 버전 설치를 시작했습니다!'}`,
-            `• 검증된 SHA-256: ${String(d.verifiedSha256 || '').slice(0, 24)}...`,
-            `• 설치 폴더: ${d.installDir || '%LOCALAPPDATA%\\XPIDER\\App'} (확장 폴더: ${d.extensionDir || ''})`,
-            `• 다음 단계: 약 5초 후 Chrome의 chrome://extensions에서 XPIDER 확장을 새로고침(🔄)하거나 위 확장 폴더를 로드하세요.`
-          ].join('\n');
+        if (d.asyncJob === true || d.status === 'INSTALL_JOB_STARTED' || d.status === 'INSTALL_JOB_IN_PROGRESS') {
+          const hostingTier = String(r.updaterTier || r.debugTrace?.updaterTier || '').trim();
+          const pollStartAt = Date.now();
+          let consecutivePollFail = 0;
+          let lastPhase = d.job?.phase || 'STARTING';
+          let lastVerifiedSha = '';
+          const fmt = (st) => {
+            const pct = Number(st.percent || 0);
+            const dlMb = st.downloadedBytes > 0 ? (st.downloadedBytes / (1024 * 1024)).toFixed(1) : '0.0';
+            const totMb = st.totalBytes > 0 ? (st.totalBytes / (1024 * 1024)).toFixed(1) : '';
+            const spd = st.speedKBps > 0 ? ` · ${st.speedKBps} KB/s` : '';
+            if (st.phase === 'DOWNLOADING' && totMb) {
+              return `⏳ ${st.assetName || assetName} 다운로드 중... ${pct}% (${dlMb} / ${totMb} MB${spd}) — 백그라운드 스트리밍 진행 중`;
+            }
+            return `⏳ ${st.message || `${assetName} 다운로드 및 SHA-256 무결성 검증 중...`}`;
+          };
+          if (d.job && txt) txt.textContent = fmt(d.job);
+          while (Date.now() - pollStartAt < 930000) {
+            await new Promise((res) => setTimeout(res, 1200));
+            const pr = await callBg({
+              action: 'GET_APP_UPDATE_INSTALL_STATUS',
+              sidecarPort,
+              sidecarToken,
+              preferredTier: hostingTier
+            }, { timeoutMs: 12000 });
+            const st = pr?.data;
+            if (!pr?.ok || !st) {
+              consecutivePollFail++;
+              if ((lastPhase === 'LAUNCHING_INSTALLER' || lastPhase === 'VERIFYING_SHA256') && consecutivePollFail >= 2) {
+                renderDone({ verifiedSha256: lastVerifiedSha, message: '최신 버전 설치기가 실행되어 로컬 서비스를 재시작하는 중입니다!' });
+                return;
+              }
+              if (consecutivePollFail >= 8) {
+                if (card) card.className = 'app-update-card err';
+                if (txt) txt.textContent = `❌ 업데이트 진행 상태 조회 실패: ${pr?.error || 'COMPANION_DISCONNECTED'}`;
+                return;
+              }
+              continue;
+            }
+            consecutivePollFail = 0;
+            if (st.phase) lastPhase = st.phase;
+            if (st.verifiedSha256) lastVerifiedSha = String(st.verifiedSha256);
+            if (st.inProgress === true) {
+              if (txt) txt.textContent = fmt(st);
+              continue;
+            }
+            if (st.ok && (st.phase === 'INSTALLER_LAUNCHED' || st.status === 'INSTALLER_LAUNCHED' || st.phase === 'VERIFIED_DRY_RUN')) {
+              renderDone(st);
+              return;
+            }
+            if (card) card.className = 'app-update-card err';
+            if (txt) txt.textContent = `❌ 업데이트 다운로드/설치 실패: ${st.message || st.reason || 'INSTALL_FAILED'}`;
+            return;
+          }
+          if (card) card.className = 'app-update-card err';
+          if (txt) txt.textContent = '❌ 업데이트 다운로드가 15분을 초과했습니다. 네트워크 상태를 확인 후 다시 시도해 주세요.';
+          return;
         }
+        renderDone(d);
       } catch (err) {
         if (card) card.className = 'app-update-card err';
         if (txt) txt.textContent = `❌ 업데이트 설치 오류: ${err?.message || String(err)}`;

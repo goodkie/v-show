@@ -292,12 +292,13 @@ class PrivacyRelayService {
       cacheTtlMs: options.decodoCacheTtlMs,
       refreshCooldownMs: options.decodoRefreshCooldownMs
     });
-    // [RC58] Always-On App Updater on 18989 (fail-closed SHA-256 + explicit confirmInstall=true)
-    // Eliminates MASTER_TIMEOUT when Email Sidecar (18990) is cold/stopped on sibling update checks.
+    // [RC58/RC61] Always-On App Updater on 18989 (fail-closed SHA-256 + async progress + explicit confirmInstall=true)
+    // Eliminates MASTER_TIMEOUT / SIDECAR_TIMEOUT when Email Sidecar (18990) is cold/stopped on sibling update checks/installs.
+    this.trustedTestMode = Boolean(options.trustedTestMode);
     this.appUpdater = new XpiderAppUpdater({
       appRoot: options.appRoot || path.resolve(__dirname, '..'),
       stateDir: options.updaterStateDir || path.join(process.env.LOCALAPPDATA || this.companionDir, 'XPIDER', 'Sidecar'),
-      trustedTestMode: Boolean(options.trustedTestMode),
+      trustedTestMode: this.trustedTestMode,
       fetchImpl: options.updaterFetchImpl || null,
       spawnImpl: options.updaterSpawnImpl || null
     });
@@ -2575,6 +2576,13 @@ class PrivacyRelayService {
         return;
       }
 
+      if (pathname === '/app/update/install/status' && req.method === 'GET') {
+        const st = this.appUpdater.getInstallJobStatus();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ...st, hostService: 'privacy_relay_18989' }));
+        return;
+      }
+
       if (pathname === '/app/update/install' && req.method === 'POST') {
         let rawBody = '';
         let tooLarge = false;
@@ -2589,10 +2597,22 @@ class PrivacyRelayService {
           if (tooLarge) return;
           try {
             const payload = rawBody ? JSON.parse(rawBody) : {};
+            if (payload.asyncMode === true) {
+              const jobOut = this.appUpdater.startInstallJob({
+                confirmInstall: payload.confirmInstall === true,
+                tagName: String(payload.tagName || '').trim(),
+                launchSilent: payload.launchSilent !== false,
+                dryRun: Boolean(this.trustedTestMode && payload.dryRun === true)
+              });
+              res.writeHead(jobOut.statusCode || (jobOut.ok ? 202 : 400), { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ...jobOut, hostService: 'privacy_relay_18989' }));
+              return;
+            }
             const out = await this.appUpdater.downloadAndInstallUpdate({
               confirmInstall: payload.confirmInstall === true,
               tagName: String(payload.tagName || '').trim(),
-              launchSilent: payload.launchSilent !== false
+              launchSilent: payload.launchSilent !== false,
+              dryRun: Boolean(this.trustedTestMode && payload.dryRun === true)
             });
             res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ ...out, hostService: 'privacy_relay_18989' }));

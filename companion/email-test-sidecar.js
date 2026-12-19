@@ -2406,6 +2406,13 @@ class EmailTestSidecar {
           return;
         }
 
+        if (pathname === '/app/update/install/status' && req.method === 'GET') {
+          const st = this.appUpdater.getInstallJobStatus();
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ...st, hostService: 'sidecar_18990' }));
+          return;
+        }
+
         if (pathname === '/app/update/install' && req.method === 'POST') {
           let raw = '';
           let tooLarge = false;
@@ -2438,6 +2445,23 @@ class EmailTestSidecar {
                 }));
                 return;
               }
+              if (payload.asyncMode === true) {
+                const jobOut = this.appUpdater.startInstallJob({
+                  confirmInstall: payload.confirmInstall === true,
+                  tagName: typeof payload.tagName === 'string' ? payload.tagName : '',
+                  launchSilent: payload.launchSilent !== false,
+                  dryRun: Boolean(this.trustedTestMode && payload.dryRun === true)
+                });
+                this._recordDiag(jobOut.ok ? 'INFO' : 'WARN', 'APP_UPDATER', 'INSTALL_ASYNC_START', {
+                  ok: jobOut.ok,
+                  status: jobOut.status || null,
+                  jobId: jobOut.jobId || null,
+                  reason: jobOut.reason || null
+                });
+                res.writeHead(jobOut.statusCode || (jobOut.ok ? 202 : 400), { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ...jobOut, hostService: 'sidecar_18990' }));
+                return;
+              }
               const out = await this.appUpdater.downloadAndInstallUpdate({
                 confirmInstall: payload.confirmInstall === true,
                 tagName: typeof payload.tagName === 'string' ? payload.tagName : '',
@@ -2451,7 +2475,7 @@ class EmailTestSidecar {
                 reason: out.reason || null
               });
               res.writeHead(out.statusCode || (out.ok ? 200 : 400), { 'Content-Type': 'application/json' });
-              res.end(JSON.stringify(out));
+              res.end(JSON.stringify({ ...out, hostService: 'sidecar_18990' }));
             } catch (err) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ ok: false, reason: 'UPDATE_INSTALL_EXCEPTION', message: err?.message || 'UPDATE_INSTALL_EXCEPTION' }));
