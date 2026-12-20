@@ -318,12 +318,13 @@ function patchStagedSiblingExtension({
     versionBarInjected = true;
   }
 
-  // 6. [RC51 + RC52] For BingMaps, install manual MAP_MOVE_TIMEOUT UI, long-cruise stability/self-heal & session export naming (non-destructive)
+  // 6. [RC51 + RC52 + RC62 + RC63] For BingMaps, install manual MAP_MOVE_TIMEOUT UI, long-cruise stability/self-heal, precision geo-nav, bidirectional Scale/Zoom Lock & session export naming (non-destructive)
   let bingMoveTimeoutInstalled = false;
   let bingStabilityInstalled = false;
   let bingSessionExportInstalled = false;
   let obstacleEscapeInstalled = false;
   let geoNavInstalled = false;
+  let zoomLockInstalled = false;
   if (role === 'bingmaps') {
     const spHtmlPath = path.join(targetExtDir, 'sidepanel.html');
     const spJsPath = path.join(targetExtDir, 'sidepanel.js');
@@ -402,6 +403,37 @@ function patchStagedSiblingExtension({
           /(<input[^>]*id="cruiserSkipK"[^>]*>)/,
           '$1\n          <div id="xpiderBingObstacleHint" style="font-size: 9.5px; color: #94a3b8; margin-top: 4px; line-height: 1.35;">빈 구역 K회 연속 감지 → 동일방향 K회 이동 → 리드 미감지 시 남쪽+방향반전 K회 이동 후 재탐색 (3사이클 실패 시 \'장애물 발견\' 팝업·일시정지)</div>'
         );
+      }
+      if (!spHtml.includes('xpiderZoomLockControl')) {
+        const zStartAnchor = spHtml.includes('id="xpiderMoveTimeoutControl"') ? '<!-- [RC51]' : '<button id="startCruiserBtn"';
+        const zoomLockBlock = [
+          '<!-- [RC63] Map Scale / Zoom Lock Control (5000피트, 1마일, 2마일 ~ 20마일) -->',
+          '        <div class="range-control" id="xpiderZoomLockControl" style="margin-top: 5px; margin-bottom: 18px;">',
+          '          <div class="range-header" style="align-items: center; gap: 6px;">',
+          '            <label for="cruiserZoomLockToggle" style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer; margin: 0;">',
+          '              <input type="checkbox" id="cruiserZoomLockToggle" checked style="cursor: pointer; accent-color: #38bdf8;">',
+          '              <span>🔒 드래그 줌 유지 (Scale Lock)</span>',
+          '            </label>',
+          '            <span id="cruiserZoomLockVal" class="range-badge">1마일</span>',
+          '          </div>',
+          '          <input type="range" id="cruiserZoomLockScale" min="0" max="20" step="1" value="1" class="modern-slider">',
+          '          <div style="display: flex; justify-content: space-between; font-size: 9px; color: #64748b; margin-top: 2px;">',
+          '            <span>5000피트</span>',
+          '            <span>1마일</span>',
+          '            <span>5마일</span>',
+          '            <span>10마일</span>',
+          '            <span>20마일</span>',
+          '          </div>',
+          '          <div style="font-size: 9.5px; color: #94a3b8; margin-top: 3px; line-height: 1.35;">',
+          '            맵 드래그·재검색 시 자동 확대/축소(200피트↔5마일)를 방지하고 설정한 축척(5000피트·1~20마일)을 항상 유지합니다.',
+          '          </div>',
+          '        </div>',
+          '',
+          '        '
+        ].join('\n');
+        if (spHtml.includes(zStartAnchor)) {
+          spHtml = spHtml.replace(zStartAnchor, `${zoomLockBlock}${zStartAnchor}`);
+        }
       }
       if (!spHtml.includes('xpiderMoveTimeoutControl')) {
         const startBtnAnchor = '<button id="startCruiserBtn"';
@@ -482,7 +514,7 @@ function patchStagedSiblingExtension({
         }
         spJs = spJs.replace(
           startPayloadRe,
-          'emptySkipThreshold: emptySkipThreshold,\n$1moveTimeoutMs: (typeof globalThis.getXpiderBingMapMoveTimeoutMs === \'function\' ? globalThis.getXpiderBingMapMoveTimeoutMs() : 15000),\n$1runId: runId'
+          'emptySkipThreshold: emptySkipThreshold,\n$1moveTimeoutMs: (typeof globalThis.getXpiderBingMapMoveTimeoutMs === \'function\' ? globalThis.getXpiderBingMapMoveTimeoutMs() : 15000),\n$1zoomLockEnabled: (function(){ const el = (typeof document !== \'undefined\' && document.getElementById) ? document.getElementById(\'cruiserZoomLockToggle\') : null; return el ? Boolean(el.checked) : true; })(),\n$1zoomLockScaleIndex: (function(){ const el = (typeof document !== \'undefined\' && document.getElementById) ? document.getElementById(\'cruiserZoomLockScale\') : null; const n = el ? parseInt(el.value, 10) : 1; return Number.isFinite(n) ? Math.max(0, Math.min(20, n)) : 1; })(),\n$1runId: runId'
         );
 
         const hwConfigRe = /config:\s*\{\s*stepSize,\s*range,\s*speedMult\s*\}/;
@@ -553,26 +585,42 @@ function patchStagedSiblingExtension({
         bingSessionExportInstalled = true;
       }
 
-      // [RC62] Persist & live-sync BingMaps Range / Step Size / Speed / Skip K sliders while running!
+      // [RC62/RC63] Persist & live-sync BingMaps Range / Step Size / Speed / Skip K / Scale Zoom Lock sliders while running!
       if (!spJs.includes('RC62_BING_LIVE_SLIDERS_PATCHED')) {
         const bSliderAnchor = "  cruiserRange.addEventListener('input', (e) => {";
         if (spJs.includes(bSliderAnchor)) {
           spJs = spJs.replace(
             bSliderAnchor,
             [
-              '  // [RC62] Persist & live-sync BingMaps cruiser sliders (Range / Step / Speed / Empty-Skip K)',
+              '  // [RC62/RC63] Persist & live-sync BingMaps cruiser sliders (Range / Step / Speed / Empty-Skip K / Scale Zoom Lock)',
+              '  const _rc63FormatZoomScale = (idx, enabled) => {',
+              '    if (!enabled) return \'OFF (자유 줌)\';',
+              '    const n = Math.max(0, Math.min(20, Math.round(Number.isFinite(Number(idx)) ? Number(idx) : 1)));',
+              '    return n === 0 ? \'5000피트\' : `${n}마일`;',
+              '  };',
+              '  const _rc63UpdateBingZoomUi = () => {',
+              '    const zTog = document.getElementById(\'cruiserZoomLockToggle\');',
+              '    const zSl = document.getElementById(\'cruiserZoomLockScale\');',
+              '    const zBadge = document.getElementById(\'cruiserZoomLockVal\');',
+              '    const enabled = zTog ? Boolean(zTog.checked) : true;',
+              '    const idx = zSl ? Math.max(0, Math.min(20, parseInt(zSl.value, 10) || 0)) : 1;',
+              '    if (zBadge) zBadge.textContent = _rc63FormatZoomScale(idx, enabled);',
+              '    if (zSl) zSl.style.opacity = enabled ? \'1\' : \'0.45\';',
+              '    return { enabled, idx };',
+              '  };',
               '  const _rc62SyncBingSliders = (pushLive) => {',
               '    const rVal = cruiserRange ? Math.max(1, Math.min(500, parseInt(cruiserRange.value, 10) || 5)) : 5;',
               '    const sVal = cruiserStep ? Math.max(0.5, Math.min(30, parseFloat(cruiserStep.value) || 3.5)) : 3.5;',
               '    const spVal = cruiserSpeed ? Math.max(0.1, Math.min(3.0, parseFloat(cruiserSpeed.value) || 1.0)) : 1.0;',
               '    const kEl = document.getElementById(\'cruiserSkipK\');',
               '    const kVal = kEl ? Math.max(2, Math.min(5, parseInt(kEl.value, 10) || 3)) : 3;',
-              '    try { chrome.storage.local.set({ xpider_bing_cruiser_cfg_v1: { range: rVal, stepSize: sVal, speedMult: spVal, emptySkipThreshold: kVal } }); } catch (_) {}',
+              '    const zState = _rc63UpdateBingZoomUi();',
+              '    try { chrome.storage.local.set({ xpider_bing_cruiser_cfg_v1: { range: rVal, stepSize: sVal, speedMult: spVal, emptySkipThreshold: kVal, zoomLockEnabled: zState.enabled, zoomLockScaleIndex: zState.idx } }); } catch (_) {}',
               '    if (pushLive) {',
               '      try {',
               '        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {',
               '          if (tabs && tabs[0] && tabs[0].id) {',
-              '            xpiderSendMessage(tabs[0].id, { action: \'updateCruiserConfig\', range: rVal, stepSize: sVal, speedMult: spVal, emptySkipThreshold: kVal });',
+              '            xpiderSendMessage(tabs[0].id, { action: \'updateCruiserConfig\', range: rVal, stepSize: sVal, speedMult: spVal, emptySkipThreshold: kVal, zoomLockEnabled: zState.enabled, zoomLockScaleIndex: zState.idx });',
               '          }',
               '        });',
               '      } catch (_) {}',
@@ -581,7 +629,7 @@ function patchStagedSiblingExtension({
               '  try {',
               '    chrome.storage.local.get([\'xpider_bing_cruiser_cfg_v1\'], (res) => {',
               '      const cfg = res && res.xpider_bing_cruiser_cfg_v1;',
-              '      if (!cfg) return;',
+              '      if (!cfg) { _rc63UpdateBingZoomUi(); return; }',
               '      if (cruiserRange && Number.isFinite(Number(cfg.range))) { cruiserRange.value = String(cfg.range); cruiserRangeVal.innerText = `${cfg.range} Mi`; }',
               '      if (cruiserStep && Number.isFinite(Number(cfg.stepSize))) { cruiserStep.value = String(cfg.stepSize); cruiserStepVal.innerText = `${parseFloat(cfg.stepSize).toFixed(1)} Mi`; }',
               '      if (cruiserSpeed && Number.isFinite(Number(cfg.speedMult))) {',
@@ -592,6 +640,11 @@ function patchStagedSiblingExtension({
               '      const kEl = document.getElementById(\'cruiserSkipK\');',
               '      const kValEl = document.getElementById(\'cruiserSkipKVal\');',
               '      if (kEl && Number.isFinite(Number(cfg.emptySkipThreshold))) { kEl.value = String(cfg.emptySkipThreshold); if (kValEl) kValEl.textContent = String(cfg.emptySkipThreshold); }',
+              '      const zTog = document.getElementById(\'cruiserZoomLockToggle\');',
+              '      const zSl = document.getElementById(\'cruiserZoomLockScale\');',
+              '      if (zTog && cfg.zoomLockEnabled !== undefined) zTog.checked = Boolean(cfg.zoomLockEnabled);',
+              '      if (zSl && Number.isFinite(Number(cfg.zoomLockScaleIndex))) zSl.value = String(Math.max(0, Math.min(20, Math.round(Number(cfg.zoomLockScaleIndex)))));',
+              '      _rc63UpdateBingZoomUi();',
               '    });',
               '  } catch (_) {}',
               '  if (cruiserRange) cruiserRange.addEventListener(\'input\', () => _rc62SyncBingSliders(true));',
@@ -599,7 +652,12 @@ function patchStagedSiblingExtension({
               '  if (cruiserSpeed) cruiserSpeed.addEventListener(\'input\', () => _rc62SyncBingSliders(true));',
               '  const _rc62BingSkipEl = document.getElementById(\'cruiserSkipK\');',
               '  if (_rc62BingSkipEl) _rc62BingSkipEl.addEventListener(\'input\', () => _rc62SyncBingSliders(true));',
+              '  const _rc63BingZoomSl = document.getElementById(\'cruiserZoomLockScale\');',
+              '  const _rc63BingZoomTog = document.getElementById(\'cruiserZoomLockToggle\');',
+              '  if (_rc63BingZoomSl) _rc63BingZoomSl.addEventListener(\'input\', () => _rc62SyncBingSliders(true));',
+              '  if (_rc63BingZoomTog) _rc63BingZoomTog.addEventListener(\'change\', () => _rc62SyncBingSliders(true));',
               '  // RC62_BING_LIVE_SLIDERS_PATCHED',
+              '  // RC63_BING_ZOOM_LOCK_UI_PATCHED',
               bSliderAnchor
             ].join('\n')
           );
@@ -624,7 +682,7 @@ function patchStagedSiblingExtension({
           throw new Error(`BING_CONTENT_START_MSG_ANCHOR_MISMATCH: expected >=2, found ${msgMatches}`);
         }
         contentJs = contentJs.split(msgStartAnchor).join(
-          "else if (req.action === 'startCruiser') cruiser.start(req.range, req.stepSize || 9.0, req.speedMult || 1.0, req.emptySkipThreshold, req.runId, req.moveTimeoutMs);\n  else if (req.action === 'updateCruiserConfig' && typeof XpiderBingStability !== 'undefined') XpiderBingStability.applyBingLiveConfig(cruiser, req);\n  else if (req.action === 'resumeCruiser' && typeof XpiderBingStability !== 'undefined') XpiderBingStability.resumeBingCruiserFromObstacle(cruiser, scraper, sendMessageSafe);\n  else if (req.action === 'setCruiserMoveTimeout' && cruiser && typeof cruiser.setMoveTimeoutMs === 'function') cruiser.setMoveTimeoutMs(req.moveTimeoutMs);"
+          "else if (req.action === 'startCruiser') cruiser.start(req.range, req.stepSize || 9.0, req.speedMult || 1.0, req.emptySkipThreshold, req.runId, req.moveTimeoutMs, req.zoomLockEnabled, req.zoomLockScaleIndex);\n  else if (req.action === 'updateCruiserConfig' && typeof XpiderBingStability !== 'undefined') XpiderBingStability.applyBingLiveConfig(cruiser, req);\n  else if (req.action === 'resumeCruiser' && typeof XpiderBingStability !== 'undefined') XpiderBingStability.resumeBingCruiserFromObstacle(cruiser, scraper, sendMessageSafe);\n  else if (req.action === 'setCruiserMoveTimeout' && cruiser && typeof cruiser.setMoveTimeoutMs === 'function') cruiser.setMoveTimeoutMs(req.moveTimeoutMs);"
         );
 
         const startSigAnchor = 'async start(range, stepSize, speedMult, emptySkipThreshold, externalRunId) {';
@@ -644,7 +702,7 @@ function patchStagedSiblingExtension({
             '        return clamped;',
             '    }',
             '',
-            '    async start(range, stepSize, speedMult, emptySkipThreshold, externalRunId, moveTimeoutMs) {'
+            '    async start(range, stepSize, speedMult, emptySkipThreshold, externalRunId, moveTimeoutMs, zoomLockEnabled, zoomLockScaleIndex) {'
           ].join('\n')
         );
 
@@ -944,6 +1002,8 @@ function patchStagedSiblingExtension({
           '                            speedMult: this.speedMult,',
           '                            emptySkipThreshold: this.scanline ? this.scanline.emptySkipThreshold : 3,',
           '                            moveTimeoutMs: this.moveAckTimeoutMs || 15000,',
+          '                            zoomLockEnabled: this.zoomLockEnabled !== undefined ? Boolean(this.zoomLockEnabled) : true,',
+          '                            zoomLockScaleIndex: Number.isFinite(Number(this.zoomLockScaleIndex)) ? Number(this.zoomLockScaleIndex) : 1,',
           '                            runId: this.runId,',
           '                            currentXSteps: this.currentXSteps,',
           '                            currentYSteps: this.currentYSteps,',
@@ -989,12 +1049,12 @@ function patchStagedSiblingExtension({
 
         // 9. [RC62] Precision Geo-Navigation patches on BingMaps MapCruiser (Web Mercator step drag, real Haversine distance, real Range bounds, teleport guard, unclamped speed)
         if (!contentJs.includes('RC62_BING_GEONAV_PATCHED')) {
-          // 9a. Init geo-nav origin & speed timings on cruiser.start()
+          // 9a. Init geo-nav origin, Scale Zoom Lock & speed timings on cruiser.start()
           const bingStartInitAnchor = "        this.hud.update({ status: 'Engaging Precision Scan', direction: 'Calibrating' });\n        this.run();";
           if (contentJs.includes(bingStartInitAnchor)) {
             contentJs = contentJs.replace(
               bingStartInitAnchor,
-              "        if (typeof XpiderBingStability !== 'undefined' && typeof XpiderBingStability.initBingGeoNavState === 'function') XpiderBingStability.initBingGeoNavState(this);\n        " + bingStartInitAnchor
+              "        if (typeof XpiderBingStability !== 'undefined' && typeof XpiderBingStability.initBingGeoNavState === 'function') XpiderBingStability.initBingGeoNavState(this, { zoomLockEnabled, zoomLockScaleIndex });\n        this._rc63InitialZoomLocked = false;\n        " + bingStartInitAnchor
             );
           }
 
@@ -1011,6 +1071,12 @@ function patchStagedSiblingExtension({
             contentJs = contentJs.replace(
               bingRowAnchor,
               [
+                '            if (!this._rc63InitialZoomLocked && this.zoomLockEnabled && typeof XpiderBingStability !== \'undefined\' && typeof XpiderBingStability.enforceBingZoomLock === \'function\') {',
+                '                this._rc63InitialZoomLocked = true;',
+                '                await XpiderBingStability.enforceBingZoomLock(this, \'cruise_start\');',
+                '                if (!this.active) break;',
+                '                XpiderBingStability.initBingGeoNavState(this, { zoomLockEnabled: this.zoomLockEnabled, zoomLockScaleIndex: this.zoomLockScaleIndex });',
+                '            }',
                 '            const _rc62Bound = (typeof XpiderBingStability !== \'undefined\' && typeof XpiderBingStability.checkBingGeoBoundary === \'function\') ? XpiderBingStability.checkBingGeoBoundary(this) : { hitRowBoundary: false, hitSouthComplete: false, outOfHardFence: false };',
                 '            if (_rc62Bound.outOfHardFence && typeof XpiderBingStability !== \'undefined\' && typeof XpiderBingStability.recoverBingFromTeleport === \'function\') {',
                 '                await XpiderBingStability.recoverBingFromTeleport(this, this.lastValidCoords, _rc62Bound.curCoords, { reason: \'TELEPORT_OUTSIDE_RANGE_FENCE\', jumpMiles: 0, distFromOriginMiles: _rc62Bound.distFromOriginMiles || 0 });',
@@ -1103,7 +1169,7 @@ function patchStagedSiblingExtension({
           '        try {',
           '          if (typeof scraper !== \'undefined\' && scraper && !scraper.active) scraper.start();',
           '          cruiser._pendingResumeState = cp;',
-          '          cruiser.start(cp.range || 5, cp.stepSize || 9.0, cp.speedMult || 1.0, cp.emptySkipThreshold || 3, cp.runId, cp.moveTimeoutMs);',
+          '          cruiser.start(cp.range || 5, cp.stepSize || 9.0, cp.speedMult || 1.0, cp.emptySkipThreshold || 3, cp.runId, cp.moveTimeoutMs, cp.zoomLockEnabled, cp.zoomLockScaleIndex);',
           '        } catch (_) {}',
           '      }, 2500);',
           '    }).catch(() => {});',
@@ -1123,6 +1189,7 @@ function patchStagedSiblingExtension({
       bingStabilityInstalled = contentJs.includes('RC52_STABILITY_PATCHED') && fs.existsSync(path.join(modulesDir, 'xpider-bingmaps-cruiser-stability.js'));
       obstacleEscapeInstalled = contentJs.includes('handleBingEmptySector') && fs.existsSync(path.join(modulesDir, 'xpider-cruiser-obstacle-escape.js'));
       geoNavInstalled = contentJs.includes('RC62_BING_GEONAV_PATCHED') && fs.existsSync(path.join(modulesDir, 'xpider-cruiser-geo-nav.js'));
+      zoomLockInstalled = spHtml.includes('id="cruiserZoomLockScale"') && spJs.includes('RC63_BING_ZOOM_LOCK_UI_PATCHED') && contentJs.includes('enforceBingZoomLock');
     }
   }
 
@@ -1247,7 +1314,29 @@ function patchStagedSiblingExtension({
           throw new Error('GMAPS_SIDEPANEL_START_BTN_ANCHOR_MISSING');
         }
         const emptySkipBlock = [
-          '<!-- [RC55] Empty-Sector Skip Control (Ocean / River / Mountain -> Next Scanline) -->',
+          '<!-- [RC63] Map Scale / Zoom Lock Control (5000피트, 1마일, 2마일 ~ 20마일) -->',
+          '        <div class="range-control" id="xpiderZoomLockControl" style="margin-top: 5px; margin-bottom: 18px;">',
+          '          <div class="range-header" style="align-items: center; gap: 6px;">',
+          '            <label for="cruiserZoomLockToggle" style="display: inline-flex; align-items: center; gap: 5px; cursor: pointer; margin: 0;">',
+          '              <input type="checkbox" id="cruiserZoomLockToggle" checked style="cursor: pointer; accent-color: #38bdf8;">',
+          '              <span>🔒 드래그 줌 유지 (Scale Lock)</span>',
+          '            </label>',
+          '            <span id="cruiserZoomLockVal" class="range-badge">1마일</span>',
+          '          </div>',
+          '          <input type="range" id="cruiserZoomLockScale" min="0" max="20" step="1" value="1" class="modern-slider">',
+          '          <div style="display: flex; justify-content: space-between; font-size: 9px; color: #64748b; margin-top: 2px;">',
+          '            <span>5000피트</span>',
+          '            <span>1마일</span>',
+          '            <span>5마일</span>',
+          '            <span>10마일</span>',
+          '            <span>20마일</span>',
+          '          </div>',
+          '          <div style="font-size: 9.5px; color: #94a3b8; margin-top: 3px; line-height: 1.35;">',
+          '            맵 드래그·재검색 시 자동 확대/축소(200피트↔5마일)를 방지하고 설정한 축척(5000피트·1~20마일)을 항상 유지합니다.',
+          '          </div>',
+          '        </div>',
+          '',
+          '        <!-- [RC55] Empty-Sector Skip Control (Ocean / River / Mountain -> Next Scanline) -->',
           '        <div class="range-control" id="xpiderGmapsEmptySkipControl" style="margin-top: 5px; margin-bottom: 18px;">',
           '          <div class="range-header">',
           '            <span>🌊 Empty-Sector Skip (바다·강·산 자동 라인이동)</span>',
@@ -1287,17 +1376,33 @@ function patchStagedSiblingExtension({
               cruiserSpeedAnchor,
               "  const cruiserEmptySkip = getEl('cruiserEmptySkip');",
               "  const cruiserEmptySkipVal = getEl('cruiserEmptySkipVal');",
+              "  const cruiserZoomLockToggle = getEl('cruiserZoomLockToggle');",
+              "  const cruiserZoomLockScale = getEl('cruiserZoomLockScale');",
+              "  const cruiserZoomLockVal = getEl('cruiserZoomLockVal');",
+              "  const _rc63FormatGmapsZoomScale = (idx, enabled) => {",
+              "    if (!enabled) return 'OFF (자유 줌)';",
+              "    const n = Math.max(0, Math.min(20, Math.round(Number.isFinite(Number(idx)) ? Number(idx) : 1)));",
+              "    return n === 0 ? '5000피트' : `${n}마일`;",
+              "  };",
+              "  const _rc63UpdateGmapsZoomUi = () => {",
+              "    const enabled = cruiserZoomLockToggle ? Boolean(cruiserZoomLockToggle.checked) : true;",
+              "    const idx = cruiserZoomLockScale ? Math.max(0, Math.min(20, parseInt(cruiserZoomLockScale.value, 10) || 0)) : 1;",
+              "    if (cruiserZoomLockVal) cruiserZoomLockVal.innerText = _rc63FormatGmapsZoomScale(idx, enabled);",
+              "    if (cruiserZoomLockScale) cruiserZoomLockScale.style.opacity = enabled ? '1' : '0.45';",
+              "    return { enabled, idx };",
+              "  };",
               "  const _rc62SyncGmapsSliders = (pushLive) => {",
               "    const rVal = cruiserRange ? Math.max(1, Math.min(500, parseInt(cruiserRange.value, 10) || 5)) : 5;",
               "    const sVal = cruiserStep ? Math.max(0.5, Math.min(30, parseFloat(cruiserStep.value) || 3.5)) : 3.5;",
               "    const spVal = cruiserSpeed ? Math.max(0.1, Math.min(3.0, parseFloat(cruiserSpeed.value) || 0.3)) : 0.3;",
               "    const kVal = cruiserEmptySkip ? Math.max(2, Math.min(5, parseInt(cruiserEmptySkip.value, 10) || 3)) : 3;",
-              "    try { chrome.storage.local.set({ xpider_gmaps_empty_skip_k_v1: kVal, xpider_gmaps_cruiser_cfg_v1: { range: rVal, stepSize: sVal, speedMult: spVal, emptySkipThreshold: kVal } }); } catch (_) {}",
+              "    const zState = _rc63UpdateGmapsZoomUi();",
+              "    try { chrome.storage.local.set({ xpider_gmaps_empty_skip_k_v1: kVal, xpider_gmaps_cruiser_cfg_v1: { range: rVal, stepSize: sVal, speedMult: spVal, emptySkipThreshold: kVal, zoomLockEnabled: zState.enabled, zoomLockScaleIndex: zState.idx } }); } catch (_) {}",
               "    if (pushLive) {",
               "      try {",
               "        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {",
               "          if (tabs && tabs[0] && tabs[0].id) {",
-              "            xpiderSendMessage(tabs[0].id, { action: 'updateCruiserConfig', range: rVal, stepSize: sVal, speedMult: spVal, emptySkipThreshold: kVal });",
+              "            xpiderSendMessage(tabs[0].id, { action: 'updateCruiserConfig', range: rVal, stepSize: sVal, speedMult: spVal, emptySkipThreshold: kVal, zoomLockEnabled: zState.enabled, zoomLockScaleIndex: zState.idx });",
               "          }",
               "        });",
               "      } catch (_) {}",
@@ -1320,6 +1425,9 @@ function patchStagedSiblingExtension({
               "        cruiserEmptySkip.value = String(k);",
               "        if (cruiserEmptySkipVal) cruiserEmptySkipVal.innerText = String(k);",
               "      }",
+              "      if (cruiserZoomLockToggle && cfg.zoomLockEnabled !== undefined) cruiserZoomLockToggle.checked = Boolean(cfg.zoomLockEnabled);",
+              "      if (cruiserZoomLockScale && Number.isFinite(Number(cfg.zoomLockScaleIndex))) cruiserZoomLockScale.value = String(Math.max(0, Math.min(20, Math.round(Number(cfg.zoomLockScaleIndex)))));",
+              "      _rc63UpdateGmapsZoomUi();",
               "    });",
               "  } catch (_) {}",
               "  if (cruiserEmptySkip) {",
@@ -1331,7 +1439,10 @@ function patchStagedSiblingExtension({
               "  }",
               "  if (cruiserRange) cruiserRange.addEventListener('input', () => _rc62SyncGmapsSliders(true));",
               "  if (cruiserStep) cruiserStep.addEventListener('input', () => _rc62SyncGmapsSliders(true));",
-              "  if (cruiserSpeed) cruiserSpeed.addEventListener('input', () => _rc62SyncGmapsSliders(true));"
+              "  if (cruiserSpeed) cruiserSpeed.addEventListener('input', () => _rc62SyncGmapsSliders(true));",
+              "  if (cruiserZoomLockScale) cruiserZoomLockScale.addEventListener('input', () => _rc62SyncGmapsSliders(true));",
+              "  if (cruiserZoomLockToggle) cruiserZoomLockToggle.addEventListener('change', () => _rc62SyncGmapsSliders(true));",
+              "  // RC63_GMAPS_ZOOM_LOCK_UI_PATCHED"
             ].join('\n')
           );
           gSpJsModified = true;
@@ -1343,14 +1454,18 @@ function patchStagedSiblingExtension({
           gSpJs = gSpJs.replace(
             cruiserStartRe,
             [
-              '// 1. Send commands to Content Script (RC55: single startCruiser command owns scraper lifecycle; no premature 0-lead Stage 2 abort)',
+              '// 1. Send commands to Content Script (RC55/RC63: single startCruiser command owns scraper lifecycle; includes Zoom Lock)',
               '            const emptySkipThreshold = cruiserEmptySkip ? Math.max(2, Math.min(5, parseInt(cruiserEmptySkip.value, 10) || 3)) : 3;',
+              '            const zoomLockEnabled = cruiserZoomLockToggle ? Boolean(cruiserZoomLockToggle.checked) : true;',
+              '            const zoomLockScaleIndex = cruiserZoomLockScale ? Math.max(0, Math.min(20, parseInt(cruiserZoomLockScale.value, 10) || 0)) : 1;',
               '            xpiderSendMessage(id, {',
               "              action: 'startCruiser',",
               '              range: parseInt(cruiserRange ? cruiserRange.value : 5),',
               '              stepSize: parseFloat(cruiserStep ? cruiserStep.value : 9.0),',
               '              speedMult: parseFloat(cruiserSpeed ? cruiserSpeed.value : 0.3),',
-              '              emptySkipThreshold',
+              '              emptySkipThreshold,',
+              '              zoomLockEnabled,',
+              '              zoomLockScaleIndex',
               '            });',
               '',
               '            // 2. Notify Background Engine (Stage 1 scraping active)',
@@ -1443,7 +1558,7 @@ function patchStagedSiblingExtension({
         if (gContentJs.includes(gStartAnchor)) {
           gContentJs = gContentJs.replace(
             gStartAnchor,
-            "speedMult: req.speedMult ?? 0.3,\n        emptySkipThreshold: req.emptySkipThreshold,"
+            "speedMult: req.speedMult ?? 0.3,\n        emptySkipThreshold: req.emptySkipThreshold,\n        zoomLockEnabled: req.zoomLockEnabled,\n        zoomLockScaleIndex: req.zoomLockScaleIndex,"
           );
         }
         gContentJs += [
@@ -1471,6 +1586,7 @@ function patchStagedSiblingExtension({
       gmapsEngineInstalled = gContentJs.includes('RC55_GMAPS_ENGINE_ATTACHED') && fs.existsSync(path.join(modulesDir, 'xpider-gmaps-cruiser-engine.js'));
       obstacleEscapeInstalled = fs.existsSync(path.join(modulesDir, 'xpider-cruiser-obstacle-escape.js'));
       geoNavInstalled = fs.existsSync(path.join(modulesDir, 'xpider-cruiser-geo-nav.js'));
+      zoomLockInstalled = gSpHtml.includes('id="cruiserZoomLockScale"') && gSpJs.includes('RC63_GMAPS_ZOOM_LOCK_UI_PATCHED') && gContentJs.includes('zoomLockScaleIndex');
     }
   }
 
@@ -1495,7 +1611,8 @@ function patchStagedSiblingExtension({
     gmapsSessionExportInstalled,
     gmapsNetTapInstalled,
     obstacleEscapeInstalled,
-    geoNavInstalled
+    geoNavInstalled,
+    zoomLockInstalled
   };
 }
 
@@ -1508,8 +1625,8 @@ if (require.main === module) {
   const role = getArg('--role');
   const src = getArg('--source');
   const dst = getArg('--target');
-  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc62';
-  const rcLabel = getArg('--rc-label') || 'RC62';
+  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc63';
+  const rcLabel = getArg('--rc-label') || 'RC63';
   const commitShort = getArg('--commit-short') || '';
   const enforceMinVersion = args.includes('--enforce-min-version');
   try {
@@ -1522,7 +1639,7 @@ if (require.main === module) {
       commitShort,
       enforceMinVersion
     });
-    console.log(`SIBLING_PATCHED role=${res.role} id=${res.extensionId} ver=${res.version} peers=${res.peerCount} versionBar=${res.versionBarInjected}(${res.versionBarScriptSrc}) bingMoveTimeout=${res.bingMoveTimeoutInstalled} bingStability=${res.bingStabilityInstalled} bingSessionExport=${res.bingSessionExportInstalled} gmapsEngine=${res.gmapsEngineInstalled} gmapsSessionExport=${res.gmapsSessionExportInstalled} gmapsNetTap=${res.gmapsNetTapInstalled} obstacleEscape=${res.obstacleEscapeInstalled} geoNav=${res.geoNavInstalled}`);
+    console.log(`SIBLING_PATCHED role=${res.role} id=${res.extensionId} ver=${res.version} peers=${res.peerCount} versionBar=${res.versionBarInjected}(${res.versionBarScriptSrc}) bingMoveTimeout=${res.bingMoveTimeoutInstalled} bingStability=${res.bingStabilityInstalled} bingSessionExport=${res.bingSessionExportInstalled} gmapsEngine=${res.gmapsEngineInstalled} gmapsSessionExport=${res.gmapsSessionExportInstalled} gmapsNetTap=${res.gmapsNetTapInstalled} obstacleEscape=${res.obstacleEscapeInstalled} geoNav=${res.geoNavInstalled} zoomLock=${res.zoomLockInstalled}`);
     process.exit(0);
   } catch (err) {
     console.error(`[SIBLING_PATCH_ERROR] ${err.message}`);

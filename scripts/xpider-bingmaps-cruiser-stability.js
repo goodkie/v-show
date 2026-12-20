@@ -553,9 +553,73 @@
     return getBingSpeedTimings(cruiser).bingMoveWaitMs;
   }
 
-  function initBingGeoNavState(cruiser) {
+  function getBingLockedTargetZoom(cruiser, lat) {
+    const geo = getGeoNav();
+    if (!cruiser) return 12.5;
+    if (cruiser.zoomLockEnabled && geo && typeof geo.scaleIndexToTargetZoom === 'function') {
+      const refLat = Number.isFinite(Number(lat))
+        ? Number(lat)
+        : ((cruiser.lastValidCoords && cruiser.lastValidCoords.lat) || (cruiser.originCoords && cruiser.originCoords.lat) || 40.7);
+      cruiser.targetZoom = geo.scaleIndexToTargetZoom(cruiser.zoomLockScaleIndex, refLat);
+    }
+    return cruiser.targetZoom;
+  }
+
+  async function enforceBingZoomLock(cruiser, reasonLabel = 'drag') {
+    const geo = getGeoNav();
+    if (!cruiser || !cruiser.zoomLockEnabled || !geo || typeof geo.enforceLockedZoomInPlace !== 'function') {
+      return { adjusted: false, direction: 'NONE', steps: 0 };
+    }
+    const cur = readBingGeoCoords(typeof window !== 'undefined' ? window : null);
+    if (!cur) return { adjusted: false, direction: 'NONE', steps: 0 };
+    const tz = getBingLockedTargetZoom(cruiser, cur.lat);
+    const tol = geo.ZOOM_LOCK_TOLERANCE || 0.55;
+    if (Math.abs(cur.zoom - tz) <= tol) {
+      return { adjusted: false, direction: 'NONE', steps: 0, beforeZoom: cur.zoom, afterZoom: cur.zoom, targetZoom: tz, withinTolerance: true };
+    }
+    const preset = typeof geo.getZoomLockScalePreset === 'function' ? geo.getZoomLockScalePreset(cruiser.zoomLockScaleIndex) : { label: `${tz.toFixed(1)}z` };
+    if (cruiser.hud && typeof cruiser.hud.update === 'function') {
+      cruiser.hud.update({ status: `🔒 줌 유지 보정 (${preset.label})...` });
+    }
+    const res = await geo.enforceLockedZoomInPlace(
+      typeof document !== 'undefined' ? document : null,
+      typeof window !== 'undefined' ? window : null,
+      tz,
+      'bing',
+      (ms) => (typeof cruiser.sleep === 'function' ? cruiser.sleep(ms) : new Promise((r) => setTimeout(r, ms))),
+      () => Boolean(cruiser.active),
+      { toleranceZ: tol }
+    );
+    if (res && res.adjusted && typeof cruiser._diag === 'function') {
+      cruiser._diag('ZOOM_LOCK_ENFORCED', 'OK', {
+        reason: reasonLabel,
+        scaleLabel: preset.label,
+        scaleIndex: cruiser.zoomLockScaleIndex,
+        direction: res.direction,
+        steps: res.steps,
+        beforeZoom: Number((res.beforeZoom || 0).toFixed(2)),
+        afterZoom: Number((res.afterZoom || 0).toFixed(2)),
+        targetZoom: Number(tz.toFixed(2))
+      });
+    }
+    return res;
+  }
+
+  function initBingGeoNavState(cruiser, opts = {}) {
     if (!cruiser) return null;
     const geo = getGeoNav();
+    if (opts.zoomLockEnabled !== undefined) {
+      cruiser.zoomLockEnabled = Boolean(opts.zoomLockEnabled);
+    } else if (cruiser.zoomLockEnabled === undefined) {
+      cruiser.zoomLockEnabled = true;
+    }
+    if (opts.zoomLockScaleIndex !== undefined && Number.isFinite(Number(opts.zoomLockScaleIndex))) {
+      cruiser.zoomLockScaleIndex = (geo && typeof geo.clampZoomLockIndex === 'function')
+        ? geo.clampZoomLockIndex(opts.zoomLockScaleIndex)
+        : Math.max(0, Math.min(20, Math.round(Number(opts.zoomLockScaleIndex))));
+    } else if (cruiser.zoomLockScaleIndex === undefined) {
+      cruiser.zoomLockScaleIndex = 1; // 1마일 default
+    }
     const startCoords = readBingGeoCoords(typeof window !== 'undefined' ? window : null);
     cruiser.speedTimings = getBingSpeedTimings(cruiser);
     cruiser.baseDelay = cruiser.speedTimings.bingMoveWaitMs;
@@ -564,11 +628,17 @@
     const canvas = findBingMapCanvas(typeof document !== 'undefined' ? document : null);
     const cw = (canvas && canvas.getBoundingClientRect) ? (canvas.getBoundingClientRect().width || 800) : 800;
     if (geo && cruiser.originCoords) {
-      const idealZ = geo.idealZoomForStepMiles(cruiser.stepSize || 9.0, cruiser.originCoords.lat, cw);
-      cruiser.targetZoom = (cruiser.originCoords.zoom < idealZ - 1.8) ? idealZ : cruiser.originCoords.zoom;
+      if (cruiser.zoomLockEnabled && typeof geo.scaleIndexToTargetZoom === 'function') {
+        cruiser.targetZoom = geo.scaleIndexToTargetZoom(cruiser.zoomLockScaleIndex, cruiser.originCoords.lat);
+      } else {
+        const idealZ = geo.idealZoomForStepMiles(cruiser.stepSize || 9.0, cruiser.originCoords.lat, cw);
+        cruiser.targetZoom = (cruiser.originCoords.zoom < idealZ - 1.8) ? idealZ : cruiser.originCoords.zoom;
+      }
       cruiser.geoBounds = geo.createGeoBounds(cruiser.originCoords, cruiser.rangeMiles || 5, cruiser.stepSize || 9.0);
     } else {
-      cruiser.targetZoom = startCoords ? startCoords.zoom : 13;
+      cruiser.targetZoom = (cruiser.zoomLockEnabled && geo && typeof geo.scaleIndexToTargetZoom === 'function')
+        ? geo.scaleIndexToTargetZoom(cruiser.zoomLockScaleIndex, 40.7)
+        : (startCoords ? startCoords.zoom : 13);
       cruiser.geoBounds = null;
     }
     return cruiser.geoBounds;
@@ -586,6 +656,14 @@
     if (cfg.speedMult !== undefined && Number.isFinite(Number(cfg.speedMult))) {
       cruiser.speedMult = Math.max(0.1, Math.min(3.0, Number(cfg.speedMult)));
     }
+    if (cfg.zoomLockEnabled !== undefined) {
+      cruiser.zoomLockEnabled = Boolean(cfg.zoomLockEnabled);
+    }
+    if (cfg.zoomLockScaleIndex !== undefined && Number.isFinite(Number(cfg.zoomLockScaleIndex))) {
+      cruiser.zoomLockScaleIndex = (geo && typeof geo.clampZoomLockIndex === 'function')
+        ? geo.clampZoomLockIndex(cfg.zoomLockScaleIndex)
+        : Math.max(0, Math.min(20, Math.round(Number(cfg.zoomLockScaleIndex))));
+    }
     cruiser.speedTimings = getBingSpeedTimings(cruiser);
     cruiser.baseDelay = cruiser.speedTimings.bingMoveWaitMs;
     cruiser.maxSteps = Math.max(1, Math.ceil((cruiser.rangeMiles || 5) / Math.max(0.5, cruiser.stepSize || 9.0)));
@@ -594,14 +672,20 @@
       cruiser.scanline.emptySkipThreshold = k;
       ensureBingObstacleController(cruiser);
     }
+    getBingLockedTargetZoom(cruiser);
     if (geo && cruiser.originCoords) {
       cruiser.geoBounds = geo.createGeoBounds(cruiser.originCoords, cruiser.rangeMiles, cruiser.stepSize);
     }
+    const preset = (geo && typeof geo.getZoomLockScalePreset === 'function') ? geo.getZoomLockScalePreset(cruiser.zoomLockScaleIndex) : { label: '1마일' };
     if (typeof cruiser._diag === 'function') {
       cruiser._diag('CRUISER_CONFIG_LIVE_UPDATED', 'OK', {
         range: cruiser.rangeMiles,
         stepSize: cruiser.stepSize,
         speedMult: cruiser.speedMult,
+        zoomLockEnabled: Boolean(cruiser.zoomLockEnabled),
+        zoomLockScaleIndex: cruiser.zoomLockScaleIndex,
+        zoomLockLabel: preset.label,
+        targetZoom: cruiser.targetZoom ? Number(cruiser.targetZoom.toFixed(2)) : null,
         bingMoveWaitMs: cruiser.speedTimings.bingMoveWaitMs
       });
     }
@@ -609,6 +693,9 @@
       rangeMiles: cruiser.rangeMiles,
       stepSize: cruiser.stepSize,
       speedMult: cruiser.speedMult,
+      zoomLockEnabled: Boolean(cruiser.zoomLockEnabled),
+      zoomLockScaleIndex: cruiser.zoomLockScaleIndex,
+      targetZoom: cruiser.targetZoom,
       bingMoveWaitMs: cruiser.speedTimings.bingMoveWaitMs
     };
   }
@@ -701,6 +788,11 @@
     const geo = getGeoNav();
     const canvas = findBingMapCanvas(typeof document !== 'undefined' ? document : null);
     if (!canvas) return false;
+    // [RC63] Enforce locked map scale BEFORE computing drag pixels so drag calibration always matches locked zoom!
+    if (cruiser && cruiser.zoomLockEnabled) {
+      await enforceBingZoomLock(cruiser, 'pre_drag');
+      if (!cruiser.active) return false;
+    }
     let startCoords = readBingGeoCoords(typeof window !== 'undefined' ? window : null);
     if (startCoords && !cruiser.originCoords) initBingGeoNavState(cruiser);
     const stepMiles = Math.max(0.5, Math.min(30, Number(cruiser.stepSize) || 5.0));
@@ -723,7 +815,8 @@
       dirX
     });
 
-    if (plan.zoomTooFarOut) {
+    // Only auto-zoom-in when Zoom Lock is OFF (when Zoom Lock is ON, honor user's chosen scale strictly!)
+    if (!cruiser.zoomLockEnabled && plan.zoomTooFarOut) {
       await geo.restoreMapZoomInPlace(document, window, plan.recommendedZoom, 'bing', (ms) => cruiser.sleep(ms), () => cruiser.active);
       if (!cruiser.active) return false;
       const zc = readBingGeoCoords(window);
@@ -785,6 +878,12 @@
       if (totalMoved >= stepMiles * 0.88) break;
     }
 
+    if (moved && cruiser.zoomLockEnabled && cruiser.active) {
+      await enforceBingZoomLock(cruiser, 'post_drag');
+      const postLock = readBingGeoCoords(window);
+      if (postLock) curCoords = postLock;
+    }
+
     if (moved && curCoords) {
       cruiser.lastValidCoords = Object.assign({}, curCoords);
     }
@@ -824,19 +923,23 @@
     if (!cruiser || !geo || !beforeCoords) return { teleported: false, zoomRestored: false };
     const afterCoords = readBingGeoCoords(typeof window !== 'undefined' ? window : null);
     if (!afterCoords) return { teleported: false, zoomRestored: false };
+    const lockedZ = getBingLockedTargetZoom(cruiser, afterCoords.lat);
     const anom = geo.detectCameraAnomaly({
       beforeCoords,
       afterCoords,
       bounds: cruiser.geoBounds,
-      targetZoom: cruiser.targetZoom,
-      expectedMoveMiles: 0
+      targetZoom: lockedZ,
+      expectedMoveMiles: 0,
+      zoomLockEnabled: Boolean(cruiser.zoomLockEnabled)
     });
     if (anom.isTeleport) {
       await recoverBingFromTeleport(cruiser, beforeCoords, afterCoords, anom);
       return { teleported: true, zoomRestored: false, anomaly: anom };
     }
     if (anom.isZoomDrift) {
-      await geo.restoreMapZoomInPlace(document, window, cruiser.targetZoom || beforeCoords.zoom, 'bing', (ms) => cruiser.sleep(ms), () => cruiser.active);
+      await geo.enforceLockedZoomInPlace(document, window, lockedZ || beforeCoords.zoom, 'bing', (ms) => cruiser.sleep(ms), () => cruiser.active);
+      const restored = readBingGeoCoords(typeof window !== 'undefined' ? window : null);
+      if (restored) cruiser.lastValidCoords = Object.assign({}, restored);
       return { teleported: false, zoomRestored: true };
     }
     cruiser.lastValidCoords = Object.assign({}, afterCoords);
@@ -1088,6 +1191,8 @@
     readBingGeoCoords,
     getBingSpeedTimings,
     getBingMoveWaitMs,
+    getBingLockedTargetZoom,
+    enforceBingZoomLock,
     initBingGeoNavState,
     applyBingLiveConfig,
     checkBingGeoBoundary,

@@ -4072,6 +4072,210 @@ async function main() {
     }
   });
 
+  // TEST 35: RC63 Drag-Time Map Scale / Zoom Lock (5000피트, 1마일, 2마일 ~ 20마일) across GMaps & BingMaps
+  await runTest('35. RC63 Drag-Time Scale/Zoom Lock (5000ft & 1-20mi slider, bidirectional zoom enforcement, anti-oscillation, live update & real GMaps/BingMaps E2E)', async () => {
+    const crypto = require('crypto');
+    const geoNav = require(path.join(ROOT, 'scripts', 'xpider-cruiser-geo-nav.js'));
+    const patcherMod = require(path.join(ROOT, 'scripts', 'patch_sibling_coop_proxy.js'));
+
+    // 1. Scale presets table & clamping (0=5000피트, 1=1마일, 2..20=2마일..20마일)
+    assert.strictEqual(geoNav.ZOOM_LOCK_SCALES.length, 21);
+    assert.strictEqual(geoNav.getZoomLockScalePreset(0).label, '5000피트');
+    assert.strictEqual(geoNav.getZoomLockScalePreset(1).label, '1마일');
+    assert.strictEqual(geoNav.getZoomLockScalePreset(2).label, '2마일');
+    assert.strictEqual(geoNav.getZoomLockScalePreset(20).label, '20마일');
+    assert.strictEqual(geoNav.clampZoomLockIndex(null), 1);
+    assert.strictEqual(geoNav.clampZoomLockIndex(undefined), 1);
+    assert.strictEqual(geoNav.clampZoomLockIndex(''), 1);
+    assert.strictEqual(geoNav.clampZoomLockIndex(0), 0);
+    assert.strictEqual(geoNav.clampZoomLockIndex(-5), 0);
+    assert.strictEqual(geoNav.clampZoomLockIndex(99), 20);
+
+    // Strictly monotonic decreasing Web Mercator zoom as scale bar grows (5000ft -> 1mi -> ... -> 20mi)
+    const zooms = [];
+    for (let idx = 0; idx <= 20; idx++) {
+      zooms.push(geoNav.scaleIndexToTargetZoom(idx, 40.7128));
+    }
+    for (let i = 1; i < zooms.length; i++) {
+      assert.ok(zooms[i] < zooms[i - 1], `Zoom must decrease monotonically from idx ${i - 1} (${zooms[i - 1]}) to ${i} (${zooms[i]})`);
+    }
+    assert.ok(zooms[0] >= 12.7 && zooms[0] <= 13.3, `5000피트 target zoom expected ~13.0z, got ${zooms[0]}`);
+    assert.ok(zooms[1] >= 12.2 && zooms[1] <= 12.8, `1마일 target zoom expected ~12.5z, got ${zooms[1]}`);
+    assert.ok(zooms[5] >= 9.9 && zooms[5] <= 10.6, `5마일 target zoom expected ~10.2z, got ${zooms[5]}`);
+    assert.ok(zooms[20] >= 7.9 && zooms[20] <= 8.6, `20마일 target zoom expected ~8.2z, got ${zooms[20]}`);
+
+    // 2. Bidirectional enforceLockedZoomInPlace: (a) 200ft (z=17.5) -> 1mi (Zoom OUT), (b) 5mi (z=10.2) -> 5000ft (Zoom IN), (c) already locked (0 clicks)
+    const mkMockMapEnv = (startZoom, platform) => {
+      let curZ = startZoom;
+      let inClicks = 0, outClicks = 0, wheelEvents = 0;
+      const win = {
+        location: {
+          get href() {
+            return platform === 'bing'
+              ? `https://www.bing.com/maps?q=restaurant&cp=40.7128~-74.0060&lvl=${curZ.toFixed(2)}`
+              : `https://www.google.com/maps/search/restaurant/@40.7128,-74.0060,${curZ.toFixed(2)}z`;
+          }
+        }
+      };
+      const mkBtn = (delta) => ({
+        disabled: false,
+        offsetParent: {},
+        click() {
+          if (delta > 0) inClicks++; else outClicks++;
+          curZ = Math.max(2, Math.min(21, curZ + delta));
+        }
+      });
+      const inBtn = mkBtn(+1.0);
+      const outBtn = mkBtn(-1.0);
+      const canvas = {
+        getBoundingClientRect: () => ({ left: 300, top: 80, width: 800, height: 600 }),
+        dispatchEvent: (ev) => {
+          wheelEvents++;
+          curZ = Math.max(2, Math.min(21, curZ + (ev.deltaY < 0 ? 1.0 : -1.0)));
+        }
+      };
+      return {
+        win,
+        docWithBtns: {
+          querySelector: (sel) => {
+            if (/zoom-in|Zoom in|zoomIn|확대/i.test(sel)) return inBtn;
+            if (/zoom-out|Zoom out|zoomOut|축소/i.test(sel)) return outBtn;
+            return null;
+          },
+          querySelectorAll: (sel) => (sel === 'canvas' ? [canvas] : [])
+        },
+        docNoBtns: {
+          querySelector: () => null,
+          querySelectorAll: (sel) => (sel === 'canvas' ? [canvas] : [])
+        },
+        stats: () => ({ curZ, inClicks, outClicks, wheelEvents })
+      };
+    };
+
+    const fastSleep = () => Promise.resolve();
+    // 2a. GMaps zoomed WAY IN (200ft, z=17.5) -> locked 1마일 (z≈12.53) => zooms OUT cleanly
+    const envOut = mkMockMapEnv(17.5, 'gmaps');
+    const resOut = await geoNav.enforceLockedZoomInPlace(envOut.docWithBtns, envOut.win, zooms[1], 'gmaps', fastSleep, () => true);
+    assert.strictEqual(resOut.adjusted, true);
+    assert.strictEqual(resOut.direction, 'OUT');
+    assert.strictEqual(resOut.withinTolerance, true);
+    assert.ok(envOut.stats().outClicks >= 4 && envOut.stats().inClicks === 0, `Expected only Zoom Out clicks, got ${JSON.stringify(envOut.stats())}`);
+
+    // 2b. GMaps drifted OUT (5mi, z=10.2) -> locked 5000피트 (z≈12.96) => zooms IN cleanly
+    const envIn = mkMockMapEnv(10.2, 'gmaps');
+    const resIn = await geoNav.enforceLockedZoomInPlace(envIn.docWithBtns, envIn.win, zooms[0], 'gmaps', fastSleep, () => true);
+    assert.strictEqual(resIn.adjusted, true);
+    assert.strictEqual(resIn.direction, 'IN');
+    assert.strictEqual(resIn.withinTolerance, true);
+    assert.ok(envIn.stats().inClicks >= 2 && envIn.stats().outClicks === 0, `Expected only Zoom In clicks, got ${JSON.stringify(envIn.stats())}`);
+
+    // 2c. Already locked -> 0 clicks (anti-oscillation)
+    const resNoop = await geoNav.enforceLockedZoomInPlace(envIn.docWithBtns, envIn.win, zooms[0], 'gmaps', fastSleep, () => true);
+    assert.strictEqual(resNoop.adjusted, false);
+    assert.strictEqual(resNoop.direction, 'NONE');
+    assert.strictEqual(resNoop.steps, 0);
+
+    // 2d. BingMaps wheel fallback when zoom buttons absent
+    const envBingWheel = mkMockMapEnv(16.5, 'bing');
+    const origWheelEvent = globalThis.WheelEvent;
+    globalThis.WheelEvent = function (type, init) { this.type = type; Object.assign(this, init || {}); };
+    try {
+      const resWheel = await geoNav.enforceLockedZoomInPlace(envBingWheel.docNoBtns, envBingWheel.win, zooms[2], 'bing', fastSleep, () => true);
+      assert.strictEqual(resWheel.adjusted, true);
+      assert.strictEqual(resWheel.direction, 'OUT');
+      assert.strictEqual(resWheel.withinTolerance, true);
+      assert.ok(envBingWheel.stats().wheelEvents >= 4);
+    } finally {
+      if (origWheelEvent === undefined) delete globalThis.WheelEvent; else globalThis.WheelEvent = origWheelEvent;
+    }
+
+    // 3. Bidirectional detectCameraAnomaly when zoomLockEnabled=true (catches BOTH 200ft zoom-in AND 5mi zoom-out!)
+    const nyc = { lat: 40.7128, lng: -74.0060, zoom: zooms[1] };
+    const driftInLocked = geoNav.detectCameraAnomaly({ beforeCoords: nyc, afterCoords: { lat: 40.713, lng: -74.005, zoom: 17.5 }, targetZoom: zooms[1], zoomLockEnabled: true });
+    assert.strictEqual(driftInLocked.isZoomDrift, true);
+    assert.strictEqual(driftInLocked.reason, 'LOCKED_ZOOM_DRIFT');
+    const driftOutLocked = geoNav.detectCameraAnomaly({ beforeCoords: nyc, afterCoords: { lat: 40.713, lng: -74.005, zoom: 10.2 }, targetZoom: zooms[1], zoomLockEnabled: true });
+    assert.strictEqual(driftOutLocked.isZoomDrift, true);
+    assert.strictEqual(driftOutLocked.reason, 'LOCKED_ZOOM_DRIFT');
+    const driftInUnlocked = geoNav.detectCameraAnomaly({ beforeCoords: nyc, afterCoords: { lat: 40.713, lng: -74.005, zoom: 17.5 }, targetZoom: zooms[1], zoomLockEnabled: false });
+    assert.strictEqual(driftInUnlocked.isZoomDrift, false);
+
+    // 4. BingStability Zoom Lock init, live config update & bidirectional post-search restoration
+    const bingStabSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'xpider-bingmaps-cruiser-stability.js'), 'utf8');
+    const envBing = mkMockMapEnv(17.5, 'bing');
+    const bsSb = {
+      console, Date, Number, Math, String, Boolean, Object, Array, URL, URLSearchParams, Promise, setTimeout, clearTimeout,
+      XpiderCruiserGeoNav: geoNav,
+      window: envBing.win,
+      document: envBing.docWithBtns,
+      chrome: { runtime: { lastError: null }, storage: { local: { get: (_k, cb) => cb({}), set: (_o, cb) => cb && cb(), remove: (_k, cb) => cb && cb() } } }
+    };
+    bsSb.globalThis = bsSb;
+    vm.runInNewContext(bingStabSrc, bsSb, { filename: 'xpider-bingmaps-cruiser-stability.js' });
+    const bingStab = bsSb.XpiderBingStability;
+    const mockBing = { active: true, rangeMiles: 25, stepSize: 3.5, speedMult: 1.0, totalDistance: 0, sleep: fastSleep };
+    bingStab.initBingGeoNavState(mockBing, { zoomLockEnabled: true, zoomLockScaleIndex: 0 });
+    assert.strictEqual(mockBing.zoomLockEnabled, true);
+    assert.strictEqual(mockBing.zoomLockScaleIndex, 0);
+    assert.ok(Math.abs(mockBing.targetZoom - zooms[0]) < 0.05, `Expected 5000ft locked targetZoom, got ${mockBing.targetZoom}`);
+    const bingLockRes = await bingStab.enforceBingZoomLock(mockBing, 'cruise_start');
+    assert.strictEqual(bingLockRes.adjusted, true);
+    assert.strictEqual(bingLockRes.direction, 'OUT');
+    assert.strictEqual(bingLockRes.withinTolerance, true);
+
+    // Live slider switch to 5마일 (index=5) -> recalculates targetZoom immediately
+    bingStab.applyBingLiveConfig(mockBing, { zoomLockEnabled: true, zoomLockScaleIndex: 5 });
+    assert.strictEqual(mockBing.zoomLockScaleIndex, 5);
+    assert.ok(Math.abs(mockBing.targetZoom - zooms[5]) < 0.05);
+    const bingPost = await bingStab.guardBingPostSearchCamera(mockBing, { lat: 40.7128, lng: -74.0060, zoom: zooms[5] });
+    assert.strictEqual(bingPost.zoomRestored, true);
+
+    // 5. Real read-only GMaps v1.1.74 AND BingMaps v1.2.5.1 E2E patching (zoomLockInstalled === true + zero source mutation)
+    const realGmapsSrc = 'E:\\vivpr\\ai\\XPIDER_GMapsBusinessFinder_Dev_v1.1.61\\candidates\\v1.1.74_gmaps_candidate\\extension';
+    const realBingSrc = 'E:\\vivpr\\ai\\XPIDER_BingMapsBusinessFinder_Dev_v1.1.60\\candidates\\v1.2.5.1_audit_delta\\extension';
+    const hashFile = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+
+    if (fs.existsSync(realGmapsSrc)) {
+      const tracked = ['sidepanel.html', 'sidepanel.js', 'content.js'];
+      const before = Object.fromEntries(tracked.map(f => [f, hashFile(path.join(realGmapsSrc, f))]));
+      const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc63_gmaps_'));
+      try {
+        const res = patcherMod.patchStagedSiblingExtension({ role: 'gmaps', sourceExtDir: realGmapsSrc, targetExtDir: tmpOut, suiteVersion: 'v7.1.0-rc63', rcLabel: 'RC63', enforceMinVersion: true });
+        assert.strictEqual(res.ok, true);
+        assert.strictEqual(res.zoomLockInstalled, true);
+        const spHtml = fs.readFileSync(path.join(tmpOut, 'sidepanel.html'), 'utf8');
+        assert.strictEqual(spHtml.includes('id="cruiserZoomLockToggle"') && spHtml.includes('id="cruiserZoomLockScale"') && spHtml.includes('5000피트') && spHtml.includes('20마일'), true);
+        const spJs = fs.readFileSync(path.join(tmpOut, 'sidepanel.js'), 'utf8');
+        assert.strictEqual(spJs.includes('RC63_GMAPS_ZOOM_LOCK_UI_PATCHED') && spJs.includes('zoomLockScaleIndex'), true);
+        const cJs = fs.readFileSync(path.join(tmpOut, 'content.js'), 'utf8');
+        assert.strictEqual(cJs.includes('zoomLockEnabled: req.zoomLockEnabled') && cJs.includes('zoomLockScaleIndex: req.zoomLockScaleIndex'), true);
+        for (const f of tracked) assert.strictEqual(hashFile(path.join(realGmapsSrc, f)), before[f], `GMaps read-only source mutated: ${f}`);
+      } finally {
+        fs.rmSync(tmpOut, { recursive: true, force: true });
+      }
+    }
+
+    if (fs.existsSync(realBingSrc)) {
+      const tracked = ['sidepanel.html', 'sidepanel.js', 'content.js'];
+      const before = Object.fromEntries(tracked.map(f => [f, hashFile(path.join(realBingSrc, f))]));
+      const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc63_bing_'));
+      try {
+        const res = patcherMod.patchStagedSiblingExtension({ role: 'bingmaps', sourceExtDir: realBingSrc, targetExtDir: tmpOut, suiteVersion: 'v7.1.0-rc63', rcLabel: 'RC63', enforceMinVersion: true });
+        assert.strictEqual(res.ok, true);
+        assert.strictEqual(res.zoomLockInstalled, true);
+        const spHtml = fs.readFileSync(path.join(tmpOut, 'sidepanel.html'), 'utf8');
+        assert.strictEqual(spHtml.includes('id="cruiserZoomLockToggle"') && spHtml.includes('id="cruiserZoomLockScale"') && spHtml.includes('5000피트') && spHtml.includes('20마일'), true);
+        const spJs = fs.readFileSync(path.join(tmpOut, 'sidepanel.js'), 'utf8');
+        assert.strictEqual(spJs.includes('RC63_BING_ZOOM_LOCK_UI_PATCHED') && spJs.includes('zoomLockScaleIndex'), true);
+        const cJs = fs.readFileSync(path.join(tmpOut, 'content.js'), 'utf8');
+        assert.strictEqual(cJs.includes('enforceBingZoomLock') && cJs.includes('zoomLockScaleIndex'), true);
+        for (const f of tracked) assert.strictEqual(hashFile(path.join(realBingSrc, f)), before[f], `BingMaps read-only source mutated: ${f}`);
+      } finally {
+        fs.rmSync(tmpOut, { recursive: true, force: true });
+      }
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);

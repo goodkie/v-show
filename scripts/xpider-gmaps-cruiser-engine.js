@@ -1401,6 +1401,47 @@
       return t.sectorDelayMs;
     };
 
+    cruiser._getLockedTargetZoom = function (lat) {
+      const geo = getGeoNav();
+      if (this.zoomLockEnabled && geo && typeof geo.scaleIndexToTargetZoom === 'function') {
+        const refLat = Number.isFinite(Number(lat)) ? Number(lat) : ((this.lastValidCoords && this.lastValidCoords.lat) || (this.originCoords && this.originCoords.lat) || 40.7);
+        this.targetZoom = geo.scaleIndexToTargetZoom(this.zoomLockScaleIndex, refLat);
+      }
+      return this.targetZoom;
+    };
+
+    cruiser._enforceZoomLockIfNeeded = async function (reasonLabel = 'drag') {
+      const geo = getGeoNav();
+      if (!this.zoomLockEnabled || !geo || typeof geo.enforceLockedZoomInPlace !== 'function') {
+        return { adjusted: false, direction: 'NONE', steps: 0 };
+      }
+      const cur = parseMapCoordsFromUrl(window.location.href);
+      if (!cur) return { adjusted: false, direction: 'NONE', steps: 0 };
+      const tz = this._getLockedTargetZoom(cur.lat);
+      const tol = geo.ZOOM_LOCK_TOLERANCE || 0.55;
+      if (Math.abs(cur.zoom - tz) <= tol) {
+        return { adjusted: false, direction: 'NONE', steps: 0, beforeZoom: cur.zoom, afterZoom: cur.zoom, targetZoom: tz, withinTolerance: true };
+      }
+      const preset = typeof geo.getZoomLockScalePreset === 'function' ? geo.getZoomLockScalePreset(this.zoomLockScaleIndex) : { label: `${tz.toFixed(1)}z` };
+      if (this.hud && typeof this.hud.update === 'function') {
+        this.hud.update({ status: `🔒 줌 유지 보정 (${preset.label})...` });
+      }
+      const res = await geo.enforceLockedZoomInPlace(document, window, tz, 'gmaps', sleep, () => this.active, { toleranceZ: tol });
+      if (res && res.adjusted) {
+        diagLog('CRUISER', 'ZOOM_LOCK_ENFORCED', {
+          reason: reasonLabel,
+          scaleLabel: preset.label,
+          scaleIndex: this.zoomLockScaleIndex,
+          direction: res.direction,
+          steps: res.steps,
+          beforeZoom: Number((res.beforeZoom || 0).toFixed(2)),
+          afterZoom: Number((res.afterZoom || 0).toFixed(2)),
+          targetZoom: Number(tz.toFixed(2))
+        });
+      }
+      return res;
+    };
+
     cruiser.applyLiveConfig = function (cfg = {}) {
       const geo = getGeoNav();
       if (cfg.range !== undefined && Number.isFinite(Number(cfg.range))) {
@@ -1411,6 +1452,14 @@
       }
       if (cfg.speedMult !== undefined && Number.isFinite(Number(cfg.speedMult))) {
         this.speedMult = Math.max(0.1, Math.min(3.0, Number(cfg.speedMult)));
+      }
+      if (cfg.zoomLockEnabled !== undefined) {
+        this.zoomLockEnabled = Boolean(cfg.zoomLockEnabled);
+      }
+      if (cfg.zoomLockScaleIndex !== undefined && Number.isFinite(Number(cfg.zoomLockScaleIndex))) {
+        this.zoomLockScaleIndex = (geo && typeof geo.clampZoomLockIndex === 'function')
+          ? geo.clampZoomLockIndex(cfg.zoomLockScaleIndex)
+          : Math.max(0, Math.min(20, Math.round(Number(cfg.zoomLockScaleIndex))));
       }
       if (cfg.emptySkipThreshold !== undefined) {
         const newK = clampSkipThreshold(cfg.emptySkipThreshold);
@@ -1428,6 +1477,7 @@
         }
       }
       this._refreshSpeedTimings();
+      this._getLockedTargetZoom();
       if (geo && this.originCoords) {
         this.geoBounds = geo.createGeoBounds(this.originCoords, this.range, this.stepSize);
       }
@@ -1436,11 +1486,16 @@
         stepSizeMiles: this.stepSize,
         rangeMiles: Math.max(this.stepSize, this.range)
       });
+      const preset = (geo && typeof geo.getZoomLockScalePreset === 'function') ? geo.getZoomLockScalePreset(this.zoomLockScaleIndex) : { label: '1마일' };
       diagLog('CRUISER', 'CRUISER_CONFIG_LIVE_UPDATED', {
         range: this.range,
         stepSize: this.stepSize,
         speedMult: this.speedMult,
         emptySkipThreshold: this.emptySkipThreshold,
+        zoomLockEnabled: Boolean(this.zoomLockEnabled),
+        zoomLockScaleIndex: this.zoomLockScaleIndex,
+        zoomLockLabel: preset.label,
+        targetZoom: this.targetZoom ? Number(this.targetZoom.toFixed(2)) : null,
         sectorDelayMs: this.speedTimings.sectorDelayMs,
         emptyDelayMs: this.speedTimings.emptyDelayMs
       });
@@ -1448,7 +1503,10 @@
         range: this.range,
         stepSize: this.stepSize,
         speedMult: this.speedMult,
-        emptySkipThreshold: this.emptySkipThreshold
+        emptySkipThreshold: this.emptySkipThreshold,
+        zoomLockEnabled: Boolean(this.zoomLockEnabled),
+        zoomLockScaleIndex: this.zoomLockScaleIndex,
+        targetZoom: this.targetZoom
       };
     };
 
@@ -1498,6 +1556,10 @@
       this.searchQuery = getActiveSearchQuery(document, window);
 
       const geo = getGeoNav();
+      this.zoomLockEnabled = config.zoomLockEnabled !== undefined ? Boolean(config.zoomLockEnabled) : true;
+      this.zoomLockScaleIndex = (geo && typeof geo.clampZoomLockIndex === 'function')
+        ? geo.clampZoomLockIndex(config.zoomLockScaleIndex)
+        : Math.max(0, Math.min(20, Math.round(Number.isFinite(Number(config.zoomLockScaleIndex)) ? Number(config.zoomLockScaleIndex) : 1)));
       this._refreshSpeedTimings();
       const startCoords = parseMapCoordsFromUrl(window.location.href);
       this.originCoords = startCoords ? Object.assign({}, startCoords) : null;
@@ -1505,12 +1567,18 @@
       const canvas = typeof this._getMapCanvas === 'function' ? this._getMapCanvas() : null;
       const cw = (canvas && canvas.getBoundingClientRect) ? (canvas.getBoundingClientRect().width || 800) : 800;
       if (geo && this.originCoords) {
-        const idealZ = geo.idealZoomForStepMiles(this.stepSize, this.originCoords.lat, cw);
-        // Respect user's starting zoom unless they are zoomed way out (>1.8z wider than stepSize needs)
-        this.targetZoom = (this.originCoords.zoom < idealZ - 1.8) ? idealZ : this.originCoords.zoom;
+        if (this.zoomLockEnabled && typeof geo.scaleIndexToTargetZoom === 'function') {
+          this.targetZoom = geo.scaleIndexToTargetZoom(this.zoomLockScaleIndex, this.originCoords.lat);
+        } else {
+          const idealZ = geo.idealZoomForStepMiles(this.stepSize, this.originCoords.lat, cw);
+          // Respect user's starting zoom unless they are zoomed way out (>1.8z wider than stepSize needs)
+          this.targetZoom = (this.originCoords.zoom < idealZ - 1.8) ? idealZ : this.originCoords.zoom;
+        }
         this.geoBounds = geo.createGeoBounds(this.originCoords, this.range, this.stepSize);
       } else {
-        this.targetZoom = startCoords ? startCoords.zoom : 13;
+        this.targetZoom = (this.zoomLockEnabled && geo && typeof geo.scaleIndexToTargetZoom === 'function')
+          ? geo.scaleIndexToTargetZoom(this.zoomLockScaleIndex, 40.7)
+          : (startCoords ? startCoords.zoom : 13);
         this.geoBounds = null;
       }
 
@@ -1691,6 +1759,11 @@
     cruiser._panCalibratedStep = async function (mode, cruiserDir, { fast = false } = {}) {
       const geo = getGeoNav();
       const isSouth = (mode === 'SOUTH' || mode === 'REVERSE_SOUTH');
+      // [RC63] Enforce locked map scale BEFORE computing drag pixels so drag calibration always matches locked zoom!
+      if (this.zoomLockEnabled) {
+        await this._enforceZoomLockIfNeeded('pre_drag');
+        if (!this.active) return { moved: false, actualMiles: 0, method: 'stopped' };
+      }
       let startCoords = parseMapCoordsFromUrl(window.location.href);
       if (startCoords && !this.originCoords && geo) {
         this.originCoords = Object.assign({}, startCoords);
@@ -1718,8 +1791,8 @@
         dirX: cruiserDir
       });
 
-      // If map drifted or started zoomed way out so 1 step < 28px, zoom in BEFORE dragging (prevents 60–480 Mi jumps!)
-      if (plan.zoomTooFarOut) {
+      // Only auto-zoom-in when Zoom Lock is OFF (when Zoom Lock is ON, strictly honor user's chosen scale!)
+      if (!this.zoomLockEnabled && plan.zoomTooFarOut) {
         diagLog('CRUISER', 'AUTO_ZOOM_IN_BEFORE_STEP', { curZoom: startCoords.zoom, targetZoom: plan.recommendedZoom, stepSize: this.stepSize });
         await geo.restoreMapZoomInPlace(document, window, plan.recommendedZoom, 'gmaps', sleep, () => this.active);
         if (!this.active) return { moved: false, actualMiles: 0, method: 'stopped' };
@@ -1807,6 +1880,13 @@
         return { moved: false, actualMiles: 0, method: 'calibrated_failed' };
       }
 
+      // [RC63] Re-verify locked zoom right after drag in case map tiles snapped zoom during drag
+      if (this.zoomLockEnabled && this.active) {
+        await this._enforceZoomLockIfNeeded('post_drag');
+        const postLockCoords = parseMapCoordsFromUrl(window.location.href);
+        if (postLockCoords) curCoords = postLockCoords;
+      }
+
       this.lastValidCoords = Object.assign({}, curCoords);
       diagLog('CRUISER', 'CALIBRATED_STEP_OK', {
         mode,
@@ -1857,17 +1937,19 @@
       await sleep(1700);
       if (!this.active) return { aborted: true };
 
-      // [RC62] Post-search Camera Teleport & Auto-Zoom-Out Guard!
-      // Prevents Google Maps from silently teleporting to another city/country/continent or zooming out to z=5!
+      // [RC62/RC63] Post-search Camera Teleport & Bidirectional Zoom Lock Guard!
+      // Prevents Google Maps from silently teleporting OR auto-zooming (200ft <-> 5mi) after search!
       if (geo && preSearchCoords) {
         const postSearchCoords = parseMapCoordsFromUrl(window.location.href);
         if (postSearchCoords) {
+          const lockedZ = this._getLockedTargetZoom(postSearchCoords.lat);
           const searchAnom = geo.detectCameraAnomaly({
             beforeCoords: preSearchCoords,
             afterCoords: postSearchCoords,
             bounds: this.geoBounds,
-            targetZoom: this.targetZoom,
-            expectedMoveMiles: 0
+            targetZoom: lockedZ,
+            expectedMoveMiles: 0,
+            zoomLockEnabled: Boolean(this.zoomLockEnabled)
           });
           if (searchAnom.isTeleport) {
             await this._recoverFromTeleport(preSearchCoords, postSearchCoords, searchAnom);
@@ -1878,8 +1960,10 @@
             };
           }
           if (searchAnom.isZoomDrift) {
-            diagLog('CRUISER', 'SEARCH_ZOOM_DRIFT_RESTORE', { beforeZ: preSearchCoords.zoom, afterZ: postSearchCoords.zoom, targetZ: this.targetZoom });
-            await geo.restoreMapZoomInPlace(document, window, this.targetZoom || preSearchCoords.zoom, 'gmaps', sleep, () => this.active);
+            diagLog('CRUISER', 'SEARCH_ZOOM_DRIFT_RESTORE', { beforeZ: preSearchCoords.zoom, afterZ: postSearchCoords.zoom, targetZ: lockedZ, zoomLockEnabled: Boolean(this.zoomLockEnabled) });
+            await geo.enforceLockedZoomInPlace(document, window, lockedZ || preSearchCoords.zoom, 'gmaps', sleep, () => this.active);
+            const restored = parseMapCoordsFromUrl(window.location.href);
+            if (restored) this.lastValidCoords = Object.assign({}, restored);
           } else {
             this.lastValidCoords = Object.assign({}, postSearchCoords);
           }
@@ -1903,12 +1987,14 @@
           if (geo && retryPreCoords) {
             const postRetryCoords = parseMapCoordsFromUrl(window.location.href);
             if (postRetryCoords) {
+              const lockedRetryZ = this._getLockedTargetZoom(postRetryCoords.lat);
               const retryAnom = geo.detectCameraAnomaly({
                 beforeCoords: retryPreCoords,
                 afterCoords: postRetryCoords,
                 bounds: this.geoBounds,
-                targetZoom: this.targetZoom,
-                expectedMoveMiles: 0
+                targetZoom: lockedRetryZ,
+                expectedMoveMiles: 0,
+                zoomLockEnabled: Boolean(this.zoomLockEnabled)
               });
               if (retryAnom.isTeleport) {
                 await this._recoverFromTeleport(retryPreCoords, postRetryCoords, retryAnom);
@@ -1919,7 +2005,7 @@
                 };
               }
               if (retryAnom.isZoomDrift) {
-                await geo.restoreMapZoomInPlace(document, window, this.targetZoom || retryPreCoords.zoom, 'gmaps', sleep, () => this.active);
+                await geo.enforceLockedZoomInPlace(document, window, lockedRetryZ || retryPreCoords.zoom, 'gmaps', sleep, () => this.active);
               }
             }
           }
@@ -1950,9 +2036,20 @@
 
     cruiser._loop = async function () {
       const geo = getGeoNav();
-      console.log(`[CRUISER-RC62] Starting geo-calibrated serpentine + K/K obstacle-escape loop (Range=${this.range}Mi, Step=${this.stepSize}Mi, Speed=${this.speedMult}x, K=${this.emptySkipThreshold})...`);
+      console.log(`[CRUISER-RC63] Starting geo-calibrated serpentine + Zoom Lock + K/K obstacle-escape loop (Range=${this.range}Mi, Step=${this.stepSize}Mi, Speed=${this.speedMult}x, K=${this.emptySkipThreshold}, ZoomLock=${this.zoomLockEnabled ? this.zoomLockScaleIndex : 'OFF'})...`);
       let isFirstSector = true;
       let consecutiveMoveFailures = 0;
+
+      // [RC63] Lock initial map scale immediately on start (e.g. corrects 200ft -> chosen 5000ft / 1~20mi before first drag!)
+      if (this.zoomLockEnabled && this.active) {
+        await this._enforceZoomLockIfNeeded('cruise_start');
+        const lockedStart = parseMapCoordsFromUrl(window.location.href);
+        if (lockedStart && geo) {
+          this.originCoords = Object.assign({}, lockedStart);
+          this.lastValidCoords = Object.assign({}, lockedStart);
+          this.geoBounds = geo.createGeoBounds(this.originCoords, this.range, this.stepSize);
+        }
+      }
 
       while (this.active) {
         const timings = this._refreshSpeedTimings();
