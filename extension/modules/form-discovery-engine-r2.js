@@ -762,6 +762,36 @@
             };
         }
 
+        // Helper: reject page-navigation anchors (<a href="/contact/">, <a href="contact.html">, etc.)
+        // so dynamicFormReveal ONLY activates true in-page modals/drawers and NEVER triggers a same-URL full-page reload
+        // that destroys the running content script mid-discovery.
+        _isNavigationAnchor(el) {
+            try {
+                if (!el) return false;
+                const anchor = (el.tagName === 'A') ? el : (typeof el.closest === 'function' ? el.closest('a[href]') : null);
+                if (!anchor) return false;
+                if (anchor.hasAttribute && anchor.hasAttribute('download')) return true;
+                const targetAttr = (anchor.getAttribute ? (anchor.getAttribute('target') || '') : '').toLowerCase().trim();
+                if (targetAttr === '_blank') return true;
+                const rawHref = (anchor.getAttribute ? (anchor.getAttribute('href') || '') : (anchor.href || '')).trim();
+                if (!rawHref) return false;
+                const lowerHref = rawHref.toLowerCase();
+                if (lowerHref === '#' || lowerHref.startsWith('javascript:')) return false;
+                if (/^(mailto:|tel:|callto:|sms:|blob:|data:)/i.test(lowerHref)) return true;
+                // Allow pure in-page hash triggers like href="#contact-modal" ONLY if not inside nav/header/footer
+                if (rawHref.startsWith('#')) {
+                    if (typeof anchor.closest === 'function' && anchor.closest('nav, header, footer, [role="navigation"]')) {
+                        return true;
+                    }
+                    return false;
+                }
+                // Any non-hash href (relative like "contact.html", "/contact/", "?page_id=348", or absolute URL) navigates/reloads the page!
+                return true;
+            } catch (_) {
+                return true;
+            }
+        }
+
         // Modal / Drawer Form Reveal Trigger (Requirement 6)
         async dynamicFormReveal(root = document) {
             const { roots } = collectAccessibleRoots(root, 1, 5);
@@ -770,6 +800,8 @@
                 const triggers = Array.from(r.querySelectorAll('button, a, [role="button"], span.btn, .btn'));
                 for (const btn of triggers) {
                     if (!isVisible(btn) || btn.disabled) continue;
+                    // [RC50 P0 Fix] Never click full-page navigation/reload links during in-page form reveal!
+                    if (this._isNavigationAnchor(btn)) continue;
                     const txt = (btn.textContent || btn.getAttribute?.('aria-label') || btn.value || '').toLowerCase().trim();
                     if (!txt || txt.length > 40) continue;
 

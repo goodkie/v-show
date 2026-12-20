@@ -606,6 +606,9 @@ let campaignState = {
     captchaEpoch: 1, // [Issue #6 R6.9E] Scoped solver epoch
     captchaEpochBlockedErrors: {}, // [Issue #6 R6.9E] Permanent/config error suppression per epoch
     visitedUrls: [],
+    visitedSiteKeys: [],
+    skipPreviouslyAttempted: true,
+    retryExcludingSuccess: false,
     successfulUrls: [],
     sessionId: 0,
     isLoopRunning: false,
@@ -751,6 +754,8 @@ function broadcastCounters() {
             captchaLedger: { ...campaignState.captchaLedger },
             captchaLabMetrics: { ...campaignState.captchaLabMetrics },
             ownerTestSource: campaignState.ownerTestSource || null,
+            isNetworkDegraded: Boolean(campaignState.isNetworkDegraded),
+            networkRecoveryPhase: campaignState.isNetworkDegraded ? (campaignState.networkRecoveryPhase || 'CHECKPOINTED') : null,
             counters: campaignState.counters
         }
     }).catch(() => {});
@@ -977,6 +982,101 @@ const configureSidePanel = () => {
           .catch((error) => console.error("[SidePanel Error]", error));
     }
 };
+// [RC43 Single-Flight Native Token Pairing]
+// Deduplicates concurrent GET_SIDECAR_TOKEN requests per port so Studio boot (6-8 simultaneous
+// API calls) spawns at most ONE Native Messaging process instead of a 7x CPU/Defender storm.
+function pairEmailSidecarTokenSingleFlight(port = 18990, options = {}) {
+    const reqPort = Number(port);
+    const ctrlPort = (Number.isInteger(reqPort) && reqPort >= 1024 && reqPort <= 65535 && reqPort !== 18989 && reqPort !== 18988) ? reqPort : 18990;
+    const forceRefresh = Boolean(options && options.forceRefresh);
+    const ensureRunning = options && options.ensureRunning === false ? false : true;
+    const timeoutMs = Number.isFinite(options && options.timeoutMs) ? Number(options.timeoutMs) : 15000;
+
+    if (!forceRefresh && globalThis.__xpiderPairedSidecarToken) {
+        return Promise.resolve({
+            token: globalThis.__xpiderPairedSidecarToken,
+            source: 'memory_cache',
+            pairingError: null,
+            sidecarEnsure: null
+        });
+    }
+    if (typeof chrome === 'undefined' || !chrome.runtime || typeof chrome.runtime.sendNativeMessage !== 'function') {
+        return Promise.resolve({
+            token: null,
+            source: 'none',
+            pairingError: 'NATIVE_MESSAGING_API_UNAVAILABLE',
+            sidecarEnsure: null
+        });
+    }
+    if (!globalThis.__xpiderSidecarTokenPairPromises) {
+        globalThis.__xpiderSidecarTokenPairPromises = new Map();
+    }
+    const existing = globalThis.__xpiderSidecarTokenPairPromises.get(ctrlPort);
+    if (existing) {
+        return existing;
+    }
+
+    const promise = new Promise((resolve) => {
+        let settled = false;
+        const finish = (out) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            globalThis.__xpiderSidecarTokenPairPromises.delete(ctrlPort);
+            resolve(out);
+        };
+        const timer = setTimeout(() => {
+            finish({
+                token: null,
+                source: 'none',
+                pairingError: `NATIVE_HOST_TIMEOUT_${timeoutMs}MS`,
+                sidecarEnsure: null
+            });
+        }, timeoutMs);
+        try {
+            chrome.runtime.sendNativeMessage(
+                'com.xpider.email_sidecar',
+                { action: 'GET_SIDECAR_TOKEN', port: ctrlPort, ensureRunning },
+                (res) => {
+                    if (chrome.runtime && chrome.runtime.lastError) {
+                        return finish({
+                            token: null,
+                            source: 'none',
+                            pairingError: chrome.runtime.lastError.message || 'NATIVE_HOST_ERROR',
+                            sidecarEnsure: null
+                        });
+                    }
+                    if (res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
+                        globalThis.__xpiderPairedSidecarToken = res.token.trim();
+                        return finish({
+                            token: globalThis.__xpiderPairedSidecarToken,
+                            source: 'native_messaging',
+                            pairingError: null,
+                            sidecarEnsure: res.sidecarEnsure || null
+                        });
+                    }
+                    finish({
+                        token: null,
+                        source: 'none',
+                        pairingError: (res && (res.error || res.message)) || 'PAIRING_FAILED',
+                        sidecarEnsure: (res && res.sidecarEnsure) || null
+                    });
+                }
+            );
+        } catch (nmErr) {
+            finish({
+                token: null,
+                source: 'none',
+                pairingError: nmErr?.message || 'NATIVE_HOST_THROW',
+                sidecarEnsure: null
+            });
+        }
+    });
+    globalThis.__xpiderSidecarTokenPairPromises.set(ctrlPort, promise);
+    return promise;
+}
+globalThis.pairEmailSidecarTokenSingleFlight = pairEmailSidecarTokenSingleFlight;
+
 // [Email Sidecar 18990 Auto-Start — Isolated from Privacy Relay 18988/18989]
 // Automatically starts Email Sidecar (18990) when XPIDER starts, popup opens, or Email Studio opens.
 // Deduplicated per port so concurrent requests never spawn duplicate native host processes.
@@ -1013,39 +1113,16 @@ function ensureEmailSidecarStarted(port = 18990, trigger = 'auto') {
             };
             const first = await probeHealth(1500);
             if (first.alive) {
-                return { ok: true, alreadyRunning: true, autoStarted: false, port: ctrlPort, pid: first.json?.pid || null, trigger, elapsedMs: Date.now() - startedAt };
+                // [RC43] Pre-warm the single-flight token cache so Studio's immediate startup calls share 1 native read!
+                if (!globalThis.__xpiderPairedSidecarToken) {
+                    await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh: false, ensureRunning: false }).catch(() => null);
+                }
+                return { ok: true, alreadyRunning: true, autoStarted: false, port: ctrlPort, pid: first.json?.pid || null, tokenPaired: Boolean(globalThis.__xpiderPairedSidecarToken), trigger, elapsedMs: Date.now() - startedAt };
             }
             if (!chrome?.runtime?.sendNativeMessage) {
                 return { ok: false, reason: 'NATIVE_MESSAGING_API_UNAVAILABLE', port: ctrlPort, trigger, elapsedMs: Date.now() - startedAt };
             }
-            const nmRes = await new Promise((resolve) => {
-                let settled = false;
-                const timer = setTimeout(() => {
-                    if (settled) return;
-                    settled = true;
-                    resolve({ ok: false, error: 'NATIVE_HOST_TIMEOUT_10000MS' });
-                }, 10000);
-                try {
-                    chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN', port: ctrlPort, ensureRunning: true }, (res) => {
-                        if (settled) return;
-                        settled = true;
-                        clearTimeout(timer);
-                        if (chrome.runtime.lastError) {
-                            return resolve({ ok: false, error: chrome.runtime.lastError.message || 'NATIVE_HOST_ERROR' });
-                        }
-                        if (res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                            globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                        }
-                        resolve(res || { ok: false, error: 'EMPTY_NATIVE_RESPONSE' });
-                    });
-                } catch (e) {
-                    if (!settled) {
-                        settled = true;
-                        clearTimeout(timer);
-                        resolve({ ok: false, error: e?.message || 'NATIVE_HOST_THROW' });
-                    }
-                }
-            });
+            const nmRes = await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh: true, ensureRunning: true, timeoutMs: 15000 });
             const after = await probeHealth(2000);
             return {
                 ok: Boolean(after.alive),
@@ -1054,8 +1131,9 @@ function ensureEmailSidecarStarted(port = 18990, trigger = 'auto') {
                 launchMode: nmRes?.sidecarEnsure?.launchMode || null,
                 port: ctrlPort,
                 pid: after.json?.pid || nmRes?.sidecarEnsure?.pid || null,
+                tokenPaired: Boolean(globalThis.__xpiderPairedSidecarToken),
                 trigger,
-                ...(after.alive ? {} : { reason: nmRes?.sidecarEnsure?.reason || nmRes?.error || 'SIDECAR_START_FAILED' }),
+                ...(after.alive ? {} : { reason: nmRes?.sidecarEnsure?.reason || nmRes?.pairingError || 'SIDECAR_START_FAILED' }),
                 elapsedMs: Date.now() - startedAt
             };
         } catch (err) {
@@ -1628,6 +1706,9 @@ async function resolveManualHoldHandshake(request = {}, sender = {}) {
         if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
             await chrome.storage.local.remove('xpider_v7_active_hold_state').catch(() => {});
         }
+        if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+            chrome.runtime.sendMessage({ action: 'MANUAL_HOLD_STATE_UPDATED', holdState: null }).catch(() => {});
+        }
 
         const resultPayload = {
             success: isSuccess,
@@ -2079,6 +2160,10 @@ async function resumeActiveCampaignJobAfterRecovery() {
         campaignState.isNetworkDegraded = false;
         campaignState.networkRecoveryPhase = null;
         campaignState.networkCheckpoint = null;
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+            chrome.storage.local.remove(['xpider_active_network_checkpoint', 'xpider_isNetworkDegraded', 'xpider_networkRecoveryPhase']).catch(() => {});
+        }
+        chrome.runtime.sendMessage({ action: 'NETWORK_RECOVERY_COMPLETED' }).catch(() => {});
         return;
     }
 
@@ -2277,6 +2362,10 @@ function startPrivacyRelayWatchdog() {
                     campaignState.isNetworkDegraded = false;
                     campaignState.networkRecoveryPhase = null;
                     campaignState.networkCheckpoint = null;
+                    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+                        chrome.storage.local.remove(['xpider_active_network_checkpoint', 'xpider_isNetworkDegraded', 'xpider_networkRecoveryPhase']).catch(() => {});
+                    }
+                    chrome.runtime.sendMessage({ action: 'NETWORK_RECOVERY_COMPLETED' }).catch(() => {});
                 }
             } else {
                 if (campaignState.isActive && !campaignState.isPaused && !campaignState.pausedByOperator && !campaignState.isNetworkDegraded && !campaignState.ownerFunctionTestMode) {
@@ -2299,7 +2388,24 @@ if (typeof chrome !== 'undefined' && chrome.webNavigation && chrome.webNavigatio
         if (details.frameId === 0 && campaignState.isActive && details.tabId === campaignState.currentTabId) {
             const errStr = String(details.error || '');
             if (errStr.includes('ERR_PROXY_CONNECTION_FAILED') || errStr.includes('ERR_TUNNEL_CONNECTION_FAILED')) {
-                logBg(details.tabId, `[NAV_PROXY_ERROR] ${errStr}. Triggering network recovery freeze...`, "warning");
+                // [RC48 Fix] Verify local Privacy Relay health before freezing the whole campaign:
+                // a single unreachable/blocked target site via residential proxy often yields ERR_TUNNEL_CONNECTION_FAILED
+                // even while the local Privacy Relay is completely READY.
+                let relayHealthy = false;
+                try {
+                    const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                    if (pg && pg.config && pg.config.enabled && !campaignState.runScopedDirectPrivacy && typeof pg.probeRelayLifecycle === 'function') {
+                        const probeRes = await pg.probeRelayLifecycle(false);
+                        relayHealthy = Boolean(probeRes && probeRes.ok && probeRes.lifecycleState === 'READY');
+                    }
+                } catch (_) {
+                    relayHealthy = false;
+                }
+                if (relayHealthy) {
+                    logBg(details.tabId, `[NAV_PROXY_ERROR] ${errStr} on target tab while Privacy Relay is READY — treating as single-target site error (no campaign-wide recovery freeze).`, "info");
+                    return;
+                }
+                logBg(details.tabId, `[NAV_PROXY_ERROR] ${errStr} (relay degraded/offline). Triggering network recovery freeze...`, "warning");
                 await freezeActiveCampaignJob(`WEBNAV_PROXY_ERROR: ${errStr}`);
             }
         }
@@ -3010,6 +3116,7 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     await startCampaignOrchestrator(request.queue, request.template, request.delayMs, request.fillDelayMs, request.submitDelayMs, {
                         skipPreviouslyAttempted: request.skipPreviouslyAttempted,
                         overrideSkipAttempted: request.overrideSkipAttempted,
+                        retryExcludingSuccess: Boolean(request.retryExcludingSuccess || request.options?.retryExcludingSuccess),
                         ownerFunctionTestMode: isTestMode,
                         ownerTestSource: request.source || null,
                         campaignRunId: assignedRunId,
@@ -3022,6 +3129,491 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                 } catch (e) {
                     console.error("[StartError]", e);
                     logBg(null, `❌ Engine failed to start: ${e.message}`, "error");
+                }
+            })();
+            return true;
+        }
+
+        case 'PREVIEW_RETRY_EXCLUDING_SUCCESS': {
+            (async () => {
+                try {
+                    const hs = await getHistoryStoreInstance();
+                    if (!hs || typeof hs.buildRetryQueueExcludingSuccess !== 'function') {
+                        sendResponse({ success: false, error: 'HISTORY_STORE_UNAVAILABLE' });
+                        return;
+                    }
+                    const stored = await chrome.storage.local.get(['xpider_queue', 'xpider_paused_checkpoint', 'xpider_active_campaign_run_id']);
+                    const extraUrls = [];
+                    if (Array.isArray(request.extraUrls)) extraUrls.push(...request.extraUrls);
+                    if (Array.isArray(campaignState.queue) && campaignState.queue.length > 0) extraUrls.push(...campaignState.queue);
+                    if (Array.isArray(stored.xpider_paused_checkpoint?.remainingQueue)) extraUrls.push(...stored.xpider_paused_checkpoint.remainingQueue);
+                    if (Array.isArray(stored.xpider_queue)) extraUrls.push(...stored.xpider_queue);
+
+                    const runId = request.campaignRunId || campaignState.campaignRunId || stored.xpider_active_campaign_run_id || hs.activeCampaignRunId || null;
+                    const preview = hs.buildRetryQueueExcludingSuccess(extraUrls, {
+                        scope: request.scope || 'auto',
+                        campaignRunId: runId,
+                        includeBuckets: request.includeBuckets || undefined
+                    });
+                    sendResponse({
+                        success: true,
+                        preview,
+                        isActive: Boolean(campaignState.isActive),
+                        isPaused: Boolean(campaignState.isPaused),
+                        campaignMode: campaignState.campaignMode || 'AUTO'
+                    });
+                } catch (err) {
+                    sendResponse({ success: false, error: err?.message || 'PREVIEW_RETRY_FAILED' });
+                }
+            })();
+            return true;
+        }
+
+        case 'RETRY_EXCLUDING_SUCCESS': {
+            (async () => {
+                try {
+                    if (campaignState.isActive && !campaignState.isPaused) {
+                        sendResponse({
+                            success: false,
+                            error: 'CAMPAIGN_ALREADY_ACTIVE',
+                            reason: '현재 캠페인이 실행 중입니다. 먼저 일시정지하거나 종료한 뒤 성공 제외 재시작을 실행하세요.'
+                        });
+                        return;
+                    }
+                    const hs = await getHistoryStoreInstance();
+                    if (!hs || typeof hs.buildRetryQueueExcludingSuccess !== 'function') {
+                        sendResponse({ success: false, error: 'HISTORY_STORE_UNAVAILABLE' });
+                        return;
+                    }
+                    const stored = await chrome.storage.local.get(['xpider_queue', 'xpider_paused_checkpoint', 'xpider_active_campaign_run_id']);
+                    const extraUrls = [];
+                    if (Array.isArray(request.extraUrls)) extraUrls.push(...request.extraUrls);
+                    if (Array.isArray(campaignState.queue) && campaignState.queue.length > 0) extraUrls.push(...campaignState.queue);
+                    if (Array.isArray(stored.xpider_paused_checkpoint?.remainingQueue)) extraUrls.push(...stored.xpider_paused_checkpoint.remainingQueue);
+                    if (Array.isArray(stored.xpider_queue)) extraUrls.push(...stored.xpider_queue);
+
+                    const runId = request.campaignRunId || campaignState.campaignRunId || stored.xpider_active_campaign_run_id || hs.activeCampaignRunId || null;
+                    const preview = hs.buildRetryQueueExcludingSuccess(extraUrls, {
+                        scope: request.scope || 'auto',
+                        campaignRunId: runId,
+                        includeBuckets: request.includeBuckets || undefined
+                    });
+
+                    if (!preview.retryUrls || preview.retryUrls.length === 0) {
+                        sendResponse({
+                            success: false,
+                            error: 'NO_RETRYABLE_TARGETS',
+                            reason: `성공한 ${preview.excludedSuccessCount}건을 제외하면 재시도할 URL이 없습니다.`,
+                            preview
+                        });
+                        return;
+                    }
+
+                    const rawMode = request.campaignMode || request.options?.campaignMode;
+                    const resolvedMode = (rawMode === 'MANUAL' || rawMode === 'SEMI_AUTO') ? rawMode : 'AUTO';
+                    const newRetryRunId = 'retry_run_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
+
+                    // Persist prepared retry queue for popup synchronization
+                    await chrome.storage.local.set({
+                        xpider_queue: preview.retryUrls,
+                        xpider_total: preview.retryUrls.length,
+                        xpider_campaign_mode: resolvedMode
+                    });
+
+                    if (request.prepareOnly) {
+                        sendResponse({
+                            success: true,
+                            prepared: true,
+                            campaignRunId: newRetryRunId,
+                            campaignMode: resolvedMode,
+                            preview
+                        });
+                        return;
+                    }
+
+                    const tpl = request.template || campaignState.template || stored.xpider_paused_checkpoint?.template || null;
+                    if (!tpl || !tpl.message) {
+                        sendResponse({
+                            success: false,
+                            error: 'TEMPLATE_REQUIRED',
+                            reason: '메시지 템플릿이 비어 있습니다. 템플릿을 먼저 확인하세요.',
+                            preview
+                        });
+                        return;
+                    }
+
+                    const startOut = await startCampaignOrchestrator(
+                        preview.retryUrls,
+                        tpl,
+                        request.delayMs || campaignState.delayMs || 6000,
+                        request.fillDelayMs || campaignState.fillDelayMs || 300,
+                        request.submitDelayMs || campaignState.submitDelayMs || 1500,
+                        {
+                            skipPreviouslyAttempted: false,
+                            overrideSkipAttempted: false,
+                            retryExcludingSuccess: true,
+                            ownerFunctionTestMode: false,
+                            campaignRunId: newRetryRunId,
+                            campaignMode: resolvedMode,
+                            targetTimeoutMs: request.targetTimeoutMs || campaignState.targetTimeoutMs || 180000,
+                            includeFormsWithoutMessage: (typeof request.includeFormsWithoutMessage === 'boolean')
+                                ? request.includeFormsWithoutMessage
+                                : Boolean(campaignState.includeFormsWithoutMessage)
+                        }
+                    );
+                    sendResponse({
+                        success: Boolean(startOut && startOut.success !== false),
+                        ...(startOut || {}),
+                        campaignRunId: newRetryRunId,
+                        campaignMode: resolvedMode,
+                        preview
+                    });
+                } catch (err) {
+                    sendResponse({ success: false, error: err?.message || 'RETRY_EXCLUDING_SUCCESS_FAILED' });
+                }
+            })();
+            return true;
+        }
+
+        case 'EXPORT_MASTER_WORKSPACE_SNAPSHOT': {
+            (async () => {
+                try {
+                    const hs = await getHistoryStoreInstance();
+                    if (hs && typeof hs.persist === 'function') {
+                        await hs.persist().catch(() => {});
+                    }
+                    const MASTER_CAMPAIGN_KEYS = Array.from(new Set([
+                        ...LIST_DATA_KEYS.autoform,
+                        'xpider_active_campaign_run_id',
+                        'xpider_include_forms_without_message'
+                    ]));
+                    const MASTER_SAFE_SETTINGS_KEYS = [
+                        'xpider_lang',
+                        'xpider_delay',
+                        'xpider_delay_collect',
+                        'xpider_delay_fill',
+                        'xpider_delay_submit',
+                        'xpider_random_delay',
+                        'xpider_fill_mode',
+                        'xpider_stealth_mode',
+                        'xpider_double_submit',
+                        'xpider_auto_recovery_first',
+                        'xpider_show_manual_form_assist_popup',
+                        'xpider_default_captcha_handling',
+                        'xpider_show_captcha_choice_popup',
+                        'xpider_show_autofill_visual_confirm',
+                        'xpider_automatic_provider_fallback',
+                        'xpider_include_forms_without_message',
+                        'xpider_campaign_mode'
+                    ];
+                    const MASTER_TEMPLATE_KEYS = ['templates_v2', 'xpider_tpl', 'tplLibrary'];
+                    const MASTER_HISTORY_KEYS = Array.from(new Set([
+                        ...LIST_DATA_KEYS.history,
+                        'xpider_active_campaign_run_id'
+                    ]));
+                    const MASTER_EMAIL_KEYS = [...LIST_DATA_KEYS.emailCollector];
+
+                    const allKeys = Array.from(new Set([
+                        ...MASTER_CAMPAIGN_KEYS,
+                        ...MASTER_SAFE_SETTINGS_KEYS,
+                        ...MASTER_TEMPLATE_KEYS,
+                        ...MASTER_HISTORY_KEYS,
+                        ...MASTER_EMAIL_KEYS
+                    ]));
+                    const raw = await chrome.storage.local.get(allKeys);
+
+                    const secretRe = /(api[_-]?key|password|passwd|secret|token|credential|dpapi|authorization|private[_-]?key|clientSecret|refreshToken|accessToken|witKey|audioSttKey)/i;
+                    const forbiddenSet = new Set([
+                        'xpider_privacy_config',
+                        'xpider_captcha_api_key',
+                        'xpider_captcha_api_key_nopecha',
+                        'xpider_captcha_api_key_2captcha',
+                        'xpider_stt_api_key',
+                        'audioSttKey',
+                        'witKey'
+                    ]);
+                    const sanitizeDeep = (val, depth = 0) => {
+                        if (depth > 16 || val === null || val === undefined || typeof val !== 'object') return val;
+                        if (Array.isArray(val)) return val.map(v => sanitizeDeep(v, depth + 1));
+                        const o = {};
+                        for (const [k, v] of Object.entries(val)) {
+                            if (forbiddenSet.has(k) || secretRe.test(k)) continue;
+                            o[k] = sanitizeDeep(v, depth + 1);
+                        }
+                        return o;
+                    };
+                    const pickKeys = (keys) => {
+                        const out = {};
+                        for (const k of keys) {
+                            if (raw[k] !== undefined) out[k] = raw[k];
+                        }
+                        return out;
+                    };
+
+                    const campaignSection = pickKeys(MASTER_CAMPAIGN_KEYS);
+                    // Merge live in-memory campaign state if newer and ensure restored snapshot never auto-fires
+                    if (Array.isArray(campaignState.queue) && campaignState.queue.length > 0 && (!Array.isArray(campaignSection.xpider_queue) || campaignSection.xpider_queue.length === 0)) {
+                        campaignSection.xpider_queue = [...campaignState.queue];
+                    }
+                    if (!campaignSection.xpider_paused_checkpoint && campaignState.pausedCheckpoint) {
+                        campaignSection.xpider_paused_checkpoint = { ...campaignState.pausedCheckpoint };
+                    }
+                    // If campaign has remaining items in queue and no explicit pausedCheckpoint, capture a clean resumable checkpoint
+                    const liveQueue = Array.isArray(campaignState.queue) && campaignState.queue.length > 0
+                        ? [...campaignState.queue]
+                        : (Array.isArray(campaignSection.xpider_queue) ? [...campaignSection.xpider_queue] : []);
+                    if (!campaignSection.xpider_paused_checkpoint && liveQueue.length > 0 && (campaignState.isActive || campaignState.isPaused || (campaignState.visitedUrls && campaignState.visitedUrls.length > 0))) {
+                        campaignSection.xpider_paused_checkpoint = {
+                            campaignRunId: campaignState.campaignRunId || raw.xpider_active_campaign_run_id || null,
+                            remainingQueue: liveQueue,
+                            visitedUrls: [...(campaignState.visitedUrls || [])],
+                            visitedSiteKeys: [...(campaignState.visitedSiteKeys || [])],
+                            skipPreviouslyAttempted: campaignState.skipPreviouslyAttempted !== false,
+                            retryExcludingSuccess: Boolean(campaignState.retryExcludingSuccess),
+                            successfulUrls: [...(campaignState.successfulUrls || [])],
+                            successCount: campaignState.successCount || 0,
+                            totalTargets: campaignState.totalTargets || liveQueue.length,
+                            targetTimeoutMs: campaignState.targetTimeoutMs || 180000,
+                            template: campaignState.template || raw.xpider_tpl || null,
+                            templateId: campaignState.templateId || 'default',
+                            templateVersion: campaignState.templateVersion || 1,
+                            delayMs: campaignState.delayMs || 6000,
+                            fillDelayMs: campaignState.fillDelayMs || 300,
+                            submitDelayMs: campaignState.submitDelayMs || 1500,
+                            pausedAt: Date.now(),
+                            pausedByOperator: true,
+                            counters: { ...(campaignState.counters || {}) },
+                            campaignMode: campaignState.campaignMode || raw.xpider_campaign_mode || 'AUTO',
+                            includeFormsWithoutMessage: Boolean(campaignState.includeFormsWithoutMessage || raw.xpider_include_forms_without_message)
+                        };
+                    }
+                    campaignSection.xpider_isActive = false;
+                    campaignSection.xpider_isPaused = Boolean(campaignSection.xpider_paused_checkpoint && Array.isArray(campaignSection.xpider_paused_checkpoint.remainingQueue) && campaignSection.xpider_paused_checkpoint.remainingQueue.length > 0);
+                    campaignSection.xpider_campaign_mode = campaignState.campaignMode || campaignSection.xpider_campaign_mode || 'AUTO';
+                    if (campaignState.counters) {
+                        campaignSection.xpider_counters = { ...(campaignSection.xpider_counters || {}), ...campaignState.counters };
+                    }
+
+                    const payload = sanitizeDeep({
+                        campaign: campaignSection,
+                        settings: pickKeys(MASTER_SAFE_SETTINGS_KEYS),
+                        templates: pickKeys(MASTER_TEMPLATE_KEYS),
+                        history: pickKeys(MASTER_HISTORY_KEYS),
+                        emailCollector: pickKeys(MASTER_EMAIL_KEYS)
+                    });
+
+                    // Compute canonical SHA-256 over JSON.stringify(payload)
+                    const payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
+                    const digestBuf = await crypto.subtle.digest('SHA-256', payloadBytes);
+                    const sha256 = Array.from(new Uint8Array(digestBuf)).map(b => b.toString(16).padStart(2, '0')).join('');
+
+                    const ledgerStats = (hs && typeof hs.getLedgerStats === 'function')
+                        ? hs.getLedgerStats(campaignState.campaignRunId ? 'currentRun' : 'currentGeneration', campaignState.campaignRunId)
+                        : null;
+                    const emailRecs = payload.emailCollector?.xpider_email_records;
+                    const emailObj = payload.emailCollector?.xpider_email_collector_v1?.emails;
+                    const emailCount = Array.isArray(emailRecs)
+                        ? emailRecs.length
+                        : (emailObj && typeof emailObj === 'object' ? Object.keys(emailObj).length : 0);
+                    const tplMap = payload.templates?.templates_v2?.templates;
+                    const templateCount = (tplMap && typeof tplMap === 'object') ? Object.keys(tplMap).length : (payload.templates?.xpider_tpl ? 1 : 0);
+                    const queueCount = Array.isArray(payload.campaign?.xpider_queue) ? payload.campaign.xpider_queue.length : 0;
+                    const cpRemaining = Array.isArray(payload.campaign?.xpider_paused_checkpoint?.remainingQueue)
+                        ? payload.campaign.xpider_paused_checkpoint.remainingQueue.length
+                        : queueCount;
+
+                    const nowIso = new Date().toISOString();
+                    const snapName = String(request.name || '').trim() || `XPIDER Master ${nowIso.replace('T', ' ').slice(0, 16)}`;
+                    const snapId = `master_${nowIso.replace(/[-:T.Z]/g, '').slice(0, 14)}_${Math.random().toString(36).slice(2, 8)}`;
+                    const manifestVer = (chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '7.1.0';
+
+                    const snapshot = {
+                        schemaVersion: 'xpider-master-workspace-v1',
+                        id: snapId,
+                        name: snapName.slice(0, 120),
+                        notes: String(request.notes || '').trim().slice(0, 500),
+                        savedAt: nowIso,
+                        appVersion: manifestVer,
+                        summary: {
+                            queueCount,
+                            remainingCount: cpRemaining,
+                            savedListsCount: Array.isArray(payload.campaign?.xpider_saved_lists) ? payload.campaign.xpider_saved_lists.length : 0,
+                            templateCount,
+                            historyAttemptsCount: Array.isArray(payload.history?.xpider_history_attempts) ? payload.history.xpider_history_attempts.length : 0,
+                            historySuccessCount: ledgerStats?.success || 0,
+                            historyFailureCount: ledgerStats?.failure || 0,
+                            historyTimeoutCount: ledgerStats?.timeout || 0,
+                            historyUnknownCount: ledgerStats?.unknown || 0,
+                            historySkippedCount: ledgerStats?.skipped || 0,
+                            emailCount,
+                            campaignMode: payload.campaign?.xpider_campaign_mode || 'AUTO',
+                            isPaused: Boolean(payload.campaign?.xpider_isPaused)
+                        },
+                        payload,
+                        integrity: {
+                            alg: 'sha256',
+                            sha256
+                        }
+                    };
+
+                    logBg(null, `💾 [MASTER_WORKSPACE] Exported snapshot "${snapshot.name}" (urls=${queueCount}, history=${snapshot.summary.historyAttemptsCount}, emails=${emailCount}, templates=${templateCount}, sha256=${sha256.slice(0, 12)}...)`, 'success');
+                    sendResponse({ success: true, snapshot });
+                } catch (err) {
+                    sendResponse({ success: false, error: err?.message || 'EXPORT_MASTER_SNAPSHOT_FAILED' });
+                }
+            })();
+            return true;
+        }
+
+        case 'RESTORE_MASTER_WORKSPACE_SNAPSHOT': {
+            (async () => {
+                try {
+                    if (campaignState.isActive && !campaignState.isPaused) {
+                        sendResponse({
+                            success: false,
+                            error: 'CAMPAIGN_ACTIVE_STOP_FIRST',
+                            reason: '캠페인이 실행 중일 때는 마스터 스냅샷을 복원할 수 없습니다. 먼저 일시정지 또는 종료하세요.'
+                        });
+                        return;
+                    }
+                    const snapshot = request.snapshot;
+                    if (!snapshot || typeof snapshot !== 'object' || snapshot.schemaVersion !== 'xpider-master-workspace-v1' || !snapshot.payload || typeof snapshot.payload !== 'object') {
+                        sendResponse({
+                            success: false,
+                            error: 'INVALID_MASTER_SNAPSHOT',
+                            reason: '유효한 XPIDER 마스터 스냅샷(xpider-master-workspace-v1) 파일이 아닙니다.'
+                        });
+                        return;
+                    }
+
+                    // Fail-closed SHA-256 verification when integrity block is present
+                    const expectedSha = String(snapshot.integrity?.sha256 || '').trim().toLowerCase();
+                    if (expectedSha) {
+                        const payloadBytes = new TextEncoder().encode(JSON.stringify(snapshot.payload));
+                        const digestBuf = await crypto.subtle.digest('SHA-256', payloadBytes);
+                        const actualSha = Array.from(new Uint8Array(digestBuf)).map(b => b.toString(16).padStart(2, '0')).join('');
+                        if (actualSha !== expectedSha) {
+                            sendResponse({
+                                success: false,
+                                error: 'SNAPSHOT_SHA256_MISMATCH',
+                                reason: `스냅샷 무결성(SHA-256) 검증에 실패했습니다. 파일이 손상되었거나 변조되었습니다.`
+                            });
+                            return;
+                        }
+                    }
+
+                    // Defensive secret stripping before writing anything to chrome.storage.local
+                    const secretRe = /(api[_-]?key|password|passwd|secret|token|credential|dpapi|authorization|private[_-]?key|clientSecret|refreshToken|accessToken|witKey|audioSttKey)/i;
+                    const forbiddenSet = new Set([
+                        'xpider_privacy_config',
+                        'xpider_captcha_api_key',
+                        'xpider_captcha_api_key_nopecha',
+                        'xpider_captcha_api_key_2captcha',
+                        'xpider_stt_api_key',
+                        'audioSttKey',
+                        'witKey'
+                    ]);
+                    const sanitizeDeep = (val, depth = 0) => {
+                        if (depth > 16 || val === null || val === undefined || typeof val !== 'object') return val;
+                        if (Array.isArray(val)) return val.map(v => sanitizeDeep(v, depth + 1));
+                        const o = {};
+                        for (const [k, v] of Object.entries(val)) {
+                            if (forbiddenSet.has(k) || secretRe.test(k)) continue;
+                            o[k] = sanitizeDeep(v, depth + 1);
+                        }
+                        return o;
+                    };
+
+                    const cleanPayload = sanitizeDeep(snapshot.payload);
+                    const keysToRemove = Array.from(new Set([
+                        ...LIST_DATA_KEYS.autoform,
+                        ...LIST_DATA_KEYS.history,
+                        ...LIST_DATA_KEYS.emailCollector,
+                        'xpider_active_campaign_run_id'
+                    ]));
+                    await chrome.storage.local.remove(keysToRemove);
+
+                    const toWrite = {};
+                    const mergeSection = (sec) => {
+                        if (!sec || typeof sec !== 'object') return;
+                        for (const [k, v] of Object.entries(sec)) {
+                            if (forbiddenSet.has(k) || secretRe.test(k)) continue;
+                            if (v !== undefined) toWrite[k] = v;
+                        }
+                    };
+                    mergeSection(cleanPayload.settings);
+                    mergeSection(cleanPayload.templates);
+                    mergeSection(cleanPayload.history);
+                    mergeSection(cleanPayload.emailCollector);
+                    mergeSection(cleanPayload.campaign);
+
+                    // Always restore safely in non-running state
+                    toWrite.xpider_isActive = false;
+                    const restoredCp = toWrite.xpider_paused_checkpoint || null;
+                    toWrite.xpider_isPaused = Boolean(restoredCp && Array.isArray(restoredCp.remainingQueue) && restoredCp.remainingQueue.length > 0);
+                    await chrome.storage.local.set(toWrite);
+
+                    // Re-hydrate in-memory campaignState & HistoryStore
+                    campaignState.isActive = false;
+                    campaignState.isLoopRunning = false;
+                    campaignState.isPaused = Boolean(toWrite.xpider_isPaused);
+                    campaignState.pausedByOperator = Boolean(toWrite.xpider_isPaused);
+                    campaignState.pausedCheckpoint = restoredCp;
+                    campaignState.queue = Array.isArray(restoredCp?.remainingQueue)
+                        ? [...restoredCp.remainingQueue]
+                        : (Array.isArray(toWrite.xpider_queue) ? [...toWrite.xpider_queue] : []);
+                    campaignState.visitedUrls = Array.isArray(restoredCp?.visitedUrls)
+                        ? [...restoredCp.visitedUrls]
+                        : (Array.isArray(toWrite.xpider_visited_urls) ? [...toWrite.xpider_visited_urls] : []);
+                    campaignState.visitedSiteKeys = Array.isArray(restoredCp?.visitedSiteKeys) ? [...restoredCp.visitedSiteKeys] : [];
+                    campaignState.successfulUrls = Array.isArray(restoredCp?.successfulUrls)
+                        ? [...restoredCp.successfulUrls]
+                        : (Array.isArray(toWrite.xpider_successful) ? [...toWrite.xpider_successful] : []);
+                    campaignState.campaignMode = toWrite.xpider_campaign_mode || restoredCp?.campaignMode || 'AUTO';
+                    campaignState.includeFormsWithoutMessage = Boolean(toWrite.xpider_include_forms_without_message || restoredCp?.includeFormsWithoutMessage);
+                    campaignState.campaignRunId = toWrite.xpider_active_campaign_run_id || restoredCp?.campaignRunId || null;
+                    campaignState.template = restoredCp?.template || toWrite.xpider_tpl || campaignState.template;
+                    campaignState.totalTargets = Number(toWrite.xpider_total || restoredCp?.totalTargets || campaignState.queue.length || 0);
+                    campaignState.isNetworkDegraded = false;
+                    campaignState.networkRecoveryPhase = null;
+                    campaignState.networkCheckpoint = null;
+
+                    if (toWrite.xpider_counters && typeof toWrite.xpider_counters === 'object') {
+                        campaignState.counters = { ...campaignState.counters, ...toWrite.xpider_counters };
+                    }
+
+                    // Reload authoritative HistoryStore from restored storage
+                    if (!self.__xpiderHistoryStore && typeof self.HistoryStore === 'function') {
+                        self.__xpiderHistoryStore = new self.HistoryStore(chrome.storage.local);
+                    }
+                    if (self.__xpiderHistoryStore && typeof self.__xpiderHistoryStore.load === 'function') {
+                        await self.__xpiderHistoryStore.load();
+                        if (campaignState.campaignRunId) {
+                            self.__xpiderHistoryStore.activeCampaignRunId = campaignState.campaignRunId;
+                        }
+                        await syncCampaignCountersFromLedger(self.__xpiderHistoryStore);
+                    }
+
+                    await saveCampaignState().catch(() => {});
+                    broadcastCounters();
+                    chrome.runtime.sendMessage({
+                        action: 'MASTER_WORKSPACE_RESTORED',
+                        name: snapshot.name || snapshot.id,
+                        summary: snapshot.summary || null
+                    }).catch(() => {});
+
+                    logBg(null, `📂 [MASTER_WORKSPACE] Restored snapshot "${snapshot.name || snapshot.id}" cleanly (queue=${campaignState.queue.length}, paused=${campaignState.isPaused}).`, 'success');
+                    sendResponse({
+                        success: true,
+                        name: snapshot.name || snapshot.id,
+                        id: snapshot.id || null,
+                        queueCount: campaignState.queue.length,
+                        isPaused: campaignState.isPaused,
+                        campaignMode: campaignState.campaignMode,
+                        summary: snapshot.summary || null
+                    });
+                } catch (err) {
+                    sendResponse({ success: false, error: err?.message || 'RESTORE_MASTER_SNAPSHOT_FAILED' });
                 }
             })();
             return true;
@@ -3124,9 +3716,11 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
             return true;
         }
 
-        case 'TOGGLE_RESIDENTIAL_PROXY': {
+        case 'TOGGLE_RESIDENTIAL_PROXY':
+        case 'CONNECT_RESIDENTIAL_PROXY': {
             (async () => {
                 let pausedActiveCampaign = false;
+                const isExplicitConnect = request.action === 'CONNECT_RESIDENTIAL_PROXY';
                 try {
                     const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
                     if (!pg) return sendResponse({ success: false, error: 'PrivacyGateway unavailable' });
@@ -3139,34 +3733,248 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                         pausedActiveCampaign = true;
                     }
 
-                    const targetEnabled = Boolean(request.enabled);
+                    const targetEnabled = isExplicitConnect ? true : Boolean(request.enabled);
+                    const relayHost = (pg.config && pg.config.relayHost) || '127.0.0.1';
+                    const relayProxyPort = Number((pg.config && pg.config.relayProxyPort) || 18988);
+                    const ctrlPort = Number((pg.config && pg.config.relayControlPort) || 18989);
+                    const emailSidecarPort = Number((pg.config && pg.config.emailSidecarPort) || 18990);
+
+                    const readAndClassifyChromeProxy = async () => {
+                        let rawDetails = null;
+                        if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && chrome.proxy.settings.get) {
+                            rawDetails = await new Promise((resolve) => {
+                                try {
+                                    chrome.proxy.settings.get({ incognito: false }, (d) => resolve(d || null));
+                                } catch (_) { resolve(null); }
+                            });
+                        }
+                        if (typeof classifyProxyStateForControl === 'function') {
+                            return classifyProxyStateForControl(rawDetails, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                        }
+                        if (pg && typeof pg.classifyBrowserProxyDetails === 'function') {
+                            return pg.classifyBrowserProxyDetails(rawDetails, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                        }
+                        const loc = (rawDetails && rawDetails.levelOfControl) || 'unknown';
+                        const val = (rawDetails && rawDetails.value) || null;
+                        const mode = (val && val.mode) || 'unknown';
+                        const sp = (val && val.rules && val.rules.singleProxy) || null;
+                        const isRelay = Boolean(mode === 'fixed_servers' && sp && (sp.host === '127.0.0.1' || sp.host === 'localhost' || sp.host === relayHost) && Number(sp.port) === relayProxyPort);
+                        const isOther = loc === 'controlled_by_other_extensions';
+                        const isDirectOrSys = (mode === 'direct' || mode === 'system');
+                        const ownershipStatus = loc === 'not_controllable'
+                            ? 'NOT_CONTROLLABLE'
+                            : (isOther ? (isRelay ? 'SHARED_XPIDER_RELAY' : (isDirectOrSys ? 'OTHER_EXTENSION_DIRECT_LOCK' : 'CONFLICT_FOREIGN_PROXY')) : (isRelay ? 'OWNED_RELAY' : 'FREE_DIRECT_OR_SYSTEM'));
+                        return {
+                            levelOfControl: loc,
+                            mode,
+                            singleProxy: sp,
+                            pointsToXpiderRelay: isRelay,
+                            hasSafeControlBypass: true,
+                            ownershipStatus,
+                            controlledByOtherExtension: isOther,
+                            sharedRelayBySibling: ownershipStatus === 'SHARED_XPIDER_RELAY',
+                            blockingConflict: ownershipStatus === 'CONFLICT_FOREIGN_PROXY' || ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK' || ownershipStatus === 'NOT_CONTROLLABLE',
+                            browserIsDirect: isDirectOrSys,
+                            foreignProxySummary: (ownershipStatus === 'CONFLICT_FOREIGN_PROXY' && sp) ? `${mode} ${sp.host}:${sp.port}` : null
+                        };
+                    };
+
+                    // [RC26 + RC28 Multi-Extension Coexistence] Re-enable Privacy Relay config & clear direct override when connecting / switching ON
+                    if (targetEnabled && pg.config) {
+                        pg.config.enabled = true;
+                        pg.config.failClosed = true;
+                        pg.config.transportMode = 'PRIVACY_RELAY';
+                        pg.config.residentialProxyEnabled = true;
+                        pg.config.useResidentialProxy = true;
+                        pg.config.keepPrivacyRelayEnforcedBetweenCampaigns = true;
+                        try { await pg.saveConfig(pg.config); } catch (_) {}
+                        if (typeof campaignState !== 'undefined' && campaignState) {
+                            campaignState.runScopedDirectPrivacy = false;
+                        }
+                        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+                            await chrome.storage.local.set({
+                                xpider_strict_privacy: true,
+                                xpider_run_scoped_direct_privacy: false,
+                                xpider_proxy_disconnected_by_owner: false
+                            }).catch(() => {});
+                        }
+                    }
+
+                    const applyRelayProxyToChrome = async () => {
+                        // [RC28] If another extension holds a stale mode='direct' lock, politely request cooperative release BEFORE setting proxy
+                        let preCls = await readAndClassifyChromeProxy();
+                        let cooperativeRelease = null;
+                        if (preCls.ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK' && typeof broadcastCooperativeProxyRelease === 'function') {
+                            cooperativeRelease = await broadcastCooperativeProxyRelease('CLAIM_RELAY', pg);
+                            await new Promise(r => setTimeout(r, 120));
+                            preCls = await readAndClassifyChromeProxy();
+                        }
+
+                        // If a sibling XPIDER extension already routes Chrome cleanly through 127.0.0.1:18988 with safe bypass,
+                        // still write our own regular preference layer (as seamless fallback if the sibling later calls clear()) without throwing!
+                        let applied = false;
+                        if (typeof pg.applyManagedProxy === 'function') {
+                            try {
+                                await pg.applyManagedProxy('HTTPS_PROXY', relayHost, relayProxyPort, ['<-loopback>']);
+                                applied = true;
+                            } catch (_) {}
+                        }
+                        if (!applied && typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && chrome.proxy.settings.set) {
+                            const safeBypass = [
+                                '<-loopback>',
+                                `127.0.0.1:${ctrlPort}`, `localhost:${ctrlPort}`, `[::1]:${ctrlPort}`,
+                                `127.0.0.1:${emailSidecarPort}`, `localhost:${emailSidecarPort}`, `[::1]:${emailSidecarPort}`,
+                                '127.0.0.1:8088', 'localhost:8088', '[::1]:8088'
+                            ];
+                            await new Promise((resolve) => {
+                                try {
+                                    chrome.proxy.settings.set({
+                                        value: {
+                                            mode: 'fixed_servers',
+                                            rules: {
+                                                singleProxy: { scheme: 'http', host: relayHost, port: relayProxyPort },
+                                                bypassList: safeBypass
+                                            }
+                                        },
+                                        scope: 'regular'
+                                    }, () => resolve());
+                                } catch (_) { resolve(); }
+                            });
+                            applied = true;
+                        }
+                        if (typeof pg.ensureLoopbackPortBypass === 'function') {
+                            try { await pg.ensureLoopbackPortBypass(emailSidecarPort); } catch (_) {}
+                        }
+
+                        const cls = await readAndClassifyChromeProxy();
+                        // Notify Companion coordination bus that relay is active (best-effort)
+                        if ((cls.ownershipStatus === 'OWNED_RELAY' || cls.ownershipStatus === 'SHARED_XPIDER_RELAY') && typeof notifyCompanionProxyCoordination === 'function') {
+                            notifyCompanionProxyCoordination('RELAY_ON', 'USER_CONNECT', pg).catch(() => {});
+                        }
+                        return {
+                            applied,
+                            proxyMode: cls.mode,
+                            levelOfControl: cls.levelOfControl,
+                            ownershipStatus: cls.ownershipStatus,
+                            sharedRelayBySibling: cls.sharedRelayBySibling,
+                            // [RC28] Only flag controlledByOtherExtension as blocking when another extension actually blocks 127.0.0.1:18988
+                            controlledByOtherExtension: Boolean(cls.blockingConflict),
+                            rawControlledByOtherExtension: Boolean(cls.controlledByOtherExtension),
+                            blockingConflict: Boolean(cls.blockingConflict),
+                            foreignProxySummary: cls.foreignProxySummary || null,
+                            cooperativeRelease
+                        };
+                    };
+
+                    if (targetEnabled && typeof pg.ensureRelayActive === 'function') {
+                        try { await pg.ensureRelayActive(true); } catch (_) {}
+                    }
+
                     const toggleRes = await pg.toggleResidentialProxy(targetEnabled, {
                         verifyNow: request.verifyNow !== false
                     });
+                    const errCode = String((toggleRes && (toggleRes.reason || toggleRes.error)) || '');
+                    const isOriginRejected = errCode.includes('FORBIDDEN_ORIGIN') || errCode.includes('403');
+                    const isNoResidentialNode = isExplicitConnect && (
+                        errCode.includes('NOT_CONFIGURED') ||
+                        errCode.includes('NO_RESIDENTIAL') ||
+                        errCode.includes('UNCONFIGURED')
+                    );
+
+                    // [RC26 + RC28 fallback] If Companion POST rejects Origin or no residential credential is stored yet,
+                    // still enforce local Privacy Relay (127.0.0.1:18988) in Chrome (or share sibling relay) and verify live egress!
+                    if ((!toggleRes || !toggleRes.success) && targetEnabled && (isOriginRejected || isNoResidentialNode)) {
+                        const proxyInfo = await applyRelayProxyToChrome();
+                        try {
+                            await chrome.storage.local.set({
+                                xpiderResidentialProxyEnabled: !isNoResidentialNode,
+                                xpiderResidentialDisabledByOwner: isNoResidentialNode,
+                                xpider_strict_privacy: true,
+                                xpider_run_scoped_direct_privacy: false,
+                                xpider_proxy_disconnected_by_owner: false
+                            });
+                        } catch (_) {}
+                        const egressMonitor = await pg.checkLiveEgressIp(true).catch(() => null);
+                        const preflight = await pg.runPreflight().catch(() => null);
+                        logBg(null, `🔒 [PROXY_CONNECT] Reconnected to local Privacy Relay ${relayHost}:${relayProxyPort} (fallback=${errCode || 'RELAY_DIRECT'}, ownership=${proxyInfo.ownershipStatus})`, 'info');
+                        return sendResponse({
+                            success: true,
+                            connected: !proxyInfo.blockingConflict,
+                            reconnectedDirectToRelay: true,
+                            pausedActiveCampaign,
+                            proxyMode: proxyInfo.proxyMode,
+                            levelOfControl: proxyInfo.levelOfControl,
+                            ownershipStatus: proxyInfo.ownershipStatus,
+                            sharedRelayBySibling: proxyInfo.sharedRelayBySibling,
+                            controlledByOtherExtension: proxyInfo.controlledByOtherExtension,
+                            rawControlledByOtherExtension: proxyInfo.rawControlledByOtherExtension,
+                            blockingConflict: proxyInfo.blockingConflict,
+                            foreignProxySummary: proxyInfo.foreignProxySummary,
+                            residentialProxySelected: !isNoResidentialNode,
+                            residentialDisabledByOwner: isNoResidentialNode,
+                            credentialsPreserved: true,
+                            verification: { verified: Boolean(preflight && preflight.ready), mode: proxyInfo.sharedRelayBySibling ? 'SHARED_RELAY_VERIFIED' : 'RELAY_RECONNECTED' },
+                            egressMonitor,
+                            preflight
+                        });
+                    }
+
                     if (!toggleRes || !toggleRes.success) {
                         return sendResponse({
                             success: false,
+                            connected: false,
                             pausedActiveCampaign,
                             rolledBack: Boolean(toggleRes && toggleRes.rolledBack),
-                            error: (toggleRes && (toggleRes.reason || toggleRes.error)) || 'RESIDENTIAL_TOGGLE_FAILED',
+                            error: errCode || 'RESIDENTIAL_TOGGLE_FAILED',
                             status: (toggleRes && toggleRes.status) || null
                         });
+                    }
+
+                    let proxyInfo = {
+                        proxyMode: 'unknown',
+                        levelOfControl: 'unknown',
+                        ownershipStatus: 'UNKNOWN',
+                        sharedRelayBySibling: false,
+                        controlledByOtherExtension: false,
+                        rawControlledByOtherExtension: false,
+                        blockingConflict: false,
+                        foreignProxySummary: null
+                    };
+                    if (targetEnabled) {
+                        proxyInfo = await applyRelayProxyToChrome();
                     }
 
                     // Persist authoritative mirrored state only AFTER Companion confirmed persistence
                     try {
                         await chrome.storage.local.set({
                             xpiderResidentialProxyEnabled: Boolean(toggleRes.residentialProxySelected),
-                            xpiderResidentialDisabledByOwner: Boolean(toggleRes.residentialDisabledByOwner)
+                            xpiderResidentialDisabledByOwner: Boolean(toggleRes.residentialDisabledByOwner),
+                            ...(targetEnabled ? {
+                                xpider_strict_privacy: true,
+                                xpider_run_scoped_direct_privacy: false,
+                                xpider_proxy_disconnected_by_owner: false
+                            } : {})
                         });
                     } catch (_) {}
 
                     // Force fresh route/egress/privacy verification after route change
                     const egressMonitor = await pg.checkLiveEgressIp(true).catch(() => null);
                     const preflight = await pg.runPreflight().catch(() => null);
+                    if (targetEnabled) {
+                        logBg(null, `🔒 [PROXY_CONNECT] Privacy Relay & Residential Proxy connected (${relayHost}:${relayProxyPort}, mode=${proxyInfo.proxyMode}, ownership=${proxyInfo.ownershipStatus})`, 'success');
+                    }
                     sendResponse({
                         success: true,
+                        connected: targetEnabled && !proxyInfo.blockingConflict,
                         pausedActiveCampaign,
+                        proxyMode: proxyInfo.proxyMode,
+                        levelOfControl: proxyInfo.levelOfControl,
+                        ownershipStatus: proxyInfo.ownershipStatus,
+                        sharedRelayBySibling: proxyInfo.sharedRelayBySibling,
+                        controlledByOtherExtension: proxyInfo.controlledByOtherExtension,
+                        rawControlledByOtherExtension: proxyInfo.rawControlledByOtherExtension,
+                        blockingConflict: proxyInfo.blockingConflict,
+                        foreignProxySummary: proxyInfo.foreignProxySummary,
                         residentialProxySelected: Boolean(toggleRes.residentialProxySelected),
                         residentialDisabledByOwner: Boolean(toggleRes.residentialDisabledByOwner),
                         credentialsPreserved: Boolean(toggleRes.credentialsPreserved),
@@ -3182,6 +3990,262 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
             return true;
         }
 
+        // [RC28 Multi-Extension Zero-Hoard Proxy Disconnect]:
+        // 1. Pauses active campaign if running & disables companion residential proxy (preserving credentials).
+        // 2. Switches PrivacyGateway to DIRECT (failClosed=false) so preflight/watchdog never re-applies 127.0.0.1:18988.
+        // 3. Calls chrome.proxy.settings.clear({ scope: 'regular' }) — NEVER set({ mode: 'direct' }) — so Chrome
+        //    proxy ownership is cleanly released and NEVER locks out sibling extensions!
+        // 4. Broadcasts XPIDER_COOP_PROXY_RELEASE to cooperative sibling extensions & Companion coordination bus.
+        case 'DISCONNECT_RESIDENTIAL_PROXY': {
+            (async () => {
+                let pausedActiveCampaign = false;
+                let companionDisabled = false;
+                try {
+                    if (typeof campaignState !== 'undefined' && campaignState && campaignState.isActive && typeof pauseCampaignOrchestrator === 'function') {
+                        await pauseCampaignOrchestrator(true);
+                        pausedActiveCampaign = true;
+                    }
+                    const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                    const relayHost = (pg && pg.config && pg.config.relayHost) || '127.0.0.1';
+                    const relayProxyPort = Number((pg && pg.config && pg.config.relayProxyPort) || 18988);
+                    const ctrlPort = Number((pg && pg.config && pg.config.relayControlPort) || 18989);
+                    if (pg) {
+                        try { await pg.init(); } catch (_) {}
+                        if (typeof pg.toggleResidentialProxy === 'function') {
+                            try {
+                                const tRes = await pg.toggleResidentialProxy(false, { verifyNow: false });
+                                companionDisabled = Boolean(tRes && tRes.success && !tRes.residentialProxySelected);
+                            } catch (_) {}
+                        }
+                        if (pg.config) {
+                            pg.config.enabled = false;
+                            pg.config.failClosed = false;
+                            pg.config.transportMode = 'DIRECT';
+                            pg.config.residentialProxyEnabled = false;
+                            pg.config.useResidentialProxy = false;
+                            pg.config.keepPrivacyRelayEnforcedBetweenCampaigns = false;
+                            try { await pg.saveConfig(pg.config); } catch (_) {}
+                        }
+                        if (typeof pg.restoreOriginalSettings === 'function') {
+                            try { await pg.restoreOriginalSettings({ forceDirect: true }); } catch (_) {}
+                        }
+                        pg.isGateReady = false;
+                        pg.isGateActive = false;
+                        pg.failureReason = null;
+                        pg.lastEgressMonitor = null;
+                    }
+
+                    // [RC28 Zero-Hoard Release] Release our Chrome proxy layer via clear() (NEVER set({ mode: 'direct' })!)
+                    if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings) {
+                        if (typeof chrome.proxy.settings.clear === 'function') {
+                            await new Promise((resolve) => {
+                                try { chrome.proxy.settings.clear({ scope: 'regular' }, () => resolve()); } catch (_) { resolve(); }
+                            });
+                        }
+                    }
+
+                    // [RC28 Cooperative Release] Ask cooperative sibling XPIDER extensions to also release their proxy layer
+                    let cooperativeRelease = null;
+                    if (typeof broadcastCooperativeProxyRelease === 'function') {
+                        cooperativeRelease = await broadcastCooperativeProxyRelease('USER_DISCONNECT', pg);
+                    }
+
+                    const readProxyDetails = async () => {
+                        if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && chrome.proxy.settings.get) {
+                            return await new Promise((resolve) => {
+                                try {
+                                    chrome.proxy.settings.get({ incognito: false }, (d) => resolve(d || null));
+                                } catch (_) { resolve(null); }
+                            });
+                        }
+                        return null;
+                    };
+
+                    let rawDetails = await readProxyDetails();
+                    if (rawDetails && rawDetails.levelOfControl === 'controlled_by_other_extensions' && rawDetails.value && rawDetails.value.mode !== 'direct' && rawDetails.value.mode !== 'system') {
+                        await new Promise(r => setTimeout(r, 120));
+                        rawDetails = await readProxyDetails();
+                    }
+
+                    let cls;
+                    if (typeof classifyProxyStateForControl === 'function') {
+                        cls = classifyProxyStateForControl(rawDetails, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                    } else if (pg && typeof pg.classifyBrowserProxyDetails === 'function') {
+                        cls = pg.classifyBrowserProxyDetails(rawDetails, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                    } else {
+                        const loc = (rawDetails && rawDetails.levelOfControl) || 'unknown';
+                        const val = (rawDetails && rawDetails.value) || null;
+                        const mode = (val && val.mode) || 'direct';
+                        const sp = (val && val.rules && val.rules.singleProxy) || null;
+                        const isOther = loc === 'controlled_by_other_extensions';
+                        const isDirectOrSys = (mode === 'direct' || mode === 'system');
+                        const isRelay = Boolean(mode === 'fixed_servers' && sp && (sp.host === '127.0.0.1' || sp.host === 'localhost') && Number(sp.port) === relayProxyPort);
+                        const ownershipStatus = loc === 'not_controllable'
+                            ? 'NOT_CONTROLLABLE'
+                            : (isOther ? (isRelay ? 'SHARED_XPIDER_RELAY' : (isDirectOrSys ? 'OTHER_EXTENSION_DIRECT_LOCK' : 'CONFLICT_FOREIGN_PROXY')) : 'FREE_DIRECT_OR_SYSTEM');
+                        cls = {
+                            levelOfControl: loc,
+                            mode,
+                            ownershipStatus,
+                            controlledByOtherExtension: isOther,
+                            sharedRelayBySibling: ownershipStatus === 'SHARED_XPIDER_RELAY',
+                            browserIsDirect: isDirectOrSys,
+                            foreignProxySummary: (ownershipStatus === 'CONFLICT_FOREIGN_PROXY' && sp) ? `${mode} ${sp.host}:${sp.port}` : null
+                        };
+                    }
+
+                    // On Disconnect: if browser is ALREADY direct/system (even if a legacy sibling holds mode='direct'),
+                    // disconnecting succeeded (browserIsDirect=true, blockingConflict=false). Only a sibling still holding
+                    // a fixed_servers/pac proxy blocks becoming direct!
+                    const browserIsDirect = Boolean(cls.browserIsDirect || cls.mode === 'direct' || cls.mode === 'system' || cls.mode === 'unknown');
+                    const blockingConflict = Boolean(cls.controlledByOtherExtension && !browserIsDirect);
+                    const controlledByOtherExtension = blockingConflict;
+
+                    if (typeof campaignState !== 'undefined' && campaignState) {
+                        campaignState.runScopedDirectPrivacy = true;
+                    }
+                    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+                        await chrome.storage.local.set({
+                            xpider_strict_privacy: false,
+                            xpiderResidentialProxyEnabled: false,
+                            xpiderResidentialDisabledByOwner: true,
+                            xpider_run_scoped_direct_privacy: true,
+                            xpider_proxy_disconnected_by_owner: true
+                        }).catch(() => {});
+                    }
+                    logBg(null, `🔌 [PROXY_DISCONNECT] Proxy released via clear() (mode=${cls.mode}, level=${cls.levelOfControl}, ownership=${cls.ownershipStatus}, browserIsDirect=${browserIsDirect}).`, 'info');
+                    sendResponse({
+                        success: true,
+                        disconnected: true,
+                        companionDisabled,
+                        browserIsDirect,
+                        proxyMode: cls.mode,
+                        levelOfControl: cls.levelOfControl,
+                        ownershipStatus: cls.ownershipStatus,
+                        sharedRelayBySibling: Boolean(cls.sharedRelayBySibling),
+                        controlledByOtherExtension,
+                        rawControlledByOtherExtension: Boolean(cls.controlledByOtherExtension),
+                        blockingConflict,
+                        foreignProxySummary: cls.foreignProxySummary || null,
+                        cooperativeRelease,
+                        residentialProxySelected: false,
+                        residentialDisabledByOwner: true,
+                        runScopedDirectPrivacy: true,
+                        pausedActiveCampaign
+                    });
+                } catch (e) {
+                    sendResponse({ success: false, error: (e && e.message) ? e.message : 'DISCONNECT_FAILED' });
+                }
+            })();
+            return true;
+        }
+
+        case 'SET_RUN_SCOPED_DIRECT_PRIVACY': {
+            (async () => {
+                try {
+                    const enabled = Boolean(request.enabled);
+                    if (typeof campaignState !== 'undefined' && campaignState) {
+                        campaignState.runScopedDirectPrivacy = enabled;
+                    }
+                    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+                        await chrome.storage.local.set({ xpider_run_scoped_direct_privacy: enabled }).catch(() => {});
+                    }
+                    sendResponse({ success: true, runScopedDirectPrivacy: enabled });
+                } catch (e) {
+                    sendResponse({ success: false, error: e.message });
+                }
+            })();
+            return true;
+        }
+
+        case 'GET_PROXY_CONTROL_STATE': {
+            (async () => {
+                try {
+                    const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                    if (pg) {
+                        try { await pg.init(); } catch (_) {}
+                    }
+                    const cfg = (pg && pg.config) ? pg.config : {};
+                    const relayHost = cfg.relayHost || '127.0.0.1';
+                    const relayProxyPort = Number(cfg.relayProxyPort || 18988);
+                    const ctrlPort = Number(cfg.relayControlPort || 18989);
+                    let rawDetails = null;
+                    if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && chrome.proxy.settings.get) {
+                        rawDetails = await new Promise((resolve) => {
+                            try {
+                                chrome.proxy.settings.get({ incognito: false }, (d) => resolve(d || null));
+                            } catch (_) { resolve(null); }
+                        });
+                    }
+                    let cls;
+                    if (typeof classifyProxyStateForControl === 'function') {
+                        cls = classifyProxyStateForControl(rawDetails, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                    } else if (pg && typeof pg.classifyBrowserProxyDetails === 'function') {
+                        cls = pg.classifyBrowserProxyDetails(rawDetails, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                    } else {
+                        const loc = (rawDetails && rawDetails.levelOfControl) || 'unknown';
+                        const val = (rawDetails && rawDetails.value) || null;
+                        const mode = (val && val.mode) || 'unknown';
+                        const sp = (val && val.rules && val.rules.singleProxy) || null;
+                        const isOther = loc === 'controlled_by_other_extensions';
+                        const isDirectOrSys = (mode === 'direct' || mode === 'system');
+                        const isRelay = Boolean(mode === 'fixed_servers' && sp && (sp.host === '127.0.0.1' || sp.host === 'localhost') && Number(sp.port) === relayProxyPort);
+                        const ownershipStatus = loc === 'not_controllable'
+                            ? 'NOT_CONTROLLABLE'
+                            : (isOther ? (isRelay ? 'SHARED_XPIDER_RELAY' : (isDirectOrSys ? 'OTHER_EXTENSION_DIRECT_LOCK' : 'CONFLICT_FOREIGN_PROXY')) : (isRelay ? 'OWNED_RELAY' : 'FREE_DIRECT_OR_SYSTEM'));
+                        cls = {
+                            levelOfControl: loc,
+                            mode,
+                            singleProxy: sp,
+                            pointsToXpiderRelay: isRelay,
+                            hasSafeControlBypass: true,
+                            ownershipStatus,
+                            controlledByOtherExtension: isOther,
+                            sharedRelayBySibling: ownershipStatus === 'SHARED_XPIDER_RELAY',
+                            blockingConflict: ownershipStatus === 'CONFLICT_FOREIGN_PROXY' || ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK' || ownershipStatus === 'NOT_CONTROLLABLE',
+                            browserIsDirect: isDirectOrSys,
+                            foreignProxySummary: (ownershipStatus === 'CONFLICT_FOREIGN_PROXY' && sp) ? `${mode} ${sp.host}:${sp.port}` : null
+                        };
+                    }
+
+                    let stored = {};
+                    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+                        stored = await chrome.storage.local.get(['xpider_proxy_disconnected_by_owner', 'xpider_run_scoped_direct_privacy', 'xpider_strict_privacy']).catch(() => ({}));
+                    }
+                    const isDisconnected = Boolean(
+                        stored.xpider_proxy_disconnected_by_owner ||
+                        cfg.enabled === false ||
+                        cfg.transportMode === 'DIRECT'
+                    );
+                    const isRelayActive = (cls.ownershipStatus === 'OWNED_RELAY' || cls.ownershipStatus === 'SHARED_XPIDER_RELAY');
+                    // If user is disconnected AND browser is direct (even with legacy direct lock), do NOT show a false red conflict banner!
+                    const blockingConflict = isDisconnected
+                        ? Boolean(cls.controlledByOtherExtension && !cls.browserIsDirect)
+                        : Boolean(cls.blockingConflict);
+                    sendResponse({
+                        success: true,
+                        connected: (!isDisconnected && (isRelayActive || Boolean(pg && pg.isPrivacyGateReady && pg.isPrivacyGateReady()))) || Boolean(!isDisconnected && cls.sharedRelayBySibling),
+                        disconnectedByOwner: Boolean(stored.xpider_proxy_disconnected_by_owner),
+                        proxyMode: cls.mode,
+                        levelOfControl: cls.levelOfControl,
+                        ownershipStatus: cls.ownershipStatus,
+                        sharedRelayBySibling: Boolean(cls.sharedRelayBySibling),
+                        browserIsDirect: Boolean(cls.browserIsDirect),
+                        controlledByOtherExtension: blockingConflict,
+                        rawControlledByOtherExtension: Boolean(cls.controlledByOtherExtension),
+                        blockingConflict,
+                        foreignProxySummary: cls.foreignProxySummary || null,
+                        transportMode: cfg.transportMode || 'PRIVACY_RELAY',
+                        enabled: cfg.enabled !== false,
+                        failClosed: cfg.failClosed !== false
+                    });
+                } catch (e) {
+                    sendResponse({ success: false, error: e.message });
+                }
+            })();
+            return true;
+        }
+
         case 'GET_DECODO_USAGE': {
             (async () => {
                 try {
@@ -3190,6 +4254,53 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     await pg.init();
                     const res = await pg.getDecodoUsage({ refresh: Boolean(request.refresh), fetch: Boolean(request.fetch) });
                     sendResponse(res || { success: false, error: 'EMPTY_RESPONSE' });
+                } catch (e) {
+                    sendResponse({ success: false, error: e.message });
+                }
+            })();
+            return true;
+        }
+
+        case 'CONFIGURE_RESIDENTIAL_PROXY': {
+            (async () => {
+                try {
+                    const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                    if (!pg || typeof pg.configureResidentialProxy !== 'function') {
+                        return sendResponse({ success: false, error: 'PrivacyGateway unavailable' });
+                    }
+                    await pg.init();
+                    // Never write residential password to chrome.storage; forward strictly to loopback Companion DPAPI store
+                    const res = await pg.configureResidentialProxy({
+                        provider: request.provider || undefined,
+                        host: request.host,
+                        port: request.port,
+                        type: request.type || 'HTTP_PROXY',
+                        username: request.username || '',
+                        password: request.password || '',
+                        selected: request.selected !== false,
+                        runProbe: request.runProbe !== false
+                    });
+                    sendResponse(res || { success: false, error: 'CONFIGURE_FAILED' });
+                } catch (e) {
+                    sendResponse({ success: false, error: e.message });
+                }
+            })();
+            return true;
+        }
+
+        case 'SWITCH_RESIDENTIAL_PROVIDER': {
+            (async () => {
+                try {
+                    const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                    if (!pg || typeof pg.switchResidentialProvider !== 'function') {
+                        return sendResponse({ success: false, error: 'PrivacyGateway unavailable' });
+                    }
+                    await pg.init();
+                    const res = await pg.switchResidentialProvider(request.provider, {
+                        selected: request.selected !== false,
+                        runProbe: request.runProbe !== false
+                    });
+                    sendResponse(res || { success: false, error: 'SWITCH_FAILED' });
                 } catch (e) {
                     sendResponse({ success: false, error: e.message });
                 }
@@ -3996,29 +5107,195 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                 campaignOwnedTabIds.add(resolvedHoldTabId);
             }
             if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && resolvedHoldTabId) {
-                chrome.storage.local.set({
-                    xpider_v7_active_hold_state: {
-                        active: true,
-                        stage: 'MANUAL_HOLD',
-                        tabId: resolvedHoldTabId,
-                        url: campaignState.currentAttempt?.url || request.url || '',
-                        initialHoldUrl: campaignState.manualHoldInitialUrl,
-                        attemptId: campaignState.currentAttempt?.attemptId || null,
-                        targetToken: campaignState.currentTargetToken || null,
-                        campaignRunId: campaignState.campaignRunId || null,
-                        sessionId: campaignState.sessionId || 0,
-                        campaignMode: campaignState.campaignMode || 'MANUAL',
-                        validationFailed: Boolean(request.validationFailed),
-                        validationReason: request.validationReason || '',
-                        unresolvedFields: Array.isArray(request.unresolvedFields) ? request.unresolvedFields : [],
-                        includeFormsWithoutMessage: Boolean(campaignState.includeFormsWithoutMessage),
-                        restorationLogged: false,
-                        heldAt: Date.now()
-                    }
-                }).catch(() => {});
+                let parsedHost = request.hostLabel || '';
+                if (!parsedHost) {
+                    try { parsedHost = new URL(campaignState.currentAttempt?.url || request.url || campaignState.manualHoldInitialUrl || '').hostname; } catch (_) { parsedHost = ''; }
+                }
+                const holdPayload = {
+                    active: true,
+                    stage: 'MANUAL_HOLD',
+                    tabId: resolvedHoldTabId,
+                    url: campaignState.currentAttempt?.url || request.url || '',
+                    initialHoldUrl: campaignState.manualHoldInitialUrl,
+                    hostLabel: parsedHost,
+                    attemptId: campaignState.currentAttempt?.attemptId || null,
+                    targetToken: campaignState.currentTargetToken || null,
+                    campaignRunId: campaignState.campaignRunId || null,
+                    sessionId: campaignState.sessionId || 0,
+                    campaignMode: request.holdMode || campaignState.campaignMode || 'MANUAL',
+                    holdReasonCode: request.holdReasonCode || request.validationReason || 'MANUAL_HOLD',
+                    challengeStatus: request.challengeStatus || 'NONE',
+                    fieldCount: Number.isFinite(Number(request.fieldCount)) ? Number(request.fieldCount) : null,
+                    isCrossOrigin: Boolean(request.isCrossOrigin),
+                    isNoForm: Boolean(request.isNoForm),
+                    isUnavailable: Boolean(request.isUnavailable),
+                    retryCount: Number.isFinite(Number(request.retryCount)) ? Number(request.retryCount) : 0,
+                    maxRetries: Number.isFinite(Number(request.maxRetries)) ? Number(request.maxRetries) : 3,
+                    fillFeedback: request.fillFeedback || null,
+                    uiTarget: 'SIDE_PANEL',
+                    validationFailed: Boolean(request.validationFailed),
+                    validationReason: request.validationReason || '',
+                    unresolvedFields: Array.isArray(request.unresolvedFields) ? request.unresolvedFields : [],
+                    includeFormsWithoutMessage: Boolean(campaignState.includeFormsWithoutMessage),
+                    restorationLogged: false,
+                    heldAt: Date.now()
+                };
+                chrome.storage.local.set({ xpider_v7_active_hold_state: holdPayload }).catch(() => {});
+                if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+                    chrome.runtime.sendMessage({ action: 'MANUAL_HOLD_STATE_UPDATED', holdState: holdPayload }).catch(() => {});
+                }
             }
-            logBg(resolvedHoldTabId, `🖐️ [V7_MANUAL_MODE_HOLD] Form prepared on ${request.url || ''}. Holding campaign queue for manual operator action.`, 'info');
-            sendResponse({ success: true, state: 'MANUAL_HOLD', deadlinePaused: true, tabId: resolvedHoldTabId });
+            logBg(resolvedHoldTabId, `🖐️ [V7_MANUAL_MODE_HOLD] Form prepared on ${request.url || ''}. Holding campaign queue for operator action in Side Panel.`, 'info');
+            sendResponse({ success: true, state: 'MANUAL_HOLD', deadlinePaused: true, tabId: resolvedHoldTabId, uiTarget: 'SIDE_PANEL' });
+            return true;
+        }
+
+        case 'MANUAL_HOLD_STATE_UPDATE': {
+            (async () => {
+                try {
+                    if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+                        return sendResponse({ success: false, error: 'STORAGE_UNAVAILABLE' });
+                    }
+                    const st = await chrome.storage.local.get(['xpider_v7_active_hold_state']);
+                    const cur = st && st.xpider_v7_active_hold_state;
+                    if (!cur || !cur.active) {
+                        return sendResponse({ success: false, reason: 'NO_ACTIVE_HOLD' });
+                    }
+                    const updated = {
+                        ...cur,
+                        ...(request.retryCount !== undefined ? { retryCount: Number(request.retryCount) } : {}),
+                        ...(request.maxRetries !== undefined ? { maxRetries: Number(request.maxRetries) } : {}),
+                        ...(request.challengeStatus !== undefined ? { challengeStatus: String(request.challengeStatus) } : {}),
+                        ...(request.fieldCount !== undefined ? { fieldCount: Number(request.fieldCount) } : {}),
+                        ...(request.isUnavailable !== undefined ? { isUnavailable: Boolean(request.isUnavailable) } : {}),
+                        ...(request.fillFeedback !== undefined ? { fillFeedback: request.fillFeedback } : {}),
+                        updatedAt: Date.now()
+                    };
+                    await chrome.storage.local.set({ xpider_v7_active_hold_state: updated });
+                    if (chrome.runtime && chrome.runtime.sendMessage) {
+                        chrome.runtime.sendMessage({ action: 'MANUAL_HOLD_STATE_UPDATED', holdState: updated }).catch(() => {});
+                    }
+                    sendResponse({ success: true, holdState: updated });
+                } catch (e) {
+                    sendResponse({ success: false, error: e.message });
+                }
+            })();
+            return true;
+        }
+
+        case 'GET_ACTIVE_MANUAL_HOLD_STATE': {
+            (async () => {
+                try {
+                    if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
+                        return sendResponse({ success: true, holdState: null });
+                    }
+                    const st = await chrome.storage.local.get(['xpider_v7_active_hold_state']);
+                    const hold = st && st.xpider_v7_active_hold_state;
+                    if (!hold || !hold.active) {
+                        return sendResponse({ success: true, holdState: null });
+                    }
+                    if (!campaignState.isActive && !campaignState.manualHoldActive) {
+                        await chrome.storage.local.remove('xpider_v7_active_hold_state').catch(() => {});
+                        return sendResponse({ success: true, holdState: null, clearedStale: true });
+                    }
+                    if (hold.tabId && chrome.tabs && chrome.tabs.get) {
+                        const tabExists = await new Promise((resolve) => {
+                            try {
+                                chrome.tabs.get(hold.tabId, (tab) => resolve(!chrome.runtime.lastError && Boolean(tab)));
+                            } catch (_) { resolve(false); }
+                        });
+                        if (!tabExists) {
+                            await chrome.storage.local.remove('xpider_v7_active_hold_state').catch(() => {});
+                            return sendResponse({ success: true, holdState: null, clearedStale: true });
+                        }
+                    }
+                    sendResponse({ success: true, holdState: hold });
+                } catch (e) {
+                    sendResponse({ success: false, error: e.message, holdState: null });
+                }
+            })();
+            return true;
+        }
+
+        case 'FOCUS_HOLD_TAB': {
+            (async () => {
+                try {
+                    const tabId = Number(request.tabId);
+                    if (!tabId || typeof chrome === 'undefined' || !chrome.tabs) {
+                        return sendResponse({ success: false, error: 'INVALID_TAB_ID' });
+                    }
+                    const tab = await new Promise((resolve) => {
+                        try {
+                            chrome.tabs.update(tabId, { active: true }, (t) => resolve(chrome.runtime.lastError ? null : t));
+                        } catch (_) { resolve(null); }
+                    });
+                    if (!tab) return sendResponse({ success: false, error: 'TAB_NOT_FOUND' });
+                    if (tab.windowId && chrome.windows && chrome.windows.update) {
+                        chrome.windows.update(tab.windowId, { focused: true }, () => {});
+                    }
+                    sendResponse({ success: true, tabId: tab.id });
+                } catch (e) {
+                    sendResponse({ success: false, error: e.message });
+                }
+            })();
+            return true;
+        }
+
+        case 'RESOLVE_SIDE_PANEL_MANUAL_ACTION': {
+            (async () => {
+                try {
+                    const hold = request.hold || {};
+                    const decision = request.decision || 'REGISTERED_CONTINUE';
+                    const tabId = hold.tabId || campaignState.currentTabId || null;
+                    let evidence = {
+                        currentUrl: hold.url || hold.initialHoldUrl || '',
+                        initialHoldUrl: hold.initialHoldUrl || hold.url || '',
+                        urlChanged: false,
+                        hasPositiveDomSuccess: false,
+                        hasUrlRedirectSuccess: false,
+                        hasServerAck: false,
+                        operatorClaimedRegistered: decision === 'REGISTERED_CONTINUE'
+                    };
+                    if (decision === 'REGISTERED_CONTINUE' && tabId && typeof chrome !== 'undefined' && chrome.tabs) {
+                        const liveTab = await new Promise((resolve) => {
+                            try {
+                                chrome.tabs.get(tabId, (t) => resolve(chrome.runtime.lastError ? null : t));
+                            } catch (_) { resolve(null); }
+                        });
+                        if (liveTab && liveTab.url) {
+                            evidence.currentUrl = liveTab.url;
+                            evidence.urlChanged = Boolean(evidence.initialHoldUrl && liveTab.url !== evidence.initialHoldUrl);
+                            if (evidence.urlChanged && /thank|success|confirm|complete|sent|submitted/i.test(liveTab.url)) {
+                                evidence.hasUrlRedirectSuccess = true;
+                            }
+                        }
+                        const domCheck = await new Promise((resolve) => {
+                            try {
+                                chrome.tabs.sendMessage(tabId, { action: 'CHECK_SUBMIT_SUCCESS' }, (r) => {
+                                    resolve(chrome.runtime.lastError ? null : r);
+                                });
+                            } catch (_) { resolve(null); }
+                        });
+                        if (domCheck && domCheck.confirmed) {
+                            evidence.hasPositiveDomSuccess = true;
+                        }
+                    }
+                    const receipt = await resolveManualHoldHandshake({
+                        decision,
+                        tabId,
+                        attemptId: hold.attemptId || campaignState.currentAttempt?.attemptId || null,
+                        targetToken: hold.targetToken || campaignState.currentTargetToken || null,
+                        campaignRunId: hold.campaignRunId || campaignState.campaignRunId || null,
+                        sessionId: (hold.sessionId !== undefined && hold.sessionId !== null) ? hold.sessionId : campaignState.sessionId,
+                        url: evidence.currentUrl,
+                        initialHoldUrl: evidence.initialHoldUrl,
+                        evidence
+                    }, { tab: tabId ? { id: tabId } : undefined });
+                    sendResponse(receipt);
+                } catch (err) {
+                    sendResponse({ success: false, error: err.message });
+                }
+            })();
             return true;
         }
 
@@ -4256,22 +5533,9 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     try {
                         healthResp = await fetchHealth();
                     } catch (firstHealthErr) {
-                        // Auto-wake local Sidecar via Native Messaging Host if stopped (ECONNREFUSED)
+                        // Auto-wake local Sidecar via single-flight Native Messaging Host if stopped (ECONNREFUSED)
                         if (ctrlPort !== 18989 && chrome?.runtime?.sendNativeMessage) {
-                            await new Promise((resolve) => {
-                                let settled = false;
-                                const t = setTimeout(() => { if (!settled) { settled = true; resolve(); } }, 8000);
-                                chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN', port: ctrlPort, ensureRunning: true }, (res) => {
-                                    if (!settled) {
-                                        settled = true;
-                                        clearTimeout(t);
-                                        if (!chrome.runtime.lastError && res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                                            globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                                        }
-                                        resolve();
-                                    }
-                                });
-                            });
+                            await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh: true, ensureRunning: true });
                             healthResp = await fetchHealth();
                         } else {
                             throw firstHealthErr;
@@ -4337,9 +5601,89 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
             return true;
         }
 
+        case 'GET_CHROME_PROXY_STATUS': {
+            (async () => {
+                try {
+                    const autoFormRunning = Boolean(typeof campaignState !== 'undefined' && campaignState && campaignState.isRunning);
+                    if (typeof chrome === 'undefined' || !chrome.proxy || !chrome.proxy.settings) {
+                        return sendResponse({ ok: true, controlledByExtension: false, proxyActive: false, relayBroken: false, autoFormRunning });
+                    }
+                    const details = await new Promise((resolve) => {
+                        chrome.proxy.settings.get({ incognito: false }, (d) => resolve(d || null));
+                    });
+                    const controlledByExtension = Boolean(details && details.levelOfControl === 'controlled_by_this_extension');
+                    const val = details?.value || {};
+                    const single = val?.rules?.singleProxy || val?.rules?.proxyForHttps || null;
+                    const proxyActive = controlledByExtension && val.mode === 'fixed_servers' && Boolean(single && single.host);
+                    const isLocalRelay = proxyActive && (single.host === '127.0.0.1' || single.host === 'localhost') && Number(single.port) === 18988;
+                    let relayHealth = null;
+                    let relayBroken = false;
+                    let relayReason = null;
+                    if (isLocalRelay) {
+                        try {
+                            const ctrl = new AbortController();
+                            const t = setTimeout(() => ctrl.abort(), 2000);
+                            try {
+                                const hr = await fetch('http://127.0.0.1:18989/health', { signal: ctrl.signal });
+                                relayHealth = await hr.json().catch(() => null);
+                                if (!hr.ok || !relayHealth || relayHealth.relayReady === false) {
+                                    relayBroken = true;
+                                    relayReason = relayHealth?.residentialProxy?.detail || relayHealth?.residentialProxy?.status || 'RELAY_NOT_READY';
+                                }
+                            } finally {
+                                clearTimeout(t);
+                            }
+                        } catch (e) {
+                            relayBroken = true;
+                            relayReason = e?.message || 'RELAY_UNREACHABLE';
+                        }
+                    }
+                    sendResponse({
+                        ok: true,
+                        controlledByExtension,
+                        proxyActive,
+                        isLocalRelay,
+                        proxyHost: single ? `${single.host}:${single.port}` : null,
+                        relayBroken,
+                        relayReason,
+                        autoFormRunning
+                    });
+                } catch (err) {
+                    sendResponse({ ok: false, error: err?.message || 'PROXY_STATUS_ERR' });
+                }
+            })();
+            return true;
+        }
+
+        case 'RELEASE_CHROME_PROXY_FOR_GMAIL_WEB': {
+            (async () => {
+                try {
+                    if (typeof campaignState !== 'undefined' && campaignState && campaignState.isRunning) {
+                        return sendResponse({
+                            ok: false,
+                            reason: 'AUTOFORM_CAMPAIGN_RUNNING',
+                            message: '웹 폼 자동발송 캠페인이 실행 중일 때는 브라우저 프록시를 해제할 수 없습니다.'
+                        });
+                    }
+                    const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                    if (pg && typeof pg.saveConfig === 'function') {
+                        await pg.saveConfig({ transportMode: 'DIRECT', keepPrivacyRelayEnforcedBetweenCampaigns: false });
+                    }
+                    if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings) {
+                        await new Promise((resolve) => chrome.proxy.settings.clear({ scope: 'regular' }, resolve));
+                    }
+                    sendResponse({ ok: true, cleared: true, mode: 'DIRECT' });
+                } catch (err) {
+                    sendResponse({ ok: false, error: err?.message || 'PROXY_RELEASE_ERR' });
+                }
+            })();
+            return true;
+        }
+
         case 'GET_EMAIL_PRODUCTION_PREFLIGHT':
         case 'SYNC_EMAIL_PRODUCTION_RECIPIENTS':
         case 'RUN_EMAIL_PRODUCTION_QUEUE':
+        case 'RESUME_EMAIL_PRODUCTION_QUEUE':
         case 'STOP_EMAIL_PRODUCTION_QUEUE':
         case 'SEND_REAL_TEST_EMAIL':
         case 'GET_REAL_EMAIL_STATUS':
@@ -4360,7 +5704,91 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
         case 'UPLOAD_EMAIL_IMAGE':
         case 'GET_UNSUBSCRIBE_STATUS':
         case 'SAVE_UNSUBSCRIBE_CONFIG':
-        case 'GET_EMAIL_SIDECAR_LOGS': {
+        case 'GET_EMAIL_SIDECAR_LOGS':
+        case 'GET_GMAIL_STATUS':
+        case 'GET_GMAIL_DASHBOARD':
+        case 'CHECK_GMAIL_HYGIENE':
+        case 'OPTIMIZE_GMAIL_DELIVERABILITY':
+        case 'OPTIMIZE_EMAIL_DELIVERABILITY':
+        case 'SAVE_GMAIL_OAUTH_CLIENT':
+        case 'START_GMAIL_OAUTH':
+        case 'UPDATE_GMAIL_ACCOUNT':
+        case 'DISCONNECT_GMAIL_ACCOUNT':
+        case 'SEND_GMAIL_SELF_TEST':
+        case 'PREPARE_GMAIL_QUEUE':
+        case 'RUN_GMAIL_PRODUCTION_QUEUE':
+        case 'STOP_GMAIL_PRODUCTION_QUEUE':
+        case 'GET_GMAIL_DOMAIN_CONFIG':
+        case 'SAVE_GMAIL_DOMAIN_CONFIG':
+        case 'CHECK_GMAIL_DOMAIN_ALIGNMENT':
+        case 'LIST_SAVED_CAMPAIGNS':
+        case 'SAVE_FULL_CAMPAIGN':
+        case 'DELETE_SAVED_CAMPAIGN':
+        case 'GET_GMAIL_WEB_COMPOSE_STATUS':
+        case 'SAVE_GMAIL_WEB_COMPOSE_ACCOUNT':
+        case 'DELETE_GMAIL_WEB_COMPOSE_ACCOUNT':
+        case 'PREPARE_GMAIL_WEB_COMPOSE_QUEUE':
+        case 'NEXT_GMAIL_WEB_COMPOSE_BATCH':
+        case 'MARK_GMAIL_WEB_COMPOSE_ITEM':
+        case 'PAUSE_GMAIL_WEB_COMPOSE_QUEUE':
+        case 'REMOVE_GMAIL_WEB_COMPOSE_ITEM':
+        case 'GET_APP_VERSION_INFO':
+        case 'CHECK_APP_UPDATE':
+        case 'INSTALL_APP_UPDATE':
+        case 'GET_APP_UPDATE_INSTALL_STATUS': {
+            (async () => {
+                const bgT0 = Date.now();
+                const reqPort = Number(request.sidecarPort);
+                const ctrlPort = (Number.isInteger(reqPort) && reqPort >= 1024 && reqPort <= 65535) ? reqPort : 18990;
+                const isAsyncStart = request.action === 'INSTALL_APP_UPDATE' && request.payload && request.payload.asyncMode === true;
+                const actionTimeout = request.action === 'INSTALL_APP_UPDATE'
+                    ? (isAsyncStart ? 25000 : 300000)
+                    : (request.action === 'GET_APP_VERSION_INFO' || request.action === 'GET_APP_UPDATE_INSTALL_STATUS' ? 8000 : 18000);
+                try {
+                    const res = await callLocalEmailSidecarForUpdater(request.action, {
+                        port: ctrlPort,
+                        payload: request.payload || null,
+                        timeoutMs: actionTimeout,
+                        loadedCommitShort: String(request.loadedCommitShort || '').trim(),
+                        preferredTier: String(request.preferredTier || (request.action === 'GET_APP_UPDATE_INSTALL_STATUS' ? (globalThis.__xpiderLastInstallJobTier || '') : '')).trim()
+                    });
+                    if (request.action === 'INSTALL_APP_UPDATE' && res && res.ok && res.updaterTier) {
+                        globalThis.__xpiderLastInstallJobTier = res.updaterTier;
+                    }
+                    sendResponse({
+                        ok: Boolean(res && res.ok),
+                        httpStatus: res ? res.httpStatus : 0,
+                        data: (res && res.data) || {},
+                        error: (res && res.error) || null,
+                        updaterTier: (res && res.updaterTier) || null,
+                        debugTrace: {
+                            action: request.action,
+                            elapsedMs: Date.now() - bgT0,
+                            updaterTier: (res && res.updaterTier) || null
+                        }
+                    });
+                } catch (err) {
+                    sendResponse({
+                        ok: false,
+                        httpStatus: 0,
+                        data: { ok: false, reason: 'UPDATER_EXCEPTION', message: err?.message || 'UPDATER_EXCEPTION' },
+                        error: err?.message || 'UPDATER_EXCEPTION'
+                    });
+                }
+            })();
+            return true;
+        }
+        case 'RESET_GMAIL_WEB_COMPOSE_HISTORY':
+        case 'GRAND_RESET_EMAIL_STUDIO':
+        case 'LIST_UPLOADED_EMAIL_IMAGES':
+        case 'DELETE_UPLOADED_EMAIL_IMAGE':
+        case 'GET_MASTER_CLOUD_STATUS':
+        case 'SAVE_MASTER_CLOUD_CONFIG':
+        case 'TEST_MASTER_CLOUD_CONNECTION':
+        case 'LIST_MASTER_SNAPSHOTS':
+        case 'SAVE_MASTER_SNAPSHOT':
+        case 'LOAD_MASTER_SNAPSHOT':
+        case 'DELETE_MASTER_SNAPSHOT': {
             (async () => {
                 const bgT0 = Date.now();
                 const reqPort = Number(request.sidecarPort);
@@ -4380,51 +5808,13 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     let tokenSource = explicitToken ? 'explicit_input' : 'none';
                     let nativePairingError = null;
                     const pairTok = async (forceRefresh = false) => {
-                        if (!forceRefresh && globalThis.__xpiderPairedSidecarToken) {
-                            tokenSource = 'memory_cache';
-                            return globalThis.__xpiderPairedSidecarToken;
-                        }
-                        if (!chrome?.runtime?.sendNativeMessage) {
-                            nativePairingError = 'NATIVE_MESSAGING_API_UNAVAILABLE';
-                            return null;
-                        }
-                        return await new Promise((resolve) => {
-                            let settled = false;
-                            const timer = setTimeout(() => {
-                                if (settled) return;
-                                settled = true;
-                                nativePairingError = 'NATIVE_HOST_TIMEOUT_8000MS';
-                                resolve(null);
-                            }, 8000);
-                            try {
-                                chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN', port: ctrlPort, ensureRunning: true }, (res) => {
-                                    if (settled) return;
-                                    settled = true;
-                                    clearTimeout(timer);
-                                    if (chrome.runtime.lastError) {
-                                        nativePairingError = chrome.runtime.lastError.message || 'NATIVE_HOST_ERROR';
-                                        return resolve(null);
-                                    }
-                                    if (res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                                        globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                                        tokenSource = 'native_messaging';
-                                        return resolve(globalThis.__xpiderPairedSidecarToken);
-                                    }
-                                    nativePairingError = (res && (res.error || res.message)) || 'PAIRING_FAILED';
-                                    resolve(null);
-                                });
-                            } catch (nmErr) {
-                                if (!settled) {
-                                    settled = true;
-                                    clearTimeout(timer);
-                                    nativePairingError = nmErr?.message || 'NATIVE_HOST_THROW';
-                                    resolve(null);
-                                }
-                            }
-                        });
+                        const r = await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh, ensureRunning: true });
+                        tokenSource = r.source || 'none';
+                        nativePairingError = r.pairingError || null;
+                        return r.token || null;
                     };
                     let token = explicitToken || await pairTok(false);
-                    const isPost = request.action === 'SYNC_EMAIL_PRODUCTION_RECIPIENTS' || request.action === 'RUN_EMAIL_PRODUCTION_QUEUE' || request.action === 'STOP_EMAIL_PRODUCTION_QUEUE' || request.action === 'SEND_REAL_TEST_EMAIL' || request.action === 'RECONCILE_CAMPAIGN_RESEND' || request.action === 'PREVIEW_SECOND_WAVE' || request.action === 'START_SECOND_WAVE' || request.action === 'SAVE_GEMINI_COPY_API_KEY' || request.action === 'TEST_GEMINI_COPY_CONNECTION' || request.action === 'REQUEST_EMAIL_COPY_SUGGESTION' || request.action === 'VERIFY_RECIPIENT_DOMAINS_DNS' || request.action === 'SAVE_IMAGE_HOST_CONFIG' || request.action === 'UPLOAD_EMAIL_IMAGE' || request.action === 'SAVE_UNSUBSCRIBE_CONFIG';
+                    const isPost = request.action === 'SYNC_EMAIL_PRODUCTION_RECIPIENTS' || request.action === 'RUN_EMAIL_PRODUCTION_QUEUE' || request.action === 'STOP_EMAIL_PRODUCTION_QUEUE' || request.action === 'SEND_REAL_TEST_EMAIL' || request.action === 'RECONCILE_CAMPAIGN_RESEND' || request.action === 'PREVIEW_SECOND_WAVE' || request.action === 'START_SECOND_WAVE' || request.action === 'SAVE_GEMINI_COPY_API_KEY' || request.action === 'TEST_GEMINI_COPY_CONNECTION' || request.action === 'REQUEST_EMAIL_COPY_SUGGESTION' || request.action === 'VERIFY_RECIPIENT_DOMAINS_DNS' || request.action === 'SAVE_IMAGE_HOST_CONFIG' || request.action === 'UPLOAD_EMAIL_IMAGE' || request.action === 'DELETE_UPLOADED_EMAIL_IMAGE' || request.action === 'SAVE_UNSUBSCRIBE_CONFIG' || request.action === 'SAVE_GMAIL_OAUTH_CLIENT' || request.action === 'START_GMAIL_OAUTH' || request.action === 'UPDATE_GMAIL_ACCOUNT' || request.action === 'DISCONNECT_GMAIL_ACCOUNT' || request.action === 'SEND_GMAIL_SELF_TEST' || request.action === 'PREPARE_GMAIL_QUEUE' || request.action === 'RUN_GMAIL_PRODUCTION_QUEUE' || request.action === 'STOP_GMAIL_PRODUCTION_QUEUE' || request.action === 'CHECK_GMAIL_HYGIENE' || request.action === 'OPTIMIZE_GMAIL_DELIVERABILITY' || request.action === 'OPTIMIZE_EMAIL_DELIVERABILITY' || request.action === 'SAVE_GMAIL_DOMAIN_CONFIG' || request.action === 'CHECK_GMAIL_DOMAIN_ALIGNMENT' || request.action === 'SAVE_FULL_CAMPAIGN' || request.action === 'DELETE_SAVED_CAMPAIGN' || request.action === 'SAVE_GMAIL_WEB_COMPOSE_ACCOUNT' || request.action === 'DELETE_GMAIL_WEB_COMPOSE_ACCOUNT' || request.action === 'PREPARE_GMAIL_WEB_COMPOSE_QUEUE' || request.action === 'NEXT_GMAIL_WEB_COMPOSE_BATCH' || request.action === 'MARK_GMAIL_WEB_COMPOSE_ITEM' || request.action === 'PAUSE_GMAIL_WEB_COMPOSE_QUEUE' || request.action === 'REMOVE_GMAIL_WEB_COMPOSE_ITEM' || request.action === 'RESET_GMAIL_WEB_COMPOSE_HISTORY' || request.action === 'INSTALL_APP_UPDATE' || request.action === 'GRAND_RESET_EMAIL_STUDIO' || request.action === 'SAVE_MASTER_CLOUD_CONFIG' || request.action === 'TEST_MASTER_CLOUD_CONNECTION' || request.action === 'SAVE_MASTER_SNAPSHOT' || request.action === 'LOAD_MASTER_SNAPSHOT' || request.action === 'DELETE_MASTER_SNAPSHOT';
                     const cid = encodeURIComponent(String(request.campaignId || 'default'));
                     const cutoff = encodeURIComponent(String(request.cutoffHours ?? 24));
                     const logLimit = Math.max(10, Math.min(300, Number(request.limit || 150)));
@@ -4432,6 +5822,7 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                         GET_EMAIL_PRODUCTION_PREFLIGHT: '/email/production/preflight',
                         SYNC_EMAIL_PRODUCTION_RECIPIENTS: '/email/production/import',
                         RUN_EMAIL_PRODUCTION_QUEUE: '/email/production/queue/run',
+                        RESUME_EMAIL_PRODUCTION_QUEUE: '/email/production/queue/resume',
                         STOP_EMAIL_PRODUCTION_QUEUE: '/email/production/queue/stop',
                         SEND_REAL_TEST_EMAIL: '/email/production/real-test-send',
                         GET_REAL_EMAIL_STATUS: `/email/production/message-status?id=${encodeURIComponent(String(request.messageId || ''))}`,
@@ -4450,18 +5841,65 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                         GET_IMAGE_HOST_STATUS: '/email/images/host/status',
                         SAVE_IMAGE_HOST_CONFIG: '/email/images/host/config',
                         UPLOAD_EMAIL_IMAGE: '/email/images/upload',
+                        LIST_UPLOADED_EMAIL_IMAGES: '/email/images/list',
+                        DELETE_UPLOADED_EMAIL_IMAGE: '/email/images/delete',
                         GET_UNSUBSCRIBE_STATUS: '/email/unsubscribe/status',
                         SAVE_UNSUBSCRIBE_CONFIG: '/email/unsubscribe/config',
-                        GET_EMAIL_SIDECAR_LOGS: `/email/diagnostics/logs?limit=${logLimit}`
+                        GET_EMAIL_SIDECAR_LOGS: `/email/diagnostics/logs?limit=${logLimit}`,
+                        GET_GMAIL_STATUS: '/email/gmail/status',
+                        GET_GMAIL_DASHBOARD: '/email/gmail/dashboard',
+                        CHECK_GMAIL_HYGIENE: '/email/gmail/hygiene/check',
+                        OPTIMIZE_GMAIL_DELIVERABILITY: '/email/gmail/deliverability/optimize',
+                        OPTIMIZE_EMAIL_DELIVERABILITY: '/email/deliverability/optimize',
+                        SAVE_GMAIL_OAUTH_CLIENT: '/email/gmail/oauth/client-config',
+                        START_GMAIL_OAUTH: '/email/gmail/oauth/start',
+                        UPDATE_GMAIL_ACCOUNT: '/email/gmail/accounts/update',
+                        DISCONNECT_GMAIL_ACCOUNT: '/email/gmail/accounts/disconnect',
+                        SEND_GMAIL_SELF_TEST: '/email/gmail/self-test-send',
+                        PREPARE_GMAIL_QUEUE: '/email/gmail/queue/prepare',
+                        RUN_GMAIL_PRODUCTION_QUEUE: '/email/gmail/queue/run',
+                        STOP_GMAIL_PRODUCTION_QUEUE: '/email/gmail/queue/stop',
+                        GET_GMAIL_DOMAIN_CONFIG: '/email/gmail/domain-config',
+                        SAVE_GMAIL_DOMAIN_CONFIG: '/email/gmail/domain-config',
+                        CHECK_GMAIL_DOMAIN_ALIGNMENT: '/email/gmail/domain-config/check',
+                        LIST_SAVED_CAMPAIGNS: '/email/campaigns/saved',
+                        SAVE_FULL_CAMPAIGN: '/email/campaigns/saved/save',
+                        DELETE_SAVED_CAMPAIGN: '/email/campaigns/saved/delete',
+                        GET_GMAIL_WEB_COMPOSE_STATUS: '/email/gmail/web-compose/status',
+                        SAVE_GMAIL_WEB_COMPOSE_ACCOUNT: '/email/gmail/web-compose/accounts/save',
+                        DELETE_GMAIL_WEB_COMPOSE_ACCOUNT: '/email/gmail/web-compose/accounts/delete',
+                        PREPARE_GMAIL_WEB_COMPOSE_QUEUE: '/email/gmail/web-compose/queue/prepare',
+                        NEXT_GMAIL_WEB_COMPOSE_BATCH: '/email/gmail/web-compose/queue/next',
+                        MARK_GMAIL_WEB_COMPOSE_ITEM: '/email/gmail/web-compose/queue/mark',
+                        PAUSE_GMAIL_WEB_COMPOSE_QUEUE: '/email/gmail/web-compose/queue/pause',
+                        REMOVE_GMAIL_WEB_COMPOSE_ITEM: '/email/gmail/web-compose/queue/remove',
+                        RESET_GMAIL_WEB_COMPOSE_HISTORY: '/email/gmail/web-compose/history/reset',
+                        GET_APP_VERSION_INFO: '/app/update/current',
+                        CHECK_APP_UPDATE: '/app/update/check',
+                        INSTALL_APP_UPDATE: '/app/update/install',
+                        GRAND_RESET_EMAIL_STUDIO: '/email/grand-reset',
+                        GET_MASTER_CLOUD_STATUS: '/master-workspace/cloud/status',
+                        SAVE_MASTER_CLOUD_CONFIG: '/master-workspace/cloud/config',
+                        TEST_MASTER_CLOUD_CONNECTION: '/master-workspace/cloud/test',
+                        LIST_MASTER_SNAPSHOTS: `/master-workspace/list?source=${encodeURIComponent(String(request.source || 'all'))}`,
+                        SAVE_MASTER_SNAPSHOT: '/master-workspace/save',
+                        LOAD_MASTER_SNAPSHOT: '/master-workspace/load',
+                        DELETE_MASTER_SNAPSHOT: '/master-workspace/delete'
                     };
                     const url = `http://127.0.0.1:${ctrlPort}${routeMap[request.action]}`;
-                    const timeoutMs = request.action === 'RECONCILE_CAMPAIGN_RESEND'
+                    const timeoutMs = request.action === 'INSTALL_APP_UPDATE'
+                        ? 120000
+                        : (request.action === 'RECONCILE_CAMPAIGN_RESEND'
                         ? 90000
-                        : (request.action === 'SYNC_EMAIL_PRODUCTION_RECIPIENTS'
-                            ? 45000
-                            : ((request.action === 'SEND_REAL_TEST_EMAIL' || request.action === 'RUN_EMAIL_PRODUCTION_QUEUE')
-                                ? 35000
-                                : ((request.action === 'VERIFY_RECIPIENT_DOMAINS_DNS' || request.action === 'START_SECOND_WAVE' || request.action === 'REQUEST_EMAIL_COPY_SUGGESTION' || request.action === 'UPLOAD_EMAIL_IMAGE') ? 25000 : 15000)));
+                        : (request.action === 'UPLOAD_EMAIL_IMAGE' || request.action === 'SAVE_MASTER_SNAPSHOT' || request.action === 'LOAD_MASTER_SNAPSHOT'
+                            ? 65000
+                            : (request.action === 'SYNC_EMAIL_PRODUCTION_RECIPIENTS'
+                                ? 45000
+                                : (request.action === 'PREPARE_GMAIL_QUEUE' || request.action === 'LIST_UPLOADED_EMAIL_IMAGES' || request.action === 'DELETE_UPLOADED_EMAIL_IMAGE' || request.action === 'LIST_MASTER_SNAPSHOTS' || request.action === 'DELETE_MASTER_SNAPSHOT' || request.action === 'TEST_MASTER_CLOUD_CONNECTION'
+                                    ? 45000
+                                    : ((request.action === 'SEND_REAL_TEST_EMAIL' || request.action === 'RUN_EMAIL_PRODUCTION_QUEUE' || request.action === 'RESUME_EMAIL_PRODUCTION_QUEUE' || request.action === 'SEND_GMAIL_SELF_TEST' || request.action === 'RUN_GMAIL_PRODUCTION_QUEUE')
+                                        ? 35000
+                                        : ((request.action === 'VERIFY_RECIPIENT_DOMAINS_DNS' || request.action === 'START_SECOND_WAVE' || request.action === 'REQUEST_EMAIL_COPY_SUGGESTION') ? 25000 : 15000))))));
                     const doFetch = async (tok) => {
                         const ctrl = new AbortController();
                         const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -4596,22 +6034,9 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     try {
                         healthResp = await fetchHealth();
                     } catch (firstHealthErr) {
-                        // Auto-wake local Sidecar via Native Messaging Host if stopped (ECONNREFUSED)
+                        // Auto-wake local Sidecar via single-flight Native Messaging Host if stopped (ECONNREFUSED)
                         if (ctrlPort !== 18989 && chrome?.runtime?.sendNativeMessage) {
-                            await new Promise((resolve) => {
-                                let settled = false;
-                                const t = setTimeout(() => { if (!settled) { settled = true; resolve(); } }, 8000);
-                                chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN', port: ctrlPort, ensureRunning: true }, (res) => {
-                                    if (!settled) {
-                                        settled = true;
-                                        clearTimeout(t);
-                                        if (!chrome.runtime.lastError && res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                                            globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                                        }
-                                        resolve();
-                                    }
-                                });
-                            });
+                            await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh: true, ensureRunning: true });
                             healthResp = await fetchHealth();
                         } else {
                             throw firstHealthErr;
@@ -4651,33 +6076,8 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
 
                     const explicitToken = (typeof request.sidecarToken === 'string' && request.sidecarToken.trim()) ? request.sidecarToken.trim() : null;
                     const pairNativeToken = async (forceRefresh = false) => {
-                        if (!forceRefresh && globalThis.__xpiderPairedSidecarToken) {
-                            return { token: globalThis.__xpiderPairedSidecarToken, source: 'memory_cache', pairingError: null };
-                        }
-                        if (!chrome?.runtime?.sendNativeMessage) {
-                            return { token: null, source: null, pairingError: 'NATIVE_MESSAGING_API_UNAVAILABLE' };
-                        }
-                        return await new Promise((resolve) => {
-                            let settled = false;
-                            const timer = setTimeout(() => {
-                                if (settled) return;
-                                settled = true;
-                                resolve({ token: null, source: null, pairingError: 'NATIVE_HOST_TIMEOUT_5000MS' });
-                            }, 5000);
-                            chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN' }, (res) => {
-                                if (settled) return;
-                                settled = true;
-                                clearTimeout(timer);
-                                if (chrome.runtime.lastError) {
-                                    return resolve({ token: null, source: null, pairingError: chrome.runtime.lastError.message || 'NATIVE_HOST_UNAVAILABLE' });
-                                }
-                                if (res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                                    globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                                    return resolve({ token: globalThis.__xpiderPairedSidecarToken, source: 'native_messaging', pairingError: null });
-                                }
-                                return resolve({ token: null, source: null, pairingError: (res && (res.error || res.message)) || 'PAIRING_FAILED' });
-                            });
-                        });
+                        const r = await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh, ensureRunning: false });
+                        return { token: r.token, source: r.source === 'none' ? null : r.source, pairingError: r.pairingError };
                     };
 
                     let pairingError = null;
@@ -4805,22 +6205,9 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     try {
                         healthResp = await fetchHealth();
                     } catch (firstHealthErr) {
-                        // Auto-wake local Sidecar via Native Messaging Host if stopped (ECONNREFUSED)
+                        // Auto-wake local Sidecar via single-flight Native Messaging Host if stopped (ECONNREFUSED)
                         if (ctrlPort !== 18989 && chrome?.runtime?.sendNativeMessage) {
-                            await new Promise((resolve) => {
-                                let settled = false;
-                                const t = setTimeout(() => { if (!settled) { settled = true; resolve(); } }, 8000);
-                                chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN', port: ctrlPort, ensureRunning: true }, (res) => {
-                                    if (!settled) {
-                                        settled = true;
-                                        clearTimeout(t);
-                                        if (!chrome.runtime.lastError && res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                                            globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                                        }
-                                        resolve();
-                                    }
-                                });
-                            });
+                            await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh: true, ensureRunning: true });
                             healthResp = await fetchHealth();
                         } else {
                             throw firstHealthErr;
@@ -4857,17 +6244,8 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
 
                     const explicitToken = (typeof request.sidecarToken === 'string' && request.sidecarToken.trim()) ? request.sidecarToken.trim() : null;
                     const pairNativeSendToken = async (forceRefresh = false) => {
-                        if (!forceRefresh && globalThis.__xpiderPairedSidecarToken) return globalThis.__xpiderPairedSidecarToken;
-                        if (!chrome?.runtime?.sendNativeMessage) return null;
-                        return await new Promise((resolve) => {
-                            chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN' }, (res) => {
-                                if (!chrome.runtime.lastError && res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                                    globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                                    return resolve(globalThis.__xpiderPairedSidecarToken);
-                                }
-                                resolve(null);
-                            });
-                        });
+                        const r = await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh, ensureRunning: false });
+                        return r.token || null;
                     };
 
                     let token = explicitToken;
@@ -4978,17 +6356,8 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                 try {
                     const explicitToken = (typeof request.sidecarToken === 'string' && request.sidecarToken.trim()) ? request.sidecarToken.trim() : null;
                     const pairNativeLedgerToken = async (forceRefresh = false) => {
-                        if (!forceRefresh && globalThis.__xpiderPairedSidecarToken) return globalThis.__xpiderPairedSidecarToken;
-                        if (!chrome?.runtime?.sendNativeMessage) return null;
-                        return await new Promise((resolve) => {
-                            chrome.runtime.sendNativeMessage('com.xpider.email_sidecar', { action: 'GET_SIDECAR_TOKEN' }, (res) => {
-                                if (!chrome.runtime.lastError && res && res.ok && typeof res.token === 'string' && res.token.trim().length >= 16) {
-                                    globalThis.__xpiderPairedSidecarToken = res.token.trim();
-                                    return resolve(globalThis.__xpiderPairedSidecarToken);
-                                }
-                                resolve(null);
-                            });
-                        });
+                        const r = await pairEmailSidecarTokenSingleFlight(ctrlPort, { forceRefresh, ensureRunning: false });
+                        return r.token || null;
                     };
                     let token = explicitToken || await pairNativeLedgerToken(false);
                     const hc = await fetch(`http://127.0.0.1:${ctrlPort}/health`, { method: 'GET' });
@@ -5487,6 +6856,8 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     hasActiveLock: !!(campaignState.currentAttempt && campaignState.currentAttempt.status === 'SUBMIT_PENDING'),
                     currentAttempt: campaignState.currentAttempt,
                     outcomeHistogram: campaignState.outcomeHistogram || {},
+                    isNetworkDegraded: Boolean(campaignState.isNetworkDegraded),
+                    networkRecoveryPhase: campaignState.isNetworkDegraded ? (campaignState.networkRecoveryPhase || 'CHECKPOINTED') : null,
                     includeFormsWithoutMessage: Boolean(campaignState.includeFormsWithoutMessage || (checkpoint && checkpoint.includeFormsWithoutMessage))
                 });
             });
@@ -6236,26 +7607,37 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                             campaignOwnedTabIds.add(resolvedHoldTabId);
                         }
                         if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && resolvedHoldTabId) {
-                            chrome.storage.local.set({
-                                xpider_v7_active_hold_state: {
-                                    active: true,
-                                    stage: 'MANUAL_HOLD',
-                                    tabId: resolvedHoldTabId,
-                                    url: campaignState.currentAttempt?.url || formPageUrl || contactPageUrl || sourceUrl || '',
-                                    initialHoldUrl: campaignState.manualHoldInitialUrl,
-                                    attemptId: curAttemptId || campaignState.currentAttempt?.attemptId || null,
-                                    targetToken: campaignState.currentTargetToken || null,
-                                    campaignRunId: campaignState.campaignRunId || null,
-                                    sessionId: campaignState.sessionId || 0,
-                                    campaignMode: campaignState.campaignMode || 'MANUAL',
-                                    validationFailed: true,
-                                    validationReason: curReason || 'REQUIRED_FIELDS_UNRESOLVED',
-                                    unresolvedFields: Array.isArray(unresolvedFields) ? unresolvedFields : [],
-                                    includeFormsWithoutMessage: Boolean(campaignState.includeFormsWithoutMessage),
-                                    restorationLogged: false,
-                                    heldAt: Date.now()
-                                }
-                            }).catch(() => {});
+                            const holdUrl = campaignState.currentAttempt?.url || formPageUrl || contactPageUrl || sourceUrl || '';
+                            let parsedAssistHost = '';
+                            try { parsedAssistHost = new URL(holdUrl).hostname; } catch (_) { parsedAssistHost = ''; }
+                            const assistHoldPayload = {
+                                active: true,
+                                stage: 'MANUAL_HOLD',
+                                tabId: resolvedHoldTabId,
+                                url: holdUrl,
+                                initialHoldUrl: campaignState.manualHoldInitialUrl,
+                                hostLabel: parsedAssistHost,
+                                attemptId: curAttemptId || campaignState.currentAttempt?.attemptId || null,
+                                targetToken: campaignState.currentTargetToken || null,
+                                campaignRunId: campaignState.campaignRunId || null,
+                                sessionId: campaignState.sessionId || 0,
+                                campaignMode: campaignState.campaignMode || 'MANUAL',
+                                holdReasonCode: curReason || 'REQUIRED_FIELDS_UNRESOLVED',
+                                challengeStatus: 'NONE',
+                                retryCount: 0,
+                                maxRetries: 3,
+                                uiTarget: 'SIDE_PANEL',
+                                validationFailed: true,
+                                validationReason: curReason || 'REQUIRED_FIELDS_UNRESOLVED',
+                                unresolvedFields: Array.isArray(unresolvedFields) ? unresolvedFields : [],
+                                includeFormsWithoutMessage: Boolean(campaignState.includeFormsWithoutMessage),
+                                restorationLogged: false,
+                                heldAt: Date.now()
+                            };
+                            chrome.storage.local.set({ xpider_v7_active_hold_state: assistHoldPayload }).catch(() => {});
+                            if (chrome.runtime && chrome.runtime.sendMessage) {
+                                chrome.runtime.sendMessage({ action: 'MANUAL_HOLD_STATE_UPDATED', holdState: assistHoldPayload }).catch(() => {});
+                            }
                         }
                         logBg(resolvedHoldTabId, `🖐️ [V7_MANUAL_ASSIST_HOLD] Field validation failed (${curReason}). Retaining tab=${resolvedHoldTabId}, displaying actionable panel, and blocking auto-recovery/cleanup from superseding operator.`, 'warning');
                         sendResponse({
@@ -6820,7 +8202,7 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
             return true;
 
         case 'CHECK_SUPPRESSION':
-            // [F8/P2A-3] Suppression check — normalize identity before lookup
+            // [F8/P2A-3 + RC27] Suppression & same-site duplicate check — normalize identity before lookup
             (async () => {
                 try {
                     if (!self.__xpiderHistoryStore) {
@@ -6829,8 +8211,22 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
                     }
                     // [F8] Normalize the raw URL to canonical identity before suppression lookup
                     const normalizedId = self.__xpiderHistoryStore.normalizeTargetIdentity(request.targetUrl);
-                    const isSup = self.__xpiderHistoryStore.isSuppressed(normalizedId || request.targetUrl);
-                    sendResponse({ success: true, isSuppressed: isSup, normalizedId });
+                    const dupCheck = typeof self.__xpiderHistoryStore.checkDuplicateOrSuppressed === 'function'
+                        ? self.__xpiderHistoryStore.checkDuplicateOrSuppressed(request.targetUrl, {
+                            skipPreviouslyAttempted: request.skipPreviouslyAttempted === true
+                        })
+                        : { blocked: self.__xpiderHistoryStore.isSuppressed(normalizedId || request.targetUrl), reason: null, matchType: null, siteKey: normalizedId };
+                    const isSup = self.__xpiderHistoryStore.isSuppressed(normalizedId || request.targetUrl) || Boolean(dupCheck && dupCheck.blocked);
+                    sendResponse({
+                        success: true,
+                        isSuppressed: isSup,
+                        blocked: Boolean(dupCheck && dupCheck.blocked),
+                        reason: dupCheck?.reason || null,
+                        matchType: dupCheck?.matchType || null,
+                        matchedTargetIdentity: dupCheck?.matchedTargetIdentity || null,
+                        siteKey: dupCheck?.siteKey || normalizedId,
+                        normalizedId
+                    });
                 } catch (err) {
                     sendResponse({ success: false, error: err.message });
                 }
@@ -7031,8 +8427,12 @@ const _handleMainMessageInner = (request, sender, sendResponse) => {
             (async () => {
                 try {
                     const StoreClass = self.EmailCollectorStore || (typeof EmailCollectorStore !== 'undefined' ? EmailCollectorStore : null);
-                    const store = self.__xpiderEmailStore || (StoreClass ? new StoreClass(chrome.storage.local) : null);
+                    const store = (StoreClass && typeof StoreClass.getInstance === 'function')
+                        ? StoreClass.getInstance(chrome.storage.local)
+                        : (self.__xpiderEmailStore || (StoreClass ? new StoreClass(chrome.storage.local) : null));
                     if (store) {
+                        self.__xpiderEmailStore = store;
+                        if (typeof store.init === 'function') await store.init();
                         const mode = request.mode || 'all';
                         const format = request.format || 'csv';
                         let content = '';
@@ -7062,13 +8462,49 @@ if (typeof global !== 'undefined') global.__dispatchBackgroundMessage = mainBack
 function normalizeUrl(url) {
     if (!url) return '';
     try {
-        const u = new URL(url);
-        // Remove hash, trailing slash on pathname, preserve query string, standardize lowercase
-        const path = u.pathname.replace(/\/$/, '');
-        return (u.origin + path + (u.search || '')).toLowerCase();
+        const raw = String(url).trim();
+        const prefixed = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw) ? raw : 'https://' + raw;
+        const u = new URL(prefixed);
+        const host = u.hostname.toLowerCase().replace(/^www\./, '');
+        const isLoopback = (host === '127.0.0.1' || host === 'localhost' || host === '::1');
+        const proto = isLoopback ? u.protocol.toLowerCase() : 'https:';
+        const port = u.port ? `:${u.port}` : '';
+        const path = (u.pathname || '/').replace(/\/+$/, '');
+        // Strip common tracking query params while preserving meaningful params
+        const cleanParams = new URLSearchParams();
+        for (const [k, v] of u.searchParams.entries()) {
+            const lk = k.toLowerCase();
+            if (lk.startsWith('utm_') || lk === 'fbclid' || lk === 'gclid' || lk === '_ga' || lk === 'mc_cid' || lk === 'mc_eid') {
+                continue;
+            }
+            cleanParams.append(k, v);
+        }
+        cleanParams.sort();
+        const q = cleanParams.toString();
+        return `${proto}//${host}${port}${path}${q ? '?' + q : ''}`.toLowerCase();
     } catch (e) {
         // [v14.0.0] Silent Fallback: Prevent crash if URL is malformed
-        return (url || '').split('#')[0].replace(/\/$/, '').toLowerCase();
+        return String(url || '').split('#')[0].replace(/\/+$/, '').toLowerCase();
+    }
+}
+
+function getTargetSiteDedupeKey(rawUrl, hsInstance = null) {
+    const hs = hsInstance || self.__xpiderHistoryStore || null;
+    if (hs && typeof hs.getSiteDedupeKey === 'function') {
+        const key = hs.getSiteDedupeKey(rawUrl);
+        if (key) return key;
+    }
+    const norm = normalizeUrl(rawUrl);
+    if (!norm) return '';
+    try {
+        const u = new URL(norm);
+        const host = u.hostname.toLowerCase().replace(/^www\./, '');
+        if (host === '127.0.0.1' || host === 'localhost' || host === '::1') {
+            return `url:${norm}`;
+        }
+        return `host:${host}`;
+    } catch (_) {
+        return `url:${norm}`;
     }
 }
 
@@ -7137,13 +8573,14 @@ async function startCampaignOrchestrator(queue, template, delayMs, fillDelayMs =
             logBg(null, "[Boot] CAPTCHA solver state reset (attempts=0, identity=null).", "debug");
         } catch (_) {}
 
-        // [Reliability R1] Queue Normalization & Skip Previously Attempted Filter
+        // [Reliability R1 + RC27] Queue Normalization, Tenant-Safe Same-Site Deduplication & Skip Previously Registered/Attempted Filter
         let executableQueue = [];
         let dupCount = 0;
         let suppressedCount = 0;
         let historySkippedCount = 0;
         const originalInputCount = Array.isArray(queue) ? queue.length : 0;
         const seenInBatch = new Set();
+        const seenSiteKeysInBatch = new Set();
         
         let hs = null;
         try {
@@ -7175,36 +8612,62 @@ async function startCampaignOrchestrator(queue, template, delayMs, fillDelayMs =
         // [Directive B & C Authoritative Owner Test Override]
         // In Owner Test Mode on test-only builds with loopback fixtures, always bypass prior attempts!
         const allowOwnerTestBypass = isTestOnlyBuild && isOwnerTestMode && allLoopback && Boolean(options.overrideSkipAttempted);
+        const retryExcludingSuccess = Boolean(options.retryExcludingSuccess);
 
-        const shouldSkipAttempted = allowOwnerTestBypass ? false : ((options.skipPreviouslyAttempted !== false) && (!options.overrideSkipAttempted));
+        const shouldSkipAttempted = (allowOwnerTestBypass || retryExcludingSuccess) ? false : ((options.skipPreviouslyAttempted !== false) && (!options.overrideSkipAttempted));
 
         for (const rawUrl of (Array.isArray(queue) ? queue : [])) {
             if (!rawUrl || typeof rawUrl !== 'string') continue;
-            const norm = (hs && typeof hs.normalizeTargetIdentity === 'function') ? (hs.normalizeTargetIdentity(rawUrl) || rawUrl) : rawUrl;
-            if (seenInBatch.has(norm)) {
+            const norm = (hs && typeof hs.normalizeTargetIdentity === 'function') ? (hs.normalizeTargetIdentity(rawUrl) || normalizeUrl(rawUrl) || rawUrl) : (normalizeUrl(rawUrl) || rawUrl);
+            const siteKey = getTargetSiteDedupeKey(rawUrl, hs);
+            if (seenInBatch.has(norm) || (siteKey && seenSiteKeysInBatch.has(siteKey))) {
                 dupCount++;
+                logBg(null, `♻️ [DuplicateSkip] Uploaded URLs 내 중복 URL 스킵: ${rawUrl} (key=${siteKey || norm})`, "info");
                 continue;
             }
             seenInBatch.add(norm);
+            if (siteKey) seenSiteKeysInBatch.add(siteKey);
 
-            // Bypass suppression only for authorized Owner Functional Test mode on loopback fixtures
-            if (!allowOwnerTestBypass && hs && typeof hs.isSuppressed === 'function' && hs.isSuppressed(norm)) {
-                suppressedCount++;
-                continue;
-            }
-
-            if (shouldSkipAttempted && hs && typeof hs.hasPriorAttempt === 'function' && hs.hasPriorAttempt(norm)) {
-                historySkippedCount++;
-                logBg(null, `⏭️ [HistorySkip] Skipping previously attempted target: ${norm}`, "info");
-                continue;
+            // Bypass suppression/history check ONLY for authorized Owner Functional Test mode on loopback fixtures
+            if (!allowOwnerTestBypass && hs) {
+                if (typeof hs.checkDuplicateOrSuppressed === 'function') {
+                    const dupCheck = hs.checkDuplicateOrSuppressed(rawUrl, {
+                        skipPreviouslyAttempted: shouldSkipAttempted,
+                        matchBySiteHost: true,
+                        retryExcludingSuccess
+                    });
+                    if (dupCheck && dupCheck.blocked) {
+                        if (dupCheck.reason === 'PREVIOUSLY_ATTEMPTED') {
+                            historySkippedCount++;
+                            logBg(null, `⏭️ [HistorySkip] 기시도 URL 스킵: ${rawUrl} (matched=${dupCheck.matchedTargetIdentity || norm})`, "info");
+                        } else {
+                            suppressedCount++;
+                            logBg(null, `🚫 [AntiDoubleRegister] 기등록/중복 사이트 자동 스킵: ${rawUrl} (${dupCheck.reason}, matched=${dupCheck.matchedTargetIdentity || norm})`, "info");
+                        }
+                        continue;
+                    }
+                } else {
+                    if (typeof hs.isSuppressed === 'function' && hs.isSuppressed(norm)) {
+                        suppressedCount++;
+                        continue;
+                    }
+                    if (shouldSkipAttempted && typeof hs.hasPriorAttempt === 'function' && hs.hasPriorAttempt(norm)) {
+                        historySkippedCount++;
+                        logBg(null, `⏭️ [HistorySkip] Skipping previously attempted target: ${norm}`, "info");
+                        continue;
+                    }
+                }
             }
 
             executableQueue.push(rawUrl);
         }
 
-        logBg(null, `📊 [Queue Filter] Input: ${originalInputCount} | Duplicates: ${dupCount} | Suppressed: ${suppressedCount} | History-Attempted: ${historySkippedCount} | Executable: ${executableQueue.length}`, "info");
+        if (retryExcludingSuccess) {
+            logBg(null, `🔁 [RETRY_EXCLUDING_SUCCESS] 성공 URL 제외 재시작 활성화 | 입력=${originalInputCount} | 성공제외=${suppressedCount} | 중복=${dupCount} | 실행대상=${executableQueue.length}`, "info");
+        }
+        logBg(null, `📊 [Queue Filter] Input: ${originalInputCount} | Duplicates: ${dupCount} | Already-Registered/Suppressed: ${suppressedCount} | History-Attempted: ${historySkippedCount} | Executable: ${executableQueue.length}`, "info");
         if (executableQueue.length === 0 && originalInputCount > 0) {
-            logBg(null, `⚠️ [Queue Filter] All ${originalInputCount} targets were skipped (historySkipped=${historySkippedCount}, suppressed=${suppressedCount}). If re-testing, disable 'Skip Previously Attempted' or reset history suppression.`, "warning");
+            logBg(null, `⚠️ [Queue Filter] All ${originalInputCount} targets were skipped (duplicates=${dupCount}, registered/suppressed=${suppressedCount}, historySkipped=${historySkippedCount}). If intentionally re-sending, disable 'Skip Previously Attempted' or reset history suppression.`, "warning");
             
             // [Directive E: NO FALSE FINISHED STATE]
             campaignState.isActive = false;
@@ -7213,16 +8676,30 @@ async function startCampaignOrchestrator(queue, template, delayMs, fillDelayMs =
                 chrome.runtime.sendMessage({
                     action: 'OWNER_TEST_PRECONDITION_FAILED_ALL_FILTERED',
                     originalInputCount,
+                    dupCount,
                     historySkippedCount,
                     suppressedCount,
                     reason: 'All targets filtered out by history or suppression'
                 }).catch(() => {});
                 await removeOwnerTestNetworkGuard();
+                return {
+                    success: false,
+                    error: 'OWNER_TEST_PRECONDITION_FAILED_ALL_FILTERED',
+                    dupCount,
+                    suppressedCount,
+                    historySkippedCount,
+                    originalInputCount,
+                    reason: `All ${originalInputCount} targets were filtered out (duplicates=${dupCount}, historySkipped=${historySkippedCount}, suppressed=${suppressedCount})`
+                };
             }
             return {
                 success: false,
-                error: 'OWNER_TEST_PRECONDITION_FAILED_ALL_FILTERED',
-                reason: `All ${originalInputCount} targets were filtered out (historySkipped=${historySkippedCount}, suppressed=${suppressedCount})`
+                error: 'ALL_TARGETS_ALREADY_PROCESSED_OR_DUPLICATE',
+                dupCount,
+                suppressedCount,
+                historySkippedCount,
+                originalInputCount,
+                reason: `업로드된 ${originalInputCount}개 URL이 모두 이미 등록/처리되었거나 중복되어 자동 스킵되었습니다 (중복=${dupCount}, 기등록=${suppressedCount}, 기시도=${historySkippedCount}). 재발송이 필요하면 History & Ledger에서 선택 리셋 후 실행하세요.`
             };
         }
 
@@ -7247,6 +8724,10 @@ async function startCampaignOrchestrator(queue, template, delayMs, fillDelayMs =
         campaignState.networkRecoveryPhase = null;
         campaignState.networkCheckpoint = null;
         campaignState.networkRecoveryRetryCount = 0;
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+            chrome.storage.local.remove(['xpider_active_network_checkpoint', 'xpider_isNetworkDegraded', 'xpider_networkRecoveryPhase']).catch(() => {});
+        }
+        chrome.runtime.sendMessage({ action: 'NETWORK_RECOVERY_COMPLETED' }).catch(() => {});
         campaignState.sessionId++; 
         campaignState.schedulerGeneration = (campaignState.schedulerGeneration || 0) + 1;
         campaignState.currentTargetAbortController = null;
@@ -7255,8 +8736,12 @@ async function startCampaignOrchestrator(queue, template, delayMs, fillDelayMs =
         campaignState.counters.remaining = executableQueue.length;
         campaignState.counters.inProgress = 0;
         campaignState.counters.completed = 0;
-        campaignState.visitedUrls = []; 
-        campaignState.successfulUrls = []; 
+        campaignState.counters.skippedHistory = dupCount + suppressedCount + historySkippedCount;
+        campaignState.skipPreviouslyAttempted = shouldSkipAttempted;
+        campaignState.retryExcludingSuccess = retryExcludingSuccess;
+        campaignState.visitedUrls = [];
+        campaignState.visitedSiteKeys = [];
+        campaignState.successfulUrls = [];
         campaignState.captchaLedger = { detected: 0, pendingOwner: 0, autoSuccess: 0, autoFailure: 0, manualSuccess: 0, manualSkip: 0 };
         campaignState.captchaFailuresRecorded = new Set();
         campaignState.outcomeHistogram = {}; // [Directive #6632185580: Zero historical outcome leak on new run]
@@ -7344,6 +8829,7 @@ async function pauseCampaignOrchestrator(saveCheckpoint = true) {
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
         chrome.storage.local.remove(['xpider_active_network_checkpoint', 'xpider_isNetworkDegraded', 'xpider_networkRecoveryPhase']).catch(() => {});
     }
+    chrome.runtime.sendMessage({ action: 'NETWORK_RECOVERY_COMPLETED' }).catch(() => {});
     campaignState.captchaEpoch = (campaignState.captchaEpoch || 0) + 1;
     logBg(null, `[PAUSE] campaignRunId=${campaignState.campaignRunId} remaining=${campaignState.queue ? campaignState.queue.length : 0} inProgress=${campaignState.counters ? campaignState.counters.inProgress : 0}`, "info");
     logBg(null, "⏸️ [Engine] Campaign PAUSED / STOP & SAVE requested.", "info");
@@ -7459,7 +8945,11 @@ async function pauseCampaignOrchestrator(saveCheckpoint = true) {
             } else {
                 // Pure pre-submit PREPARING: target was not submitted. Re-queue and remove uncommitted attempt from ledger
                 const normUrl = normalizeUrl(effectiveAtt.url);
+                const requeueSiteKey = getTargetSiteDedupeKey(effectiveAtt.url, hs);
                 campaignState.visitedUrls = campaignState.visitedUrls.filter(u => u !== normUrl && u !== effectiveAtt.url);
+                if (Array.isArray(campaignState.visitedSiteKeys) && requeueSiteKey) {
+                    campaignState.visitedSiteKeys = campaignState.visitedSiteKeys.filter(k => k !== requeueSiteKey);
+                }
                 if (!campaignState.queue.includes(effectiveAtt.url)) {
                     campaignState.queue.unshift(effectiveAtt.url);
                 }
@@ -7510,6 +9000,9 @@ async function pauseCampaignOrchestrator(saveCheckpoint = true) {
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
         chrome.storage.local.remove('xpider_v7_active_hold_state').catch(() => {});
     }
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage({ action: 'MANUAL_HOLD_STATE_UPDATED', holdState: null }).catch(() => {});
+    }
     campaignState.currentTabId = null;
     campaignState.targetTabId = null;
     campaignState.submitLock = false;
@@ -7536,6 +9029,9 @@ async function pauseCampaignOrchestrator(saveCheckpoint = true) {
             campaignRunId: campaignState.campaignRunId,
             remainingQueue: [...campaignState.queue],
             visitedUrls: [...campaignState.visitedUrls],
+            visitedSiteKeys: [...(campaignState.visitedSiteKeys || [])],
+            skipPreviouslyAttempted: campaignState.skipPreviouslyAttempted !== false,
+            retryExcludingSuccess: Boolean(campaignState.retryExcludingSuccess),
             successfulUrls: [...campaignState.successfulUrls],
             successCount: campaignState.successCount,
             totalTargets: campaignState.totalTargets,
@@ -7627,8 +9123,13 @@ async function resumeCampaignOrchestrator(options = {}) {
         campaignState.runScopedDirectPrivacy = true;
     }
     campaignState.queue = [...checkpoint.remainingQueue];
+    const hsForResume = await getHistoryStoreInstance();
     const requeuedNorms = new Set(campaignState.queue.map(u => normalizeUrl(typeof u === 'string' ? u : (u?.url || ''))));
+    const requeuedSiteKeys = new Set(campaignState.queue.map(u => getTargetSiteDedupeKey(typeof u === 'string' ? u : (u?.url || ''), hsForResume)).filter(Boolean));
     campaignState.visitedUrls = [...(checkpoint.visitedUrls || [])].filter(u => !requeuedNorms.has(normalizeUrl(u)));
+    campaignState.visitedSiteKeys = [...(checkpoint.visitedSiteKeys || [])].filter(k => !requeuedSiteKeys.has(k));
+    campaignState.skipPreviouslyAttempted = checkpoint.skipPreviouslyAttempted !== undefined ? Boolean(checkpoint.skipPreviouslyAttempted) : true;
+    campaignState.retryExcludingSuccess = Boolean(checkpoint.retryExcludingSuccess);
     campaignState.successfulUrls = [...(checkpoint.successfulUrls || [])];
     campaignState.successCount = checkpoint.successCount || 0;
     campaignState.totalTargets = checkpoint.totalTargets || campaignState.queue.length;
@@ -7752,7 +9253,11 @@ async function endCampaignOrchestrator() {
     await closeAllCampaignTabsExcept(null, 'END_CAMPAIGN');
     campaignState.currentTabId = null;
     campaignState.targetTabId = null;
-    await chrome.storage.local.remove(['xpider_paused_checkpoint', 'xpider_currentAttempt', 'xpider_isActive', 'xpider_isPaused', 'xpider_v7_active_hold_state']);
+    await chrome.storage.local.remove(['xpider_paused_checkpoint', 'xpider_currentAttempt', 'xpider_isActive', 'xpider_isPaused', 'xpider_v7_active_hold_state', 'xpider_active_network_checkpoint', 'xpider_isNetworkDegraded', 'xpider_networkRecoveryPhase']);
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+        chrome.runtime.sendMessage({ action: 'MANUAL_HOLD_STATE_UPDATED', holdState: null }).catch(() => {});
+        chrome.runtime.sendMessage({ action: 'NETWORK_RECOVERY_COMPLETED' }).catch(() => {});
+    }
     if (campaignState.ownerFunctionTestMode) {
         await removeOwnerTestNetworkGuard();
     }
@@ -8130,15 +9635,65 @@ async function processNextCampaignTarget(loopSessionId, loopGeneration) {
 
             const currentUrl = campaignState.queue.shift();
             const normalized = normalizeUrl(currentUrl);
+            const targetUrl = currentUrl.startsWith('http') ? currentUrl : 'https://' + currentUrl;
+            const hsPreCheck = await getHistoryStoreInstance();
+            const siteKey = getTargetSiteDedupeKey(targetUrl, hsPreCheck);
+            if (!Array.isArray(campaignState.visitedSiteKeys)) campaignState.visitedSiteKeys = [];
 
-            if (campaignState.visitedUrls.includes(normalized)) {
-                logBg(null, `Skipping already visited target: ${currentUrl}`, "info");
+            // [RC27 Runtime In-Loop Duplicate & Anti-Double-Registration Guard]
+            // Prevents registering the same URL or same business domain twice during active campaign execution
+            let runtimeSkipReason = null;
+            let runtimeSkipDetail = null;
+            if (campaignState.visitedUrls.includes(normalized) || (siteKey && campaignState.visitedSiteKeys.includes(siteKey))) {
+                runtimeSkipReason = 'DUPLICATE_IN_RUN_SKIPPED';
+                runtimeSkipDetail = `already processed in current run (key=${siteKey || normalized})`;
+            } else if (!campaignState.ownerFunctionTestMode && hsPreCheck && typeof hsPreCheck.checkDuplicateOrSuppressed === 'function') {
+                const liveDup = hsPreCheck.checkDuplicateOrSuppressed(targetUrl, {
+                    skipPreviouslyAttempted: campaignState.retryExcludingSuccess ? false : (campaignState.skipPreviouslyAttempted !== false),
+                    matchBySiteHost: true,
+                    retryExcludingSuccess: Boolean(campaignState.retryExcludingSuccess)
+                });
+                if (liveDup && liveDup.blocked) {
+                    runtimeSkipReason = liveDup.reason === 'PREVIOUSLY_ATTEMPTED'
+                        ? 'HISTORY_PREVIOUSLY_ATTEMPTED_SKIPPED'
+                        : 'ALREADY_REGISTERED_DUPLICATE_SKIPPED';
+                    runtimeSkipDetail = `${liveDup.reason} (matched=${liveDup.matchedTargetIdentity || normalized})`;
+                }
+            }
+
+            if (runtimeSkipReason) {
+                logBg(null, `⏭️ [DuplicateSkip] 중복/기등록 URL 작업중 자동 스킵: ${targetUrl} (${runtimeSkipReason}: ${runtimeSkipDetail})`, "info");
+                try {
+                    if (hsPreCheck && typeof hsPreCheck.recordAttempt === 'function') {
+                        const skipRec = await hsPreCheck.recordAttempt(targetUrl, {
+                            campaignRunId: campaignState.campaignRunId,
+                            status: 'SKIPPED',
+                            reason: runtimeSkipReason
+                        });
+                        const skipAttId = skipRec?.attemptId || skipRec?.attempt?.attemptId;
+                        if (skipAttId && typeof hsPreCheck.settleCanonicalAttempt === 'function') {
+                            await hsPreCheck.settleCanonicalAttempt(skipAttId, 'SKIPPED', runtimeSkipReason, {}, {
+                                campaignRunId: campaignState.campaignRunId,
+                                resultUrl: targetUrl,
+                                skipReason: runtimeSkipDetail
+                            });
+                        }
+                        await hsPreCheck.persist();
+                        await syncCampaignCountersFromLedger(hsPreCheck);
+                    } else {
+                        campaignState.counters.skipped = (campaignState.counters.skipped || 0) + 1;
+                        campaignState.counters.remaining = Math.max(0, campaignState.queue.length);
+                        await persistCounters();
+                        broadcastCounters();
+                    }
+                } catch (_) {}
                 orchestrationSettled = true;
                 releaseLease();
                 return processNextCampaignTarget(currentSession, campaignState.schedulerGeneration);
             }
+
             campaignState.visitedUrls.push(normalized);
-            const targetUrl = currentUrl.startsWith('http') ? currentUrl : 'https://' + currentUrl;
+            if (siteKey) campaignState.visitedSiteKeys.push(siteKey);
             let targetHost = 'unknown';
             try {
                 targetHost = new URL(targetUrl).hostname;
@@ -8214,13 +9769,19 @@ async function processNextCampaignTarget(loopSessionId, loopGeneration) {
             const targetIdx = campaignState.totalTargets - campaignState.queue.length;
             logBg(null, `[TARGET ${targetIdx}/${campaignState.totalTargets}][${targetHost}] START`, "info");
             logBg(null, `[TARGET_START] buildId=${_swBootId} campaignRunId=${campaignState.campaignRunId} attemptId=${campaignState.currentAttempt?.attemptId || 'att_init'} targetIndex=${targetIdx}/${campaignState.totalTargets} targetUrl=${targetUrl}`, "info");
-            if (chrome.alarms) chrome.alarms.create(`xpider_timeout_${currentSession}`, { delayInMinutes: 3 });
 
             // [R6.9G.7 P0-2] Target AbortController & Inner Orchestration Promise (bound to current lease)
 
             const targetTimeoutMs = (targetUrl && (targetUrl.includes('timeout-inquiry') || targetUrl.includes('timeout-target')))
                 ? 5000
                 : (campaignState.targetTimeoutMs || 180000);
+
+            // [RC50 Fix] Schedule failsafe global alarm 1 minute AFTER targetTimeoutMs so it never races Local Session Timeout
+            // at the exact same second and never spawns duplicate "Waiting ... before next target..." loops.
+            if (chrome.alarms) {
+                const failsafeMinutes = Math.max(4, Math.ceil(targetTimeoutMs / 60000) + 1);
+                chrome.alarms.create(`xpider_timeout_${currentSession}`, { delayInMinutes: failsafeMinutes });
+            }
 
             // [R6.9G.8] Authoritative pauseable target deadline controller
             const deadlineController = new TargetDeadlineController({
@@ -8524,6 +10085,12 @@ if (chrome.alarms) {
             }
 
             logBg(null, `⚠️ [Protection] Global Session Timeout triggered. Advancing...`, "warning");
+            // [RC50 Fix] If an active target controller is still unwinding, abort it cleanly instead of
+            // spawning a concurrent second processNextCampaignTarget() loop.
+            if (campaignState.activeTargetInFlight && campaignState.currentTargetAbortController) {
+                try { campaignState.currentTargetAbortController.abort('Global Session Timeout'); } catch (_) {}
+                return;
+            }
             // Explicitly clear lock to allow next target to enter
             campaignState.isLoopRunning = false;
             processNextCampaignTarget();
@@ -9054,15 +10621,27 @@ async function orchestrateSending(urlInput, template, abortSignal = null, execut
 
     const _getHistoryStore = getHistoryStoreInstance;
 
-    // [F8] Step 1: Normalize identity and perform suppression check BEFORE any side effect
+    // [F8 + RC27] Step 1: Normalize identity and perform suppression / same-site anti-double-registration check BEFORE any side effect
     // Fail-closed on error: if check throws, abort before tab open!
     let _canonicalId;
     try {
         const hs = await _getHistoryStore();
         _canonicalId = hs.normalizeTargetIdentity(targetUrl);
-        if (hs.isSuppressed(_canonicalId || targetUrl)) {
-            logBg(null, `🚫 [F8-Suppression] ${targetUrl} is suppressed — aborting before tab open.`, 'warning');
-            return { success: false, reasonCode: 'SUPPRESSED', error: 'Target is suppressed' };
+        if (!campaignState.ownerFunctionTestMode) {
+            if (typeof hs.checkDuplicateOrSuppressed === 'function') {
+                const dupCheck = hs.checkDuplicateOrSuppressed(targetUrl, {
+                    skipPreviouslyAttempted: false,
+                    matchBySiteHost: true,
+                    retryExcludingSuccess: Boolean(campaignState.retryExcludingSuccess)
+                });
+                if (dupCheck && dupCheck.blocked) {
+                    logBg(null, `🚫 [F8-AntiDoubleRegister] ${targetUrl} already registered/suppressed (${dupCheck.reason}, matched=${dupCheck.matchedTargetIdentity || _canonicalId}) — aborting before tab open.`, 'warning');
+                    return { success: false, reasonCode: 'SUPPRESSED', error: `Target is suppressed (${dupCheck.reason})` };
+                }
+            } else if (hs.isSuppressed(_canonicalId || targetUrl)) {
+                logBg(null, `🚫 [F8-Suppression] ${targetUrl} is suppressed — aborting before tab open.`, 'warning');
+                return { success: false, reasonCode: 'SUPPRESSED', error: 'Target is suppressed' };
+            }
         }
     } catch (hsErr) {
         logBg(null, `❌ [F8-Suppression] check failed: ${hsErr.message} — aborting to fail closed.`, 'error');
@@ -9259,6 +10838,7 @@ async function orchestrateSending(urlInput, template, abortSignal = null, execut
     
     let isFinished = false;
     let isFocusSecured = false;
+    let sameUrlReloadCount = 0;
     let lastFocusedUrl = ''; // [v2.9.5] Track page-level focus to allow re-entry on redirects
     const currentSession = campaignState.sessionId; // [v18.1.0] Snap session ID
     
@@ -9314,7 +10894,9 @@ async function orchestrateSending(urlInput, template, abortSignal = null, execut
             data: {
                 successCount: campaignState.successCount,
                 remainingCount: campaignState.queue.length,
-                totalTargets: campaignState.totalTargets
+                totalTargets: campaignState.totalTargets,
+                isNetworkDegraded: Boolean(campaignState.isNetworkDegraded),
+                networkRecoveryPhase: campaignState.isNetworkDegraded ? (campaignState.networkRecoveryPhase || 'CHECKPOINTED') : null
             }
         }).catch(() => {});
     };
@@ -9582,12 +11164,17 @@ async function orchestrateSending(urlInput, template, abortSignal = null, execut
             logBg(tabId, `⚠️ [F8-HistoryStore] settleCanonicalAttempt failed: ${hsErr.message}`, 'warning');
         }
 
-        // [RC3.19 Resilient Settlement Cleanup] Cleanly remove active checkpoint once target is canonically settled
+        // [RC3.19 / RC48 Resilient Settlement Cleanup] Cleanly remove active checkpoint once target is canonically settled
+        // and notify popup so UI never stays stuck on NETWORK RECOVERY (CHECKPOINTED) after recovery/settlement.
+        const wasDegradedAtSettlement = Boolean(campaignState.isNetworkDegraded);
         campaignState.isNetworkDegraded = false;
         campaignState.networkRecoveryPhase = null;
         campaignState.networkCheckpoint = null;
         if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
             await chrome.storage.local.remove(['xpider_active_network_checkpoint', 'xpider_isNetworkDegraded', 'xpider_networkRecoveryPhase']).catch(() => {});
+        }
+        if (wasDegradedAtSettlement && typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+            chrome.runtime.sendMessage({ action: 'NETWORK_RECOVERY_COMPLETED' }).catch(() => {});
         }
         
         try {
@@ -9794,12 +11381,34 @@ async function orchestrateSending(urlInput, template, abortSignal = null, execut
             }
             
             if (statusInfo.url && norm !== lastInjectedUrl) {
+                sameUrlReloadCount = 0;
                 if (isFocusSecured) {
                     logBg(tabId, "🔓 [Engine] URL path changed. Resetting focus lock for SPA re-injection.", "debug");
                     isFocusSecured = false;
                 }
                 logBg(tabId, "🔄 [Engine] Internal navigation detected (SPA). Preparing re-injection...", "debug");
                 startInjection(1500); 
+            } else if (
+                statusInfo.status === 'loading' &&
+                isFocusSecured &&
+                campaignState.currentSubmitState !== 'TRIGGERED' &&
+                campaignState.currentSubmitState !== 'SUBMIT_TRIGGERED' &&
+                !campaignState.currentTargetStage?.includes('SUBMIT') &&
+                campaignState.currentTargetStage !== 'VERIFYING'
+            ) {
+                // [RC50 P0 Fix] Same-URL full-page reload (e.g., site JS/meta refresh) destroys the active content script
+                // while leaving lastInjectedUrl unchanged. Reset isFocusSecured so onUpdated 'complete' re-injects
+                // instead of stranding the tab uninjected until 180s Local Session Timeout!
+                sameUrlReloadCount++;
+                if (sameUrlReloadCount <= 2) {
+                    logBg(tabId, `🔄 [Engine] Same-URL reload detected (#${sameUrlReloadCount}) on ${lastInjectedUrl || currentAttemptUrl}. Resetting focus lock for re-injection.`, "info");
+                    isFocusSecured = false;
+                } else {
+                    logBg(tabId, `⚠️ [Engine] Repeated same-URL reload loop (#${sameUrlReloadCount}) detected on ${lastInjectedUrl || currentAttemptUrl}. Advancing to next candidate.`, "warning");
+                    isFocusSecured = false;
+                    tryNext();
+                    return;
+                }
             }
 
             if (norm && statusInfo.status === 'complete') {
@@ -10429,14 +12038,54 @@ async function restoreCampaignState() {
 
                     markBoot("restore_complete");
 
-                    // [R6.9G.10.1] Auto-recover Privacy Relay companion on background boot if configured (non-blocking)
+                    // [R6.9G.10.1 + RC28] Auto-recover Privacy Relay companion on boot ONLY when not disconnected by owner;
+                    // if disconnected by owner, ensure clear() so we NEVER hold a stale Chrome proxy lock against sibling extensions.
                     try {
                         const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                        let ownerDisconnected = false;
+                        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+                            const disData = await chrome.storage.local.get(['xpider_proxy_disconnected_by_owner']).catch(() => ({}));
+                            ownerDisconnected = Boolean(disData && disData.xpider_proxy_disconnected_by_owner);
+                        }
                         if (pg) {
                             await pg.init();
-                            if (pg.config.transportMode === 'PRIVACY_RELAY') {
+                            if (ownerDisconnected || pg.config.enabled === false || pg.config.transportMode === 'DIRECT') {
+                                if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && typeof chrome.proxy.settings.clear === 'function') {
+                                    chrome.proxy.settings.clear({ scope: 'regular' }, () => {});
+                                }
+                            } else if (pg.config.transportMode === 'PRIVACY_RELAY') {
                                 console.log('[Boot] Privacy Relay configured — checking status and auto-recovering if offline...');
-                                pg.ensureRelayActive(true).catch(e => console.warn('[Boot] Relay auto-recovery non-fatal:', e.message));
+                                (async () => {
+                                    try {
+                                        await pg.ensureRelayActive(true);
+                                        let stRes = await pg.queryRelayStatus().catch(() => null);
+                                        let st = stRes && stRes.success ? stRes.status : null;
+                                        // [RC38 Zero-Touch New-PC Boot Auto-Connect]
+                                        // On a fresh Chrome profile, if Companion is running with Decodo selected but not yet verified
+                                        // (transient startup blip), trigger one live /probe (with Decodo sticky-port failover),
+                                        // and once relayReady=true automatically enforce 127.0.0.1:18988 without blocking foreign proxies.
+                                        if (st && !st.relayReady && st.residentialProxySelected && st.residentialProxy && st.residentialProxy.status !== 'AUTH_FAILED' && typeof pg.triggerRelayLiveProbe === 'function') {
+                                            await pg.triggerRelayLiveProbe(12000);
+                                            stRes = await pg.queryRelayStatus().catch(() => null);
+                                            st = stRes && stRes.success ? stRes.status : null;
+                                        }
+                                        if (st && st.relayReady && pg.config.keepPrivacyRelayEnforcedBetweenCampaigns !== false && typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && typeof chrome.proxy.settings.get === 'function') {
+                                            const relayHost = pg.config.relayHost || '127.0.0.1';
+                                            const relayProxyPort = Number(pg.config.relayProxyPort || 18988);
+                                            const ctrlPort = Number(pg.config.relayControlPort || 18989);
+                                            const curDetails = await new Promise((resGet) => {
+                                                try { chrome.proxy.settings.get({ incognito: false }, (d) => resGet(d || null)); } catch (_) { resGet(null); }
+                                            });
+                                            const cls = classifyProxyStateForControl(curDetails, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                                            if (!cls.blockingConflict && cls.ownershipStatus !== 'OWNED_RELAY' && cls.ownershipStatus !== 'SHARED_XPIDER_RELAY') {
+                                                await pg.applyManagedProxy('HTTPS_PROXY', relayHost, relayProxyPort, ['<-loopback>']);
+                                                console.log('[Boot] Auto-connected fresh Chrome profile to verified Privacy Relay 127.0.0.1:' + relayProxyPort);
+                                            }
+                                        }
+                                    } catch (bootAutoErr) {
+                                        console.warn('[Boot] Relay auto-recovery non-fatal:', bootAutoErr && bootAutoErr.message);
+                                    }
+                                })();
                             }
                         }
                     } catch (relayBootErr) {
@@ -10542,8 +12191,916 @@ if (typeof module !== 'undefined' && module.exports) {
         resolveManualHoldHandshake,
         evaluateManualHoldEvidence,
         settledManualHoldAttempts,
-        validateActiveExecution
+        validateActiveExecution,
+        normalizeUrl,
+        getTargetSiteDedupeKey,
+        orchestrateSending,
+        classifyProxyStateForControl,
+        broadcastCooperativeProxyRelease,
+        notifyCompanionProxyCoordination,
+        handleExternalCooperativeProxyMessage,
+        callLocalEmailSidecarForUpdater
     };
+}
+
+// ── [RC28 / RC30 Multi-Extension Hybrid Master-First Cooperative Proxy Protocol v1] ──
+const XPIDER_COOP_PROXY_PROTOCOL = 'XPIDER_COOP_PROXY_V1';
+const XPIDER_COOP_SUITE_PEER_IDS = [
+    'ldlijlaccfeelfdhgnjbibniocefckjj', // 01 XPIDER AutoForm Sender Pro (Master)
+    'cpfhndadffgodcbbckeanecgmcflelji', // 02 XPIDER GMaps Business Finder
+    'pklbchfpmnlhiboaalfccngnlginjcfb', // 03 XPIDER Bing Maps Business Finder
+    'jaapjbjgkmmghkacgpebbjjhhknopaop', // 04 XPIDER Local Business Data Crawler Pro
+    'bmblbofjlnicclobmkneinmlndfomcph'  // 05 XPIDER BizFinder Pro (Pinned)
+];
+const XPIDER_COOP_EXT_ID_REGEX = /^[a-p]{32}$/;
+
+function classifyProxyStateForControl(details, opts = {}) {
+    if (typeof PrivacyGateway !== 'undefined' && typeof PrivacyGateway.classifyBrowserProxyDetails === 'function') {
+        return PrivacyGateway.classifyBrowserProxyDetails(details, opts);
+    }
+    const relayHost = String(opts.relayHost || '127.0.0.1').toLowerCase();
+    const relayProxyPort = Number(opts.relayProxyPort || 18988);
+    const relayControlPort = Number(opts.relayControlPort || 18989);
+    const loc = (details && details.levelOfControl) || 'unknown';
+    const val = (details && details.value) || null;
+    const mode = (val && val.mode) || 'unknown';
+    const rules = (val && val.rules) || null;
+    const sp = (rules && (rules.singleProxy || rules.proxyForHttps || rules.proxyForHttp)) || null;
+    const bypassList = (rules && Array.isArray(rules.bypassList)) ? rules.bypassList : [];
+    const spHost = sp && sp.host ? String(sp.host).toLowerCase() : '';
+    const spPort = sp && sp.port !== undefined ? Number(sp.port) : NaN;
+    const isLoopback = (h) => h === '127.0.0.1' || h === 'localhost' || h === '::1';
+    const hostMatch = isLoopback(relayHost) ? isLoopback(spHost) : (spHost === relayHost);
+    const pointsToXpiderRelay = Boolean(mode === 'fixed_servers' && sp && hostMatch && spPort === relayProxyPort);
+    let hasSafeControlBypass = true;
+    if (mode === 'fixed_servers') {
+        const lbIdx = bypassList.indexOf('<-loopback>');
+        const ctrlIdx = bypassList.findIndex(b => typeof b === 'string' && b.includes(String(relayControlPort)));
+        if (lbIdx !== -1) hasSafeControlBypass = ctrlIdx !== -1 && ctrlIdx > lbIdx;
+        else if (bypassList.length > 0) hasSafeControlBypass = ctrlIdx !== -1 || bypassList.includes('<local>') || bypassList.includes('127.0.0.1') || bypassList.includes('localhost');
+    }
+    const isOther = loc === 'controlled_by_other_extensions';
+    const isSelf = loc === 'controlled_by_this_extension';
+    const isNotControllable = loc === 'not_controllable';
+    const isDirectOrSys = (mode === 'direct' || mode === 'system');
+    let ownershipStatus = 'FREE_DIRECT_OR_SYSTEM';
+    let foreignProxySummary = null;
+    if (isNotControllable) {
+        ownershipStatus = 'NOT_CONTROLLABLE';
+        foreignProxySummary = `policy_locked (${mode})`;
+    } else if (isSelf) {
+        ownershipStatus = (pointsToXpiderRelay && hasSafeControlBypass) ? 'OWNED_RELAY' : (isDirectOrSys ? 'OWNED_DIRECT_LOCK' : 'OWNED_OTHER_PROXY');
+    } else if (isOther) {
+        if (pointsToXpiderRelay && hasSafeControlBypass) ownershipStatus = 'SHARED_XPIDER_RELAY';
+        else if (isDirectOrSys) ownershipStatus = 'OTHER_EXTENSION_DIRECT_LOCK';
+        else {
+            ownershipStatus = 'CONFLICT_FOREIGN_PROXY';
+            foreignProxySummary = sp ? `${mode} ${spHost}:${spPort}` : mode;
+        }
+    } else if (pointsToXpiderRelay && hasSafeControlBypass) {
+        ownershipStatus = 'OWNED_RELAY';
+    }
+    return {
+        levelOfControl: loc,
+        mode,
+        singleProxy: sp,
+        bypassList,
+        pointsToXpiderRelay,
+        hasSafeControlBypass,
+        ownershipStatus,
+        controlledByOtherExtension: isOther,
+        sharedRelayBySibling: ownershipStatus === 'SHARED_XPIDER_RELAY',
+        blockingConflict: ownershipStatus === 'CONFLICT_FOREIGN_PROXY' || ownershipStatus === 'OTHER_EXTENSION_DIRECT_LOCK' || ownershipStatus === 'NOT_CONTROLLABLE',
+        browserIsDirect: isDirectOrSys,
+        foreignProxySummary
+    };
+}
+
+async function discoverCooperativePeerExtensionIds(pg = null) {
+    const selfId = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) || '';
+    const peerSet = new Set(XPIDER_COOP_SUITE_PEER_IDS.filter(id => id && id !== selfId));
+    try {
+        const ctrlPort = Number((pg && pg.config && pg.config.relayControlPort) || 18989);
+        if (typeof fetch === 'function') {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 450);
+            try {
+                const resp = await fetch(`http://127.0.0.1:${ctrlPort}/proxy-coordination/state`, { cache: 'no-store', signal: ctrl.signal });
+                if (resp && resp.ok) {
+                    const data = await resp.json().catch(() => null);
+                    const ids = Array.isArray(data && data.knownPeerIds) ? data.knownPeerIds : [];
+                    for (const id of ids) {
+                        if (typeof id === 'string' && XPIDER_COOP_EXT_ID_REGEX.test(id) && id !== selfId) {
+                            peerSet.add(id);
+                        }
+                    }
+                }
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+    } catch (_) {}
+    return Array.from(peerSet);
+}
+
+async function notifyCompanionProxyCoordination(desiredState, reason = 'USER_ACTION', pg = null) {
+    try {
+        const ctrlPort = Number((pg && pg.config && pg.config.relayControlPort) || 18989);
+        const token = (pg && (pg.ephemeralRelayToken || (pg.config && pg.config.relayControlToken))) || '';
+        if (!token || typeof fetch !== 'function') return { notified: false, reason: 'NO_TOKEN_OR_FETCH' };
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 500);
+        try {
+            const resp = await fetch(`http://127.0.0.1:${ctrlPort}/proxy-coordination/intent`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                },
+                body: JSON.stringify({
+                    protocol: XPIDER_COOP_PROXY_PROTOCOL,
+                    desiredState,
+                    requesterExtensionId: (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) || null,
+                    reason
+                }),
+                signal: ctrl.signal
+            });
+            if (!resp.ok) return { notified: false, status: resp.status };
+            const body = await resp.json().catch(() => ({}));
+            return { notified: true, state: body };
+        } finally {
+            clearTimeout(timer);
+        }
+    } catch (err) {
+        return { notified: false, reason: (err && err.message) || 'COORD_UNREACHABLE' };
+    }
+}
+
+async function broadcastCooperativeProxyRelease(reason = 'USER_DISCONNECT', pg = null) {
+    const selfId = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) || null;
+    const peers = await discoverCooperativePeerExtensionIds(pg);
+    const peerResults = [];
+
+    const companionResult = await notifyCompanionProxyCoordination(
+        reason === 'CLAIM_RELAY' ? 'CLAIM_RELAY' : 'DIRECT_RELEASED',
+        reason,
+        pg
+    );
+
+    if (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.sendMessage === 'function') {
+        await Promise.all(peers.map((peerId) => new Promise((resolve) => {
+            let done = false;
+            const timer = setTimeout(() => {
+                if (!done) {
+                    done = true;
+                    peerResults.push({ peerId, released: false, reason: 'TIMEOUT' });
+                    resolve();
+                }
+            }, 250);
+            try {
+                chrome.runtime.sendMessage(peerId, {
+                    action: 'XPIDER_COOP_PROXY_RELEASE',
+                    protocol: XPIDER_COOP_PROXY_PROTOCOL,
+                    requesterExtensionId: selfId,
+                    reason,
+                    ts: Date.now()
+                }, (res) => {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(timer);
+                    if (chrome.runtime && chrome.runtime.lastError) {
+                        peerResults.push({ peerId, released: false, reason: 'PEER_UNAVAILABLE' });
+                    } else {
+                        peerResults.push({
+                            peerId,
+                            released: Boolean(res && res.released),
+                            reason: (res && res.reason) || (res && res.released ? 'RELEASED' : 'NO_ACK')
+                        });
+                    }
+                    resolve();
+                });
+            } catch (_) {
+                if (!done) {
+                    done = true;
+                    clearTimeout(timer);
+                    peerResults.push({ peerId, released: false, reason: 'SEND_ERROR' });
+                    resolve();
+                }
+            }
+        })));
+    }
+
+    const releasedCount = peerResults.filter(r => r.released).length;
+    return {
+        protocol: XPIDER_COOP_PROXY_PROTOCOL,
+        attemptedPeers: peers.length,
+        releasedCount,
+        peerResults,
+        companionNotified: Boolean(companionResult && companionResult.notified)
+    };
+}
+
+function parseDirectGithubReleaseList(releases, loadedCommitShort = '') {
+    const list = Array.isArray(releases) ? releases : [];
+    const buildMeta = (typeof globalThis !== 'undefined' && globalThis.XPIDER_BUILD_META && typeof globalThis.XPIDER_BUILD_META === 'object')
+        ? globalThis.XPIDER_BUILD_META
+        : {};
+    const curCommit = String(loadedCommitShort || buildMeta.commitShort || '').trim().toLowerCase().slice(0, 8);
+    const current = {
+        app: 'XPIDER AutoForm Sender Pro',
+        packageVersion: String(buildMeta.packageVersion || '7.1.0'),
+        rcLabel: String(buildMeta.rcLabel || ''),
+        commitShort: curCommit,
+        signingStatus: 'UNSIGNED'
+    };
+    let latest = null;
+    for (const rel of list) {
+        if (!rel || rel.draft === true) continue;
+        const assets = Array.isArray(rel.assets) ? rel.assets : [];
+        const setupAsset = assets.find(a => a && /^XPIDER_V[0-9.]+_SETUP_[0-9a-f]{7,12}\.exe$/i.test(String(a.name || '')));
+        if (!setupAsset) continue;
+        const shaAsset = assets.find(a => a && /^XPIDER_V[0-9.]+_[0-9a-f]{7,12}\.sha256\.txt$/i.test(String(a.name || ''))) || null;
+        const m1 = String(setupAsset.name || '').match(/^XPIDER_V[0-9.]+_SETUP_([0-9a-f]{7,12})\.exe$/i);
+        const m2 = String(rel.tag_name || '').match(/-([0-9a-f]{7,12})$/i);
+        const commitShort = ((m1 && m1[1]) || (m2 && m2[1]) || '').toLowerCase().slice(0, 8);
+        latest = {
+            tagName: String(rel.tag_name || ''),
+            title: String(rel.name || rel.tag_name || ''),
+            publishedAt: String(rel.published_at || rel.created_at || ''),
+            prerelease: Boolean(rel.prerelease),
+            commitShort,
+            htmlUrl: String(rel.html_url || `https://github.com/goodkie/v-show/releases/tag/${encodeURIComponent(String(rel.tag_name || ''))}`),
+            notesPreview: String(rel.body || '').replace(/\r\n/g, '\n').trim().slice(0, 900),
+            setupAsset: {
+                name: String(setupAsset.name),
+                size: Number(setupAsset.size || 0),
+                downloadUrl: String(setupAsset.browser_download_url || '')
+            },
+            shaAsset: shaAsset ? {
+                name: String(shaAsset.name),
+                size: Number(shaAsset.size || 0),
+                downloadUrl: String(shaAsset.browser_download_url || '')
+            } : null
+        };
+        break;
+    }
+    if (!latest) {
+        return {
+            ok: false,
+            statusCode: 404,
+            reason: 'NO_WINDOWS_SETUP_RELEASE_FOUND',
+            message: 'GitHub에서 Windows 통합 설치기(XPIDER_V7.1.0_SETUP_*.exe)가 포함된 릴리스를 찾지 못했습니다.',
+            current
+        };
+    }
+    const alreadyUpToDate = Boolean(curCommit && latest.commitShort && curCommit === latest.commitShort);
+    return {
+        ok: true,
+        statusCode: 200,
+        repo: 'goodkie/v-show',
+        current,
+        latest,
+        updateAvailable: !alreadyUpToDate,
+        alreadyUpToDate,
+        checkedAt: new Date().toISOString(),
+        checkSource: 'master_github_direct_fallback',
+        localInstallerUnavailable: true
+    };
+}
+
+// [RC58] Resilient 4-Tier Deadline-Bounded App Updater Client
+// Tier 1: Email Sidecar (18990) fast-path when already running (700ms health check -> zero cold WMI stall!)
+// Tier 2: Always-On Privacy Relay Control Plane (18989) authenticated /app/update/* (works 24/7 for BOTH check & 1-click install!)
+// Tier 3: Bounded single-flight cold wake of Email Sidecar (18990) if 18989 returned 404/unavailable & budget remains
+// Tier 4: Read-only direct GitHub Releases API fallback for CHECK_APP_UPDATE so check NEVER hits MASTER_TIMEOUT!
+async function callLocalEmailSidecarForUpdater(action, {
+    port = 18990,
+    relayControlPort = 18989,
+    payload = null,
+    timeoutMs = 18000,
+    loadedCommitShort = '',
+    preferredTier = '',
+    fetchImpl = null,
+    relayTokenOverride = null
+} = {}) {
+    const routeTable = {
+        GET_APP_VERSION_INFO: { method: 'GET', path: '/app/update/current' },
+        CHECK_APP_UPDATE: { method: 'GET', path: '/app/update/check' },
+        INSTALL_APP_UPDATE: { method: 'POST', path: '/app/update/install' },
+        GET_APP_UPDATE_INSTALL_STATUS: { method: 'GET', path: '/app/update/install/status' }
+    };
+    const spec = routeTable[action];
+    if (!spec) {
+        return { ok: false, httpStatus: 400, data: { ok: false, reason: 'UNKNOWN_UPDATER_ACTION' }, error: 'UNKNOWN_UPDATER_ACTION' };
+    }
+    const doFetchImpl = typeof fetchImpl === 'function' ? fetchImpl : fetch;
+    const ctrlPort = (Number.isInteger(Number(port)) && Number(port) >= 1024 && Number(port) <= 65535) ? Number(port) : 18990;
+    const relayPort = (Number.isInteger(Number(relayControlPort)) && Number(relayControlPort) >= 1024 && Number(relayControlPort) <= 65535) ? Number(relayControlPort) : 18989;
+    const isSyncInstall = action === 'INSTALL_APP_UPDATE' && !(payload && payload.asyncMode === true);
+    const totalBudgetMs = Math.max(4000, Number(timeoutMs) || (isSyncInstall ? 300000 : (action === 'INSTALL_APP_UPDATE' ? 25000 : 18000)));
+    const deadlineAt = Date.now() + totalBudgetMs;
+    const remainingMs = () => Math.max(0, deadlineAt - Date.now());
+    const isPost = spec.method === 'POST';
+    const perPortCapMs = isSyncInstall ? 290000 : (action === 'INSTALL_APP_UPDATE' ? 14000 : 10000);
+    const preferRelayFirst = preferredTier === 'privacy_relay_18989';
+
+    const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+    const ensureBypass = async (p) => {
+        if (!pg || typeof pg.ensureLoopbackPortBypass !== 'function') return;
+        const cap = Math.min(900, remainingMs());
+        if (cap < 200) return;
+        await Promise.race([
+            pg.ensureLoopbackPortBypass(p).catch(() => null),
+            new Promise(r => setTimeout(r, cap))
+        ]);
+    };
+
+    const timedFetch = async (url, opts, reqBudgetMs) => {
+        const ms = Math.max(400, Math.min(reqBudgetMs, remainingMs()));
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), ms);
+        try {
+            return await doFetchImpl(url, { ...opts, signal: ctrl.signal });
+        } finally {
+            clearTimeout(timer);
+        }
+    };
+
+    const probeLocalAlive = async (p, probeMs = 700) => {
+        if (remainingMs() < 500) return false;
+        try {
+            const r = await timedFetch(`http://127.0.0.1:${p}/health`, { method: 'GET' }, probeMs);
+            return Boolean(r && r.ok);
+        } catch (_) {
+            return false;
+        }
+    };
+
+    const callPortUpdater = async (targetPort, token, reqBudgetMs) => {
+        const url = `http://127.0.0.1:${targetPort}${spec.path}`;
+        const resp = await timedFetch(url, {
+            method: spec.method,
+            headers: {
+                ...(isPost ? { 'Content-Type': 'application/json' } : {}),
+                ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+            },
+            ...(isPost ? { body: JSON.stringify(payload || {}) } : {})
+        }, reqBudgetMs);
+        const rawText = await resp.text().catch(() => '');
+        let data = {};
+        try { data = rawText ? JSON.parse(rawText) : {}; } catch (_) { data = {}; }
+        return { ok: resp.ok, httpStatus: resp.status, data, error: resp.ok ? null : (data.message || data.reason || `HTTP_${resp.status}`) };
+    };
+
+    let lastErr = null;
+    let sidecarAlreadyAlive = false;
+
+    const trySidecarWarm = async () => {
+        await ensureBypass(ctrlPort);
+        sidecarAlreadyAlive = await probeLocalAlive(ctrlPort, 700);
+        if (!sidecarAlreadyAlive || remainingMs() < 1500) return null;
+        try {
+            let tok = globalThis.__xpiderPairedSidecarToken || null;
+            if (!tok) {
+                const pairRes = await pairEmailSidecarTokenSingleFlight(ctrlPort, {
+                    forceRefresh: false,
+                    ensureRunning: false,
+                    timeoutMs: Math.min(4500, remainingMs())
+                });
+                tok = (pairRes && pairRes.token) || null;
+            }
+            if (tok && remainingMs() >= 1200) {
+                let res1 = await callPortUpdater(ctrlPort, tok, Math.min(perPortCapMs, remainingMs()));
+                if (res1.httpStatus === 401 && remainingMs() >= 2500) {
+                    globalThis.__xpiderPairedSidecarToken = null;
+                    const pair2 = await pairEmailSidecarTokenSingleFlight(ctrlPort, {
+                        forceRefresh: true,
+                        ensureRunning: false,
+                        timeoutMs: Math.min(4000, remainingMs())
+                    });
+                    if (pair2 && pair2.token && remainingMs() >= 1200) {
+                        res1 = await callPortUpdater(ctrlPort, pair2.token, Math.min(perPortCapMs, remainingMs()));
+                    }
+                }
+                if (res1.ok || (res1.httpStatus >= 400 && res1.httpStatus < 500 && res1.httpStatus !== 401 && res1.httpStatus !== 404)) {
+                    return { ...res1, updaterTier: 'sidecar_18990_warm' };
+                }
+                lastErr = res1.error || `SIDECAR_HTTP_${res1.httpStatus}`;
+            }
+        } catch (err1) {
+            lastErr = (err1 && err1.message) || 'SIDECAR_18990_ERROR';
+        }
+        return null;
+    };
+
+    const tryPrivacyRelay = async () => {
+        if (remainingMs() < 1800) return null;
+        await ensureBypass(relayPort);
+        try {
+            let relayTok = relayTokenOverride || null;
+            if (!relayTok && pg) {
+                relayTok = pg.ephemeralRelayToken || (pg.config && pg.config.relayControlToken) || null;
+                if (!relayTok && typeof pg.fetchRelayControlToken === 'function') {
+                    relayTok = await Promise.race([
+                        pg.fetchRelayControlToken().catch(() => null),
+                        new Promise(r => setTimeout(() => r(null), Math.min(3000, remainingMs())))
+                    ]);
+                }
+            }
+            if (relayTok && remainingMs() >= 1200) {
+                let res2 = await callPortUpdater(relayPort, relayTok, Math.min(perPortCapMs, remainingMs()));
+                if (res2.httpStatus === 401 && pg && typeof pg.fetchRelayControlToken === 'function' && remainingMs() >= 2500) {
+                    const freshRelayTok = await Promise.race([
+                        pg.fetchRelayControlToken().catch(() => null),
+                        new Promise(r => setTimeout(() => r(null), Math.min(2500, remainingMs())))
+                    ]);
+                    if (freshRelayTok && remainingMs() >= 1200) {
+                        res2 = await callPortUpdater(relayPort, freshRelayTok, Math.min(perPortCapMs, remainingMs()));
+                    }
+                }
+                if (res2.ok || (res2.httpStatus >= 400 && res2.httpStatus < 500 && res2.httpStatus !== 401 && res2.httpStatus !== 404)) {
+                    return { ...res2, updaterTier: 'privacy_relay_18989' };
+                }
+                lastErr = res2.error || `RELAY_HTTP_${res2.httpStatus}`;
+            }
+        } catch (err2) {
+            lastErr = (err2 && err2.message) || 'RELAY_18989_ERROR';
+        }
+        return null;
+    };
+
+    // ── TIER 1 & TIER 2 (honor preferredTier when polling an active async install job!) ──
+    const primaryRes = preferRelayFirst ? await tryPrivacyRelay() : await trySidecarWarm();
+    if (primaryRes) return primaryRes;
+    const secondaryRes = preferRelayFirst ? await trySidecarWarm() : await tryPrivacyRelay();
+    if (secondaryRes) return secondaryRes;
+
+    // ── TIER 3: Single Bounded Cold Wake of Email Sidecar (18990) (only if 18989 didn't support /app/update/*) ──
+    if (!sidecarAlreadyAlive && remainingMs() >= 5500) {
+        try {
+            const wakeCap = Math.min(action === 'INSTALL_APP_UPDATE' ? 12000 : 7500, remainingMs() - 2500);
+            const pairCold = await pairEmailSidecarTokenSingleFlight(ctrlPort, {
+                forceRefresh: true,
+                ensureRunning: true,
+                timeoutMs: Math.max(2500, wakeCap)
+            });
+            const coldTok = (pairCold && pairCold.token) || globalThis.__xpiderPairedSidecarToken || null;
+            if (coldTok && remainingMs() >= 1500) {
+                const res3 = await callPortUpdater(ctrlPort, coldTok, Math.min(perPortCapMs, remainingMs()));
+                if (res3.ok || (res3.httpStatus >= 400 && res3.httpStatus < 500 && res3.httpStatus !== 401)) {
+                    return { ...res3, updaterTier: 'sidecar_18990_cold_wake' };
+                }
+                lastErr = res3.error || `SIDECAR_COLD_HTTP_${res3.httpStatus}`;
+            } else if (pairCold && pairCold.pairingError) {
+                lastErr = pairCold.pairingError;
+            }
+        } catch (err3) {
+            lastErr = (err3 && err3.message) || 'SIDECAR_COLD_WAKE_ERROR';
+        }
+    }
+
+    // ── TIER 4: Read-Only Direct GitHub Releases Fallback (CHECK_APP_UPDATE only — guarantees zero MASTER_TIMEOUT!) ──
+    if (action === 'CHECK_APP_UPDATE' && remainingMs() >= 1500) {
+        try {
+            const ghResp = await timedFetch('https://api.github.com/repos/goodkie/v-show/releases?per_page=15', {
+                method: 'GET',
+                headers: { Accept: 'application/vnd.github+json' }
+            }, Math.min(6500, remainingMs()));
+            if (ghResp && ghResp.ok) {
+                const releases = await ghResp.json().catch(() => []);
+                const parsed = parseDirectGithubReleaseList(releases, loadedCommitShort);
+                if (parsed && parsed.ok) {
+                    if (typeof ensureEmailSidecarStarted === 'function') {
+                        try { ensureEmailSidecarStarted(ctrlPort, 'bg_warm_after_direct_check').catch(() => {}); } catch (_) {}
+                    }
+                    return { ok: true, httpStatus: 200, data: parsed, error: null, updaterTier: 'master_github_direct_fallback' };
+                }
+            }
+        } catch (err4) {
+            lastErr = (err4 && err4.message) || lastErr || 'GITHUB_DIRECT_FALLBACK_FAILED';
+        }
+    }
+
+    const isTimeout = /abort|timeout/i.test(String(lastErr || ''));
+    return {
+        ok: false,
+        httpStatus: 0,
+        data: { ok: false, reason: isTimeout ? 'SIDECAR_TIMEOUT' : 'SIDECAR_UNREACHABLE', detail: lastErr || null },
+        error: lastErr || (isTimeout ? `SIDECAR_FETCH_TIMEOUT (${action})` : 'SIDECAR_UNREACHABLE'),
+        updaterTier: 'exhausted'
+    };
+}
+
+function handleExternalCooperativeProxyMessage(request, sender, sendResponse) {
+    if (!request || typeof request !== 'object') return false;
+    const allowedActions = [
+        'XPIDER_COOP_PROXY_RELEASE',
+        'XPIDER_COOP_PROXY_PING',
+        'XPIDER_COOP_PROXY_CONNECT',
+        'XPIDER_COOP_PROXY_DISCONNECT',
+        'XPIDER_COOP_PROXY_STATUS',
+        'XPIDER_COOP_GET_VERSION_INFO',
+        'XPIDER_COOP_CHECK_UPDATE',
+        'XPIDER_COOP_INSTALL_UPDATE',
+        'XPIDER_COOP_GET_INSTALL_STATUS'
+    ];
+    if (!allowedActions.includes(request.action)) {
+        return false;
+    }
+    const senderId = sender && typeof sender.id === 'string' ? sender.id.trim() : '';
+    const selfId = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) || '';
+    // Strictly require a valid Chrome extension ID (rejects web pages / null / malformed senders)
+    if (!senderId || !XPIDER_COOP_EXT_ID_REGEX.test(senderId) || senderId === selfId) {
+        sendResponse({ ok: false, released: false, error: 'UNAUTHORIZED_SENDER' });
+        return false;
+    }
+
+    // [RC37/RC61 Suite Master Updater Hub] Strictly allow ONLY the 4 trusted sibling suite extensions
+    if (
+        request.action === 'XPIDER_COOP_GET_VERSION_INFO' ||
+        request.action === 'XPIDER_COOP_CHECK_UPDATE' ||
+        request.action === 'XPIDER_COOP_INSTALL_UPDATE' ||
+        request.action === 'XPIDER_COOP_GET_INSTALL_STATUS'
+    ) {
+        if (!XPIDER_COOP_SUITE_PEER_IDS.includes(senderId)) {
+            sendResponse({ ok: false, error: 'UNAUTHORIZED_SENDER', reason: 'NOT_TRUSTED_XPIDER_SIBLING' });
+            return false;
+        }
+        if (request.action === 'XPIDER_COOP_INSTALL_UPDATE' && request.confirmInstall !== true) {
+            sendResponse({
+                ok: false,
+                reason: 'UPDATE_CONFIRMATION_REQUIRED',
+                message: '명시적 설치 동의(confirmInstall=true)가 필요합니다.',
+                handledByMaster: true,
+                masterId: selfId
+            });
+            return false;
+        }
+        (async () => {
+            try {
+                const reqPort = Number(request.sidecarPort);
+                const ctrlPort = (Number.isInteger(reqPort) && reqPort >= 1024 && reqPort <= 65535) ? reqPort : 18990;
+                const wantAsync = request.asyncMode === true;
+                const actionMap = {
+                    XPIDER_COOP_GET_VERSION_INFO: { act: 'GET_APP_VERSION_INFO', timeoutMs: 8000, payload: null },
+                    XPIDER_COOP_CHECK_UPDATE: { act: 'CHECK_APP_UPDATE', timeoutMs: 18000, payload: null },
+                    XPIDER_COOP_GET_INSTALL_STATUS: { act: 'GET_APP_UPDATE_INSTALL_STATUS', timeoutMs: 8000, payload: null },
+                    XPIDER_COOP_INSTALL_UPDATE: {
+                        act: 'INSTALL_APP_UPDATE',
+                        timeoutMs: wantAsync ? 25000 : 300000,
+                        payload: {
+                            confirmInstall: true,
+                            tagName: String(request.tagName || '').trim(),
+                            launchSilent: request.launchSilent !== false,
+                            ...(wantAsync ? { asyncMode: true } : {})
+                        }
+                    }
+                };
+                const mapped = actionMap[request.action];
+                const prefTier = String(
+                    request.preferredTier ||
+                    (request.action === 'XPIDER_COOP_GET_INSTALL_STATUS' ? (globalThis.__xpiderLastInstallJobTier || '') : '')
+                ).trim();
+                const res = await callLocalEmailSidecarForUpdater(mapped.act, {
+                    port: ctrlPort,
+                    payload: mapped.payload,
+                    timeoutMs: mapped.timeoutMs,
+                    loadedCommitShort: String(request.loadedCommitShort || '').trim(),
+                    preferredTier: prefTier
+                });
+                if (request.action === 'XPIDER_COOP_INSTALL_UPDATE' && res && res.ok && res.updaterTier) {
+                    globalThis.__xpiderLastInstallJobTier = res.updaterTier;
+                }
+                const d = (res && res.data && typeof res.data === 'object') ? res.data : {};
+                sendResponse({
+                    ...d,
+                    ok: Boolean(res && res.ok && d.ok),
+                    httpStatus: res ? res.httpStatus : 0,
+                    updaterTier: (res && res.updaterTier) || null,
+                    error: (res && res.ok && d.ok) ? null : (d.message || d.reason || (res && res.error) || 'SIDECAR_UPDATER_ERROR'),
+                    handledByMaster: true,
+                    masterId: selfId,
+                    protocol: XPIDER_COOP_PROXY_PROTOCOL
+                });
+            } catch (err) {
+                sendResponse({
+                    ok: false,
+                    error: (err && err.message) || 'MASTER_UPDATER_FAILED',
+                    handledByMaster: true,
+                    masterId: selfId
+                });
+            }
+        })();
+        return true;
+    }
+
+    if (request.action === 'XPIDER_COOP_PROXY_PING') {
+        sendResponse({
+            ok: true,
+            isMaster: true,
+            protocol: XPIDER_COOP_PROXY_PROTOCOL,
+            extensionId: selfId,
+            hasActiveCampaign: Boolean(typeof campaignState !== 'undefined' && campaignState && campaignState.isActive)
+        });
+        return false;
+    }
+
+    // [RC30 Hybrid Mode A+B Master Hub] Unified live proxy status query from sibling extension
+    if (request.action === 'XPIDER_COOP_PROXY_STATUS') {
+        (async () => {
+            try {
+                const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                const relayHost = (pg && pg.config && pg.config.relayHost) || '127.0.0.1';
+                const relayProxyPort = Number((pg && pg.config && pg.config.relayProxyPort) || 18988);
+                const ctrlPort = Number((pg && pg.config && pg.config.relayControlPort) || 18989);
+                const details = (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && chrome.proxy.settings.get)
+                    ? await new Promise((resolve) => {
+                        try { chrome.proxy.settings.get({ incognito: false }, (d) => resolve(d || null)); } catch (_) { resolve(null); }
+                    })
+                    : null;
+                const cls = classifyProxyStateForControl(details, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                let healthData = null;
+                if (typeof fetch === 'function') {
+                    try {
+                        const ctrl = new AbortController();
+                        const tm = setTimeout(() => ctrl.abort(), 800);
+                        try {
+                            const hr = await fetch(`http://127.0.0.1:${ctrlPort}/health`, { cache: 'no-store', signal: ctrl.signal });
+                            if (hr && hr.ok) healthData = await hr.json().catch(() => null);
+                        } finally { clearTimeout(tm); }
+                    } catch (_) {}
+                }
+                sendResponse({
+                    ok: true,
+                    isMaster: true,
+                    protocol: XPIDER_COOP_PROXY_PROTOCOL,
+                    masterId: selfId,
+                    proxyMode: cls.mode,
+                    levelOfControl: cls.levelOfControl,
+                    ownershipStatus: cls.ownershipStatus,
+                    proxyActive: cls.ownershipStatus === 'OWNED_RELAY' || cls.ownershipStatus === 'SHARED_XPIDER_RELAY',
+                    blockingConflict: cls.blockingConflict,
+                    foreignProxySummary: cls.foreignProxySummary,
+                    relayReady: Boolean(healthData && healthData.relayReady),
+                    residentialAuthMode: (healthData && healthData.residentialAuthMode) || null,
+                    egressIpMasked: (healthData && (healthData.observedEgressIpMasked || (healthData.egressIpMonitor && healthData.egressIpMonitor.activeRoute && healthData.egressIpMonitor.activeRoute.egressIpMasked))) || null
+                });
+            } catch (err) {
+                sendResponse({ ok: false, error: (err && err.message) || 'STATUS_FAILED' });
+            }
+        })();
+        return true;
+    }
+
+    // [RC30 Hybrid Mode A+B Master Hub] Delegated proxy CONNECT from sibling extension
+    if (request.action === 'XPIDER_COOP_PROXY_CONNECT') {
+        (async () => {
+            try {
+                const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                const relayHost = String((request.host || (pg && pg.config && pg.config.relayHost) || '127.0.0.1')).trim() || '127.0.0.1';
+                const relayProxyPort = Number(request.port || (pg && pg.config && pg.config.relayProxyPort) || 18988);
+                const ctrlPort = Number((pg && pg.config && pg.config.relayControlPort) || 18989);
+                const emailSidecarPort = Number((pg && pg.config && pg.config.emailSidecarPort) || 18990);
+
+                if (pg) {
+                    try { await pg.init(); } catch (_) {}
+                    if (typeof pg.ensureRelayActive === 'function') {
+                        try { await pg.ensureRelayActive(true); } catch (_) {}
+                    }
+                    // Ensure residential proxy stays ON in Companion if configured & currently toggled off
+                    if (typeof pg.queryRelayStatus === 'function' && typeof pg.toggleResidentialProxy === 'function') {
+                        try {
+                            const stRes = await pg.queryRelayStatus();
+                            const st = stRes && stRes.status;
+                            if (st && !st.residentialProxySelected && st.residentialProxy && st.residentialProxy.status !== 'UNCONFIGURED') {
+                                await pg.toggleResidentialProxy(true, { verifyNow: request.verifyNow !== false });
+                            }
+                        } catch (_) {}
+                    }
+                    if (pg.config) {
+                        pg.config.enabled = true;
+                        pg.config.failClosed = true;
+                        pg.config.transportMode = 'PRIVACY_RELAY';
+                        pg.config.relayHost = relayHost;
+                        pg.config.relayProxyPort = relayProxyPort;
+                        pg.config.keepPrivacyRelayEnforcedBetweenCampaigns = true;
+                        try { await pg.saveConfig(pg.config); } catch (_) {}
+                    }
+                }
+
+                // Release any stale peer lock (either direct lock or previous fallback sibling lock) so Master owns cleanly
+                const readMasterProxy = async () => {
+                    if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && chrome.proxy.settings.get) {
+                        const d = await new Promise((resolve) => {
+                            try { chrome.proxy.settings.get({ incognito: false }, (res) => resolve(res || null)); } catch (_) { resolve(null); }
+                        });
+                        return classifyProxyStateForControl(d, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                    }
+                    return classifyProxyStateForControl(null, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                };
+
+                let preCls = await readMasterProxy();
+                if (preCls.controlledByOtherExtension && typeof broadcastCooperativeProxyRelease === 'function') {
+                    await broadcastCooperativeProxyRelease('CLAIM_RELAY', pg);
+                    await new Promise(r => setTimeout(r, 120));
+                }
+
+                let applied = false;
+                if (pg && typeof pg.applyManagedProxy === 'function') {
+                    try {
+                        await pg.applyManagedProxy('HTTPS_PROXY', relayHost, relayProxyPort, ['<-loopback>']);
+                        applied = true;
+                    } catch (_) {}
+                }
+                if (!applied && typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && typeof chrome.proxy.settings.set === 'function') {
+                    const safeBypass = [
+                        '<-loopback>',
+                        `127.0.0.1:${ctrlPort}`, `localhost:${ctrlPort}`, `[::1]:${ctrlPort}`,
+                        `127.0.0.1:${emailSidecarPort}`, `localhost:${emailSidecarPort}`, `[::1]:${emailSidecarPort}`,
+                        '127.0.0.1:8088', 'localhost:8088', '[::1]:8088'
+                    ];
+                    await new Promise((resolve) => {
+                        try {
+                            chrome.proxy.settings.set({
+                                value: {
+                                    mode: 'fixed_servers',
+                                    rules: {
+                                        singleProxy: { scheme: 'http', host: relayHost, port: relayProxyPort },
+                                        bypassList: safeBypass
+                                    }
+                                },
+                                scope: 'regular'
+                            }, () => resolve());
+                        } catch (_) { resolve(); }
+                    });
+                    applied = true;
+                }
+                if (pg && typeof pg.ensureLoopbackPortBypass === 'function') {
+                    try { await pg.ensureLoopbackPortBypass(emailSidecarPort); } catch (_) {}
+                }
+                if (typeof chrome !== 'undefined' && chrome.privacy && chrome.privacy.network && chrome.privacy.network.webRTCIPHandlingPolicy && chrome.privacy.network.webRTCIPHandlingPolicy.set) {
+                    await new Promise((resolve) => {
+                        try { chrome.privacy.network.webRTCIPHandlingPolicy.set({ value: 'disable_non_proxied_udp', scope: 'regular' }, () => resolve()); } catch (_) { resolve(); }
+                    });
+                }
+
+                const cls = await readMasterProxy();
+                if ((cls.ownershipStatus === 'OWNED_RELAY' || cls.ownershipStatus === 'SHARED_XPIDER_RELAY') && typeof notifyCompanionProxyCoordination === 'function') {
+                    notifyCompanionProxyCoordination('RELAY_ON', `MASTER_CONNECT_FOR_${senderId.slice(0, 8)}`, pg).catch(() => {});
+                }
+                if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local && !cls.blockingConflict) {
+                    await chrome.storage.local.set({
+                        xpider_proxy_disconnected_by_owner: false,
+                        xpider_run_scoped_direct_privacy: false
+                    }).catch(() => {});
+                }
+                let healthData = null;
+                if (typeof fetch === 'function') {
+                    try {
+                        const ctrl = new AbortController();
+                        const tm = setTimeout(() => ctrl.abort(), 900);
+                        try {
+                            const hr = await fetch(`http://127.0.0.1:${ctrlPort}/health`, { cache: 'no-store', signal: ctrl.signal });
+                            if (hr && hr.ok) healthData = await hr.json().catch(() => null);
+                        } finally { clearTimeout(tm); }
+                    } catch (_) {}
+                }
+                const connected = Boolean(!cls.blockingConflict && (cls.ownershipStatus === 'OWNED_RELAY' || cls.ownershipStatus === 'SHARED_XPIDER_RELAY'));
+                logBg(null, `👑 [MASTER_COOP_PROXY] Handled CONNECT for sibling ${senderId}: connected=${connected} ownership=${cls.ownershipStatus}`, connected ? 'success' : 'warn');
+                sendResponse({
+                    ok: true,
+                    success: connected,
+                    connected,
+                    handledByMaster: true,
+                    masterId: selfId,
+                    protocol: XPIDER_COOP_PROXY_PROTOCOL,
+                    proxyMode: cls.mode,
+                    levelOfControl: cls.levelOfControl,
+                    ownershipStatus: cls.ownershipStatus,
+                    blockingConflict: cls.blockingConflict,
+                    foreignProxySummary: cls.foreignProxySummary,
+                    relayReady: Boolean(healthData && healthData.relayReady),
+                    egressIpMasked: (healthData && (healthData.observedEgressIpMasked || null)) || null,
+                    error: connected ? null : (cls.ownershipStatus || 'MASTER_CONNECT_BLOCKED')
+                });
+            } catch (err) {
+                sendResponse({ ok: false, success: false, connected: false, handledByMaster: true, error: (err && err.message) || 'MASTER_CONNECT_FAILED' });
+            }
+        })();
+        return true;
+    }
+
+    // [RC30 Hybrid Mode A+B Master Hub] Delegated proxy DISCONNECT from sibling extension
+    if (request.action === 'XPIDER_COOP_PROXY_DISCONNECT') {
+        (async () => {
+            try {
+                const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                const relayHost = (pg && pg.config && pg.config.relayHost) || '127.0.0.1';
+                const relayProxyPort = Number((pg && pg.config && pg.config.relayProxyPort) || 18988);
+                const ctrlPort = Number((pg && pg.config && pg.config.relayControlPort) || 18989);
+                const isCampaignActive = Boolean(typeof campaignState !== 'undefined' && campaignState && campaignState.isActive);
+                if (isCampaignActive && typeof pauseCampaignOrchestrator === 'function') {
+                    try { await pauseCampaignOrchestrator(true); } catch (_) {}
+                }
+                if (pg) {
+                    try { await pg.init(); } catch (_) {}
+                    if (pg.config) {
+                        pg.config.enabled = false;
+                        pg.config.failClosed = false;
+                        pg.config.transportMode = 'DIRECT';
+                        pg.config.keepPrivacyRelayEnforcedBetweenCampaigns = false;
+                        try { await pg.saveConfig(pg.config); } catch (_) {}
+                    }
+                    pg.isGateReady = false;
+                    pg.isGateActive = false;
+                    pg.failureReason = null;
+                }
+                if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && typeof chrome.proxy.settings.clear === 'function') {
+                    await new Promise((resolve) => {
+                        try { chrome.proxy.settings.clear({ scope: 'regular' }, () => resolve()); } catch (_) { resolve(); }
+                    });
+                }
+                if (typeof chrome !== 'undefined' && chrome.privacy && chrome.privacy.network && chrome.privacy.network.webRTCIPHandlingPolicy && chrome.privacy.network.webRTCIPHandlingPolicy.clear) {
+                    await new Promise((resolve) => {
+                        try { chrome.privacy.network.webRTCIPHandlingPolicy.clear({ scope: 'regular' }, () => resolve()); } catch (_) { resolve(); }
+                    });
+                }
+                const cooperativeRelease = typeof broadcastCooperativeProxyRelease === 'function'
+                    ? await broadcastCooperativeProxyRelease('USER_DISCONNECT', pg)
+                    : null;
+                if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+                    await chrome.storage.local.set({ xpider_proxy_disconnected_by_owner: true }).catch(() => {});
+                }
+                const details = (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && chrome.proxy.settings.get)
+                    ? await new Promise((resolve) => {
+                        try { chrome.proxy.settings.get({ incognito: false }, (d) => resolve(d || null)); } catch (_) { resolve(null); }
+                    })
+                    : null;
+                const cls = classifyProxyStateForControl(details, { relayHost, relayProxyPort, relayControlPort: ctrlPort });
+                logBg(null, `👑 [MASTER_COOP_PROXY] Handled DISCONNECT for sibling ${senderId}: mode=${cls.mode} ownership=${cls.ownershipStatus}`, 'info');
+                sendResponse({
+                    ok: true,
+                    success: true,
+                    disconnected: true,
+                    handledByMaster: true,
+                    masterId: selfId,
+                    protocol: XPIDER_COOP_PROXY_PROTOCOL,
+                    proxyMode: cls.mode,
+                    levelOfControl: cls.levelOfControl,
+                    ownershipStatus: cls.ownershipStatus,
+                    browserIsDirect: cls.browserIsDirect,
+                    blockingConflict: cls.blockingConflict,
+                    cooperativeRelease
+                });
+            } catch (err) {
+                sendResponse({ ok: false, success: false, handledByMaster: true, error: (err && err.message) || 'MASTER_DISCONNECT_FAILED' });
+            }
+        })();
+        return true;
+    }
+
+    (async () => {
+        try {
+            const reason = String(request.reason || 'PEER_REQUEST');
+            const isCampaignActive = Boolean(typeof campaignState !== 'undefined' && campaignState && campaignState.isActive);
+            if (isCampaignActive && reason === 'CLAIM_RELAY') {
+                sendResponse({ ok: true, released: false, reason: 'ACTIVE_CAMPAIGN_IN_PROGRESS', protocol: XPIDER_COOP_PROXY_PROTOCOL });
+                return;
+            }
+            if (isCampaignActive && reason === 'USER_DISCONNECT' && typeof pauseCampaignOrchestrator === 'function') {
+                try { await pauseCampaignOrchestrator(true); } catch (_) {}
+            }
+            if (typeof chrome !== 'undefined' && chrome.proxy && chrome.proxy.settings && typeof chrome.proxy.settings.clear === 'function') {
+                await new Promise((resolve) => {
+                    try { chrome.proxy.settings.clear({ scope: 'regular' }, () => resolve()); } catch (_) { resolve(); }
+                });
+            }
+            if (reason === 'USER_DISCONNECT') {
+                const pg = (typeof PrivacyGateway !== 'undefined' && PrivacyGateway.getInstance) ? PrivacyGateway.getInstance() : null;
+                if (pg && pg.config) {
+                    pg.config.enabled = false;
+                    pg.config.failClosed = false;
+                    pg.config.transportMode = 'DIRECT';
+                    pg.config.keepPrivacyRelayEnforcedBetweenCampaigns = false;
+                    try { await pg.saveConfig(pg.config); } catch (_) {}
+                    pg.isGateReady = false;
+                    pg.isGateActive = false;
+                }
+                if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+                    await chrome.storage.local.set({ xpider_proxy_disconnected_by_owner: true }).catch(() => {});
+                }
+            }
+            logBg(null, `🤝 [COOP_PROXY] Released Chrome proxy ownership via clear() on request from peer ${senderId} (reason=${reason}).`, 'info');
+            sendResponse({ ok: true, released: true, protocol: XPIDER_COOP_PROXY_PROTOCOL, extensionId: selfId });
+        } catch (err) {
+            sendResponse({ ok: false, released: false, error: (err && err.message) || 'RELEASE_FAILED' });
+        }
+    })();
+    return true;
+}
+
+if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessageExternal && typeof chrome.runtime.onMessageExternal.addListener === 'function') {
+    chrome.runtime.onMessageExternal.addListener(handleExternalCooperativeProxyMessage);
 }
 
 if (typeof self !== 'undefined') {
@@ -10551,6 +13108,12 @@ if (typeof self !== 'undefined') {
     self.pauseCampaignOrchestrator = pauseCampaignOrchestrator;
     self.startCampaignOrchestrator = startCampaignOrchestrator;
     self.resumeCampaignOrchestrator = resumeCampaignOrchestrator;
+    self.orchestrateSending = orchestrateSending;
+    self.normalizeUrl = normalizeUrl;
+    self.getTargetSiteDedupeKey = getTargetSiteDedupeKey;
+    self.classifyProxyStateForControl = classifyProxyStateForControl;
+    self.broadcastCooperativeProxyRelease = broadcastCooperativeProxyRelease;
+    self.handleExternalCooperativeProxyMessage = handleExternalCooperativeProxyMessage;
     self.installOwnerTestNetworkGuard = installOwnerTestNetworkGuard;
     self.removeOwnerTestNetworkGuard = removeOwnerTestNetworkGuard;
     self.reconcileOwnerTestNetworkGuardOnBoot = reconcileOwnerTestNetworkGuardOnBoot;

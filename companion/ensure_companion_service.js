@@ -21,7 +21,7 @@ const path = require('path');
 const { spawn, execSync } = require('child_process');
 const crypto = require('crypto');
 
-const EXPECTED_BUILD_ID = 'V7.0.0-RC16-20261031-PROVENANCE-INJECTION-AND-CONTROLS-RESTORE';
+const { COMPANION_BUILD_ID: EXPECTED_BUILD_ID } = require('./privacy-relay-service');
 const REQUIRED_CAPABILITIES = ['verify-plan', 'provision-egress', 'provision-progress', 'recovery-status'];
 
 const COMPANION_DIR = __dirname;
@@ -151,8 +151,11 @@ async function requestShutdown(token) {
 }
 
 function launchCompanionProcess() {
-  const bundledNode = path.join(ROOT_DIR, 'runtime', 'node', 'node.exe');
-  const nodeBinary = fs.existsSync(bundledNode) ? bundledNode : process.execPath;
+  const bundledNodePrimary = path.join(ROOT_DIR, 'runtime', 'node.exe');
+  const bundledNodeLegacy = path.join(ROOT_DIR, 'runtime', 'node', 'node.exe');
+  const nodeBinary = fs.existsSync(bundledNodePrimary)
+    ? bundledNodePrimary
+    : (fs.existsSync(bundledNodeLegacy) ? bundledNodeLegacy : process.execPath);
 
   const child = spawn(nodeBinary, [RELAY_SCRIPT], {
     cwd: ROOT_DIR,
@@ -272,8 +275,11 @@ function ensureWatchdogSupervisor() {
       } catch (_) {}
 
       const watchdogScript = path.join(COMPANION_DIR, 'companion-watchdog.js');
-      const bundledNode = path.join(ROOT_DIR, 'runtime', 'node', 'node.exe');
-      const nodeBin = fs.existsSync(bundledNode) ? bundledNode : (fs.existsSync(process.execPath) ? process.execPath : 'node');
+      const bundledNodePrimary = path.join(ROOT_DIR, 'runtime', 'node.exe');
+      const bundledNodeLegacy = path.join(ROOT_DIR, 'runtime', 'node', 'node.exe');
+      const nodeBin = fs.existsSync(bundledNodePrimary)
+        ? bundledNodePrimary
+        : (fs.existsSync(bundledNodeLegacy) ? bundledNodeLegacy : (fs.existsSync(process.execPath) ? process.execPath : 'node'));
       const child = spawn(nodeBin, [watchdogScript], {
         cwd: ROOT_DIR,
         detached: true,
@@ -309,6 +315,7 @@ async function main() {
     console.warn(`   [STATE_MIGRATION] State migration notice: ${migErr.message}`);
   }
 
+  const forceRestart = Array.isArray(process.argv) && process.argv.includes('--force-restart');
   const health = await probeHealth(1500);
 
   if (health.ok && health.data && health.data.service === 'XPIDER Privacy Relay') {
@@ -320,7 +327,7 @@ async function main() {
     const currentToken = getControlToken();
     const authStatus = await probeAuthenticatedStatus(currentToken, 1500);
 
-    if (hasRequiredCaps && isCurrentBuild && isCurrentRoot && currentToken && authStatus.ok) {
+    if (!forceRestart && hasRequiredCaps && isCurrentBuild && isCurrentRoot && currentToken && authStatus.ok) {
       console.log(`   [OK] Privacy Relay Companion is ALREADY RUNNING and verified current and authenticated (Build: ${d.companionBuildId}, PID: ${d.pid || 'unknown'}).`);
       if (d.recovery && d.recovery.recoveryRequired) {
         console.warn(`   [RECOVERY_ALERT] Incomplete private-egress transaction found in journal (${d.recovery.transactionTag}, stage: ${d.recovery.stage}). Cleanup/recovery required.`);
@@ -329,7 +336,9 @@ async function main() {
       process.exit(0);
     }
 
-    if (isCurrentBuild && isCurrentRoot && currentToken && authStatus.statusCode === 401) {
+    if (forceRestart) {
+      console.log(`   [FORCE_RESTART] Reloading Privacy Relay Companion (PID ${d.pid || 'unknown'}) so freshly installed config & DPAPI credentials take effect...`);
+    } else if (isCurrentBuild && isCurrentRoot && currentToken && authStatus.statusCode === 401) {
       console.log(`   [TOKEN_DESYNC] Running companion (PID ${d.pid || 'unknown'}) rejected package .control_token (HTTP 401).`);
       console.log(`   [TOKEN_DESYNC] Restarting local companion to synchronize in-memory control token with package state...`);
     } else {
@@ -393,6 +402,22 @@ async function main() {
     console.error('   [FATAL] Privacy Relay Companion failed to start and verify capabilities and authenticated status within 9 seconds.');
     process.exit(1);
   }
+
+  // [RC38] Wait briefly (up to 8s) for independent Layer-2 Decodo startup probe to reach relayReady=true
+  try {
+    for (let w = 0; w < 10; w++) {
+      const h = await probeHealth(1000);
+      if (h.ok && h.data) {
+        if (h.data.relayReady) {
+          const rp = h.data.residentialProxy || {};
+          console.log(`   [OK] Privacy Relay egress verified READY (ip=${rp.observedIpMasked || 'verified'}, port=${rp.activePort || 'default'}, authMode=${h.data.residentialAuthMode || 'NONE'}).`);
+          break;
+        }
+        if (!h.data.residentialProxySelected) break;
+      }
+      await new Promise(r => setTimeout(r, 800));
+    }
+  } catch (_) {}
 
   // [RC3.18 / Post-Rotation Hardening] Ensure background supervisor watchdog is active from canonical root
   ensureWatchdogSupervisor();

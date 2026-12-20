@@ -134,8 +134,19 @@ function detectImageSignature(buf) {
   return null;
 }
 
-function defaultHttpsRequest({ url, method = 'GET', headers = {}, body = null, timeoutMs = 10000 } = {}) {
+function defaultHttpsRequest({ url, method = 'GET', headers = {}, body = null, timeoutMs = 15000 } = {}) {
   return new Promise((resolve) => {
+    let settled = false;
+    let deadlineTimer = null;
+    const finish = (out) => {
+      if (settled) return;
+      settled = true;
+      if (deadlineTimer) {
+        clearTimeout(deadlineTimer);
+        deadlineTimer = null;
+      }
+      resolve(out);
+    };
     let payloadBuf = null;
     const reqHeaders = { ...headers };
     if (body !== null && body !== undefined) {
@@ -152,15 +163,22 @@ function defaultHttpsRequest({ url, method = 'GET', headers = {}, body = null, t
         chunks.push(c);
       });
       res.on('end', () => {
-        if (tooLarge) return resolve({ statusCode: 502, headers: res.headers, bodyBuffer: Buffer.alloc(0), json: null, error: 'RESPONSE_TOO_LARGE' });
+        if (tooLarge) return finish({ statusCode: 502, headers: res.headers, bodyBuffer: Buffer.alloc(0), json: null, error: 'RESPONSE_TOO_LARGE' });
         const bodyBuffer = Buffer.concat(chunks);
         let json = null;
         try { json = JSON.parse(bodyBuffer.toString('utf8')); } catch (_) {}
-        resolve({ statusCode: res.statusCode, headers: res.headers, bodyBuffer, json, error: null });
+        finish({ statusCode: res.statusCode, headers: res.headers, bodyBuffer, json, error: null });
       });
     });
-    req.on('timeout', () => { req.destroy(); resolve({ statusCode: 0, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: 'TIMEOUT' }); });
-    req.on('error', (err) => resolve({ statusCode: 0, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: err.code || err.message || 'NETWORK_ERROR' }));
+    deadlineTimer = setTimeout(() => {
+      try { req.destroy(); } catch (_) {}
+      finish({ statusCode: 0, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: 'TIMEOUT' });
+    }, Math.max(1000, Number(timeoutMs) || 15000));
+    req.on('timeout', () => {
+      try { req.destroy(); } catch (_) {}
+      finish({ statusCode: 0, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: 'TIMEOUT' });
+    });
+    req.on('error', (err) => finish({ statusCode: 0, headers: {}, bodyBuffer: Buffer.alloc(0), json: null, error: err.code || err.message || 'NETWORK_ERROR' }));
     if (payloadBuf !== null) req.write(payloadBuf);
     req.end();
   });
@@ -318,7 +336,11 @@ class EmailImageHostManager {
     const ssrf = await assertPublicHttpsTarget(parsed, this.trustedTestMode);
     if (!ssrf.ok) return { ok: false, statusCode: 400, reason: ssrf.reason, message: ssrf.message };
 
-    const resp = await this.httpRequest({ url: parsed.href, method: 'GET', headers: { 'Accept': 'image/*' }, timeoutMs: 8000 });
+    let resp = await this.httpRequest({ url: parsed.href, method: 'GET', headers: { 'Accept': 'image/*' }, timeoutMs: 15000 });
+    if (!this.trustedTestMode && (resp.error === 'TIMEOUT' || resp.statusCode === 404)) {
+      await new Promise(r => setTimeout(r, 1200));
+      resp = await this.httpRequest({ url: parsed.href, method: 'GET', headers: { 'Accept': 'image/*' }, timeoutMs: 15000 });
+    }
     if (resp.error === 'TIMEOUT') return { ok: false, statusCode: 504, reason: 'PUBLIC_FETCH_TIMEOUT', message: '업로드된 공개 URL 확인 시간이 초과되었습니다.' };
     if (resp.error || resp.statusCode < 200 || resp.statusCode >= 300) {
       return {
@@ -385,7 +407,7 @@ class EmailImageHostManager {
         url: `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}`,
         method: 'GET',
         headers: { 'Authorization': `Bearer ${cfg.token}`, 'User-Agent': 'XPIDER-Email-Studio/7.0', 'Accept': 'application/vnd.github+json' },
-        timeoutMs: 8000
+        timeoutMs: 15000
       });
       if (repoInfo.error || repoInfo.statusCode < 200 || repoInfo.statusCode >= 300 || !repoInfo.json) {
         const statusCode = repoInfo.statusCode === 401 || repoInfo.statusCode === 403 ? repoInfo.statusCode : (repoInfo.error === 'TIMEOUT' ? 504 : 502);
@@ -403,7 +425,7 @@ class EmailImageHostManager {
         method: 'PUT',
         headers: ghHeaders,
         body: { message: `chore(email-assets): upload ${safeName}`, content: buf.toString('base64'), branch: targetBranch },
-        timeoutMs: 12000
+        timeoutMs: 45000
       });
       // Handle empty repository (size === 0, no initial commit / branch ref yet): retry without branch so GitHub initializes default branch
       if ((putRes.statusCode === 404 || putRes.statusCode === 409) && Number(repoInfo.json.size) === 0) {
@@ -412,11 +434,11 @@ class EmailImageHostManager {
           method: 'PUT',
           headers: ghHeaders,
           body: { message: `chore(email-assets): initialize repo and upload ${safeName}`, content: buf.toString('base64') },
-          timeoutMs: 12000
+          timeoutMs: 45000
         });
       }
       if (putRes.error || putRes.statusCode < 200 || putRes.statusCode >= 300) {
-        return { ok: false, statusCode: putRes.statusCode || 502, status: 'ERROR', reason: putRes.statusCode === 401 || putRes.statusCode === 403 ? 'HOST_AUTH_FAILED' : 'UPLOAD_FAILED', message: `GitHub 업로드 실패 (HTTP ${putRes.statusCode || putRes.error}).` };
+        return { ok: false, statusCode: putRes.statusCode || (putRes.error === 'TIMEOUT' ? 504 : 502), status: 'ERROR', reason: putRes.statusCode === 401 || putRes.statusCode === 403 ? 'HOST_AUTH_FAILED' : (putRes.error === 'TIMEOUT' ? 'UPLOAD_TIMEOUT' : 'UPLOAD_FAILED'), message: `GitHub 업로드 실패 (HTTP ${putRes.statusCode || putRes.error}).` };
       }
       const effectiveBranch = (putRes.json && putRes.json.commit && putRes.json.content && targetBranch) || targetBranch;
       publicUrl = `https://raw.githubusercontent.com/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/${encodeURIComponent(effectiveBranch)}/${relPath}`;
@@ -431,7 +453,7 @@ class EmailImageHostManager {
         method: 'PUT',
         headers: { 'Authorization': `Bearer ${cfg.token}`, 'Content-Type': sig.mimeType },
         body: buf,
-        timeoutMs: 12000
+        timeoutMs: 45000
       });
       if (putRes.error || putRes.statusCode < 200 || putRes.statusCode >= 300) {
         return { ok: false, statusCode: putRes.statusCode || 502, status: 'ERROR', reason: putRes.statusCode === 401 || putRes.statusCode === 403 ? 'HOST_AUTH_FAILED' : 'UPLOAD_FAILED', message: `이미지 호스팅 업로드 실패 (HTTP ${putRes.statusCode || putRes.error}).` };
@@ -450,6 +472,7 @@ class EmailImageHostManager {
       status: 'REMOTE_READY',
       provider: cfg.provider,
       publicUrl,
+      relPath,
       verifiedAnonymousGet: true,
       mimeType: pubCheck.mimeType || sig.mimeType,
       width: pubCheck.width || sig.width,
@@ -460,10 +483,456 @@ class EmailImageHostManager {
     this.uploadCache.set(cacheKey, finalOut);
     return finalOut;
   }
+
+  _invalidateCacheForPublicUrl(publicUrl, fallbackUrl = '') {
+    const targets = new Set([String(publicUrl || '').trim(), String(fallbackUrl || '').trim()].filter(Boolean));
+    if (targets.size === 0) return 0;
+    let removed = 0;
+    for (const [k, v] of this.uploadCache.entries()) {
+      if (v && v.publicUrl && targets.has(String(v.publicUrl).trim())) {
+        this.uploadCache.delete(k);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  parseManagedImageTarget(payload = {}, cfg = null) {
+    if (!cfg || typeof cfg !== 'object') {
+      return { ok: false, statusCode: 503, status: 'CONFIG_REQUIRED', reason: 'CONFIG_REQUIRED', message: '공개 이미지 호스팅 설정이 없습니다.' };
+    }
+    const cleanPrefix = typeof cfg.pathPrefix === 'string'
+      ? cfg.pathPrefix.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/{2,}/g, '/')
+      : 'images';
+    const targetBranch = String(cfg.branch || 'main').trim() || 'main';
+    const rawRel = typeof payload.relPath === 'string' ? payload.relPath.trim() : '';
+    const rawUrl = typeof payload.publicUrl === 'string' ? payload.publicUrl.trim() : '';
+
+    let candidateRel = '';
+    if (rawRel) {
+      if (rawRel.includes('\\') || rawRel.includes('..') || rawRel.startsWith('/') || /[\s?#\0]/.test(rawRel)) {
+        return { ok: false, statusCode: 400, status: 'BLOCKED', reason: 'INVALID_REMOTE_IMAGE_TARGET', message: '허용되지 않는 원격 이미지 경로 형식입니다.' };
+      }
+      candidateRel = rawRel.replace(/\/{2,}/g, '/');
+    } else if (rawUrl) {
+      let u;
+      try { u = new URL(rawUrl); } catch (_) {
+        return { ok: false, statusCode: 400, status: 'BLOCKED', reason: 'INVALID_REMOTE_IMAGE_TARGET', message: '유효한 https:// 원격 이미지 URL이 아닙니다.' };
+      }
+      if (u.protocol !== 'https:' || u.search || u.hash) {
+        return { ok: false, statusCode: 400, status: 'BLOCKED', reason: 'INVALID_REMOTE_IMAGE_TARGET', message: '현재 호스팅에 업로드된 순수 https:// 이미지 URL만 삭제할 수 있습니다.' };
+      }
+      if (cfg.provider === 'GITHUB_PUBLIC_REPO') {
+        const host = u.hostname.toLowerCase();
+        const segs = u.pathname.split('/').filter(Boolean).map((s) => {
+          try { return decodeURIComponent(s); } catch (_) { return ''; }
+        });
+        if (segs.some(s => !s)) {
+          return { ok: false, statusCode: 400, status: 'BLOCKED', reason: 'INVALID_REMOTE_IMAGE_TARGET', message: '잘못된 GitHub 이미지 URL 경로입니다.' };
+        }
+        const expectedOwner = String(cfg.owner || '').toLowerCase();
+        const expectedRepo = String(cfg.repo || '').toLowerCase();
+        const branchSegs = targetBranch.split('/').filter(Boolean);
+        let relSegs = null;
+        if (host === 'raw.githubusercontent.com' && segs.length > 2 + branchSegs.length) {
+          if (segs[0].toLowerCase() === expectedOwner && segs[1].toLowerCase() === expectedRepo) {
+            const matchesBranch = branchSegs.every((b, idx) => segs[2 + idx] === b);
+            if (matchesBranch) {
+              relSegs = segs.slice(2 + branchSegs.length);
+            } else if (segs[2] === 'refs' && segs[3] === 'heads' && segs.length > 4 + branchSegs.length && branchSegs.every((b, idx) => segs[4 + idx] === b)) {
+              relSegs = segs.slice(4 + branchSegs.length);
+            }
+          }
+        } else if (host === 'github.com' && segs.length > 3 + branchSegs.length && segs[2] === 'blob') {
+          if (segs[0].toLowerCase() === expectedOwner && segs[1].toLowerCase() === expectedRepo && branchSegs.every((b, idx) => segs[3 + idx] === b)) {
+            relSegs = segs.slice(3 + branchSegs.length);
+          }
+        }
+        if (!relSegs || relSegs.length === 0) {
+          return {
+            ok: false,
+            statusCode: 400,
+            status: 'BLOCKED',
+            reason: 'INVALID_REMOTE_IMAGE_TARGET',
+            message: `현재 설정된 GitHub 저장소(${cfg.owner}/${cfg.repo}@${targetBranch})에 속한 이미지 URL만 삭제할 수 있습니다.`
+          };
+        }
+        candidateRel = relSegs.join('/');
+      } else if (cfg.provider === 'CUSTOM_HTTPS_PUT') {
+        let base;
+        try { base = new URL(cfg.publicBaseUrl); } catch (_) {
+          return { ok: false, statusCode: 400, status: 'BLOCKED', reason: 'INVALID_REMOTE_IMAGE_TARGET', message: '호스팅 공개 기본 URL 설정이 유효하지 않습니다.' };
+        }
+        const basePrefix = base.pathname.replace(/\/+$/, '') + '/';
+        if (u.origin.toLowerCase() !== base.origin.toLowerCase() || !u.pathname.startsWith(basePrefix)) {
+          return {
+            ok: false,
+            statusCode: 400,
+            status: 'BLOCKED',
+            reason: 'INVALID_REMOTE_IMAGE_TARGET',
+            message: `현재 설정된 호스트(${cfg.publicBaseUrl}) 하위 이미지 URL만 삭제할 수 있습니다.`
+          };
+        }
+        const tail = u.pathname.slice(basePrefix.length);
+        try {
+          candidateRel = tail.split('/').filter(Boolean).map(s => decodeURIComponent(s)).join('/');
+        } catch (_) {
+          return { ok: false, statusCode: 400, status: 'BLOCKED', reason: 'INVALID_REMOTE_IMAGE_TARGET', message: '잘못된 원격 이미지 URL 인코딩입니다.' };
+        }
+      } else {
+        return { ok: false, statusCode: 400, status: 'BLOCKED', reason: 'UNSUPPORTED_PROVIDER', message: '지원되지 않는 호스팅 공급자입니다.' };
+      }
+    } else {
+      return { ok: false, statusCode: 400, status: 'BLOCKED', reason: 'REMOTE_IMAGE_TARGET_REQUIRED', message: '삭제할 원격 이미지 URL 또는 경로를 지정하세요.' };
+    }
+
+    const parts = candidateRel.split('/').filter(Boolean);
+    if (parts.length === 0 || parts.some(p => p === '.' || p === '..' || !/^[A-Za-z0-9_.-]+$/.test(p))) {
+      return { ok: false, statusCode: 400, status: 'BLOCKED', reason: 'INVALID_REMOTE_IMAGE_TARGET', message: '허용되지 않는 경로 문자가 포함되어 차단되었습니다.' };
+    }
+    const normRel = parts.join('/');
+    const basename = parts[parts.length - 1];
+    if (!/\.(png|jpe?g|webp|gif)$/i.test(basename)) {
+      return { ok: false, statusCode: 400, status: 'BLOCKED', reason: 'INVALID_REMOTE_IMAGE_TARGET', message: '이미지 파일(.png, .jpg, .jpeg, .webp, .gif)만 원격 삭제할 수 있습니다.' };
+    }
+    if (cleanPrefix && !normRel.startsWith(`${cleanPrefix}/`)) {
+      return {
+        ok: false,
+        statusCode: 400,
+        status: 'BLOCKED',
+        reason: 'INVALID_REMOTE_IMAGE_TARGET',
+        message: `설정된 이미지 폴더(${cleanPrefix}/) 외부의 파일은 보호를 위해 삭제할 수 없습니다.`
+      };
+    }
+
+    const canonicalPublicUrl = cfg.provider === 'GITHUB_PUBLIC_REPO'
+      ? `https://raw.githubusercontent.com/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/${targetBranch.split('/').map(encodeURIComponent).join('/')}/${normRel}`
+      : `${cfg.publicBaseUrl}/${normRel}`;
+
+    return { ok: true, relPath: normRel, basename, publicUrl: canonicalPublicUrl };
+  }
+
+  async listUploadedImages(options = {}) {
+    const loaded = this.loadConfig();
+    if (!loaded.ok) {
+      return {
+        ok: false,
+        statusCode: 503,
+        status: 'CONFIG_REQUIRED',
+        reason: 'CONFIG_REQUIRED',
+        listSupported: false,
+        items: [],
+        message: '공개 이미지 호스팅 설정이 없습니다. [🔑 공개 이미지 호스팅 설정]에서 먼저 호스팅을 등록하세요.'
+      };
+    }
+    const cfg = loaded.config;
+    const statusMeta = this.getStatus();
+    const limit = Math.max(1, Math.min(100, Number(options.limit) || 60));
+
+    if (cfg.provider === 'CUSTOM_HTTPS_PUT') {
+      return {
+        ok: true,
+        statusCode: 200,
+        status: 'LIST_UNSUPPORTED',
+        provider: cfg.provider,
+        destinationLabel: statusMeta.destinationLabel,
+        listSupported: false,
+        totalCount: 0,
+        items: [],
+        message: '커스텀 HTTPS PUT 호스트는 원격 목록 조회를 지원하지 않습니다. 현재 삽입된 이미지 URL로 [☁️ 원격 이미지 삭제]를 직접 사용할 수 있습니다.'
+      };
+    }
+    if (cfg.provider !== 'GITHUB_PUBLIC_REPO') {
+      return { ok: false, statusCode: 400, status: 'BLOCKED', reason: 'UNSUPPORTED_PROVIDER', listSupported: false, items: [], message: '지원되지 않는 호스팅 공급자입니다.' };
+    }
+
+    const targetBranch = String(cfg.branch || 'main').trim() || 'main';
+    const cleanPrefix = typeof cfg.pathPrefix === 'string'
+      ? cfg.pathPrefix.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/{2,}/g, '/')
+      : 'images';
+    const ghHeaders = {
+      'Authorization': `Bearer ${cfg.token}`,
+      'User-Agent': 'XPIDER-Email-Studio/7.0',
+      'Accept': 'application/vnd.github+json'
+    };
+    const buildContentsUrl = (relDir) => {
+      const enc = relDir ? '/' + relDir.split('/').map(encodeURIComponent).join('/') : '';
+      return `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents${enc}?ref=${encodeURIComponent(targetBranch)}`;
+    };
+    const buildRawUrl = (relFilePath) =>
+      `https://raw.githubusercontent.com/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/${targetBranch.split('/').map(encodeURIComponent).join('/')}/${relFilePath}`;
+
+    const rootRes = await this.httpRequest({ url: buildContentsUrl(cleanPrefix), method: 'GET', headers: ghHeaders, timeoutMs: 15000 });
+    if (rootRes.statusCode === 404) {
+      return {
+        ok: true,
+        statusCode: 200,
+        status: 'EMPTY',
+        provider: cfg.provider,
+        destinationLabel: statusMeta.destinationLabel,
+        listSupported: true,
+        totalCount: 0,
+        scannedFolders: 0,
+        items: [],
+        message: '아직 원격 호스팅 폴더에 업로드된 이미지가 없습니다.'
+      };
+    }
+    if (rootRes.error || rootRes.statusCode < 200 || rootRes.statusCode >= 300) {
+      const statusCode = rootRes.statusCode === 401 || rootRes.statusCode === 403 ? rootRes.statusCode : (rootRes.error === 'TIMEOUT' ? 504 : 502);
+      const reason = rootRes.statusCode === 401 || rootRes.statusCode === 403 ? 'HOST_AUTH_FAILED' : (rootRes.error === 'TIMEOUT' ? 'LIST_TIMEOUT' : 'LIST_FAILED');
+      return {
+        ok: false,
+        statusCode,
+        status: 'ERROR',
+        reason,
+        listSupported: true,
+        items: [],
+        message: `GitHub 원격 이미지 목록 조회 실패 (HTTP ${rootRes.statusCode || rootRes.error}).`
+      };
+    }
+
+    const rootEntries = Array.isArray(rootRes.json) ? rootRes.json : [];
+    const items = [];
+    const dirs = [];
+    for (const entry of rootEntries) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (entry.type === 'file' && /\.(png|jpe?g|webp|gif)$/i.test(String(entry.name || '')) && entry.path) {
+        items.push({
+          name: String(entry.name),
+          path: String(entry.path),
+          sha: String(entry.sha || ''),
+          sizeBytes: Number(entry.size) || 0,
+          dateFolder: '',
+          publicUrl: buildRawUrl(String(entry.path))
+        });
+      } else if (entry.type === 'dir' && entry.path) {
+        dirs.push({ name: String(entry.name || ''), path: String(entry.path) });
+      }
+    }
+
+    dirs.sort((a, b) => b.name.localeCompare(a.name));
+    const maxFoldersToScan = 10;
+    let scannedFolders = 0;
+    for (const dir of dirs.slice(0, maxFoldersToScan)) {
+      if (items.length >= limit) break;
+      scannedFolders++;
+      const subRes = await this.httpRequest({ url: buildContentsUrl(dir.path), method: 'GET', headers: ghHeaders, timeoutMs: 12000 });
+      if (!subRes || subRes.error || subRes.statusCode < 200 || subRes.statusCode >= 300 || !Array.isArray(subRes.json)) {
+        continue;
+      }
+      for (const entry of subRes.json) {
+        if (items.length >= limit) break;
+        if (!entry || entry.type !== 'file' || !entry.path) continue;
+        if (!/\.(png|jpe?g|webp|gif)$/i.test(String(entry.name || ''))) continue;
+        items.push({
+          name: String(entry.name),
+          path: String(entry.path),
+          sha: String(entry.sha || ''),
+          sizeBytes: Number(entry.size) || 0,
+          dateFolder: dir.name,
+          publicUrl: buildRawUrl(String(entry.path))
+        });
+      }
+    }
+
+    items.sort((a, b) => {
+      const dCmp = String(b.dateFolder || '').localeCompare(String(a.dateFolder || ''));
+      if (dCmp !== 0) return dCmp;
+      return String(b.name || '').localeCompare(String(a.name || ''));
+    });
+
+    const trimmed = items.slice(0, limit);
+    return {
+      ok: true,
+      statusCode: 200,
+      status: trimmed.length > 0 ? 'LISTED' : 'EMPTY',
+      provider: cfg.provider,
+      destinationLabel: statusMeta.destinationLabel,
+      listSupported: true,
+      totalCount: trimmed.length,
+      scannedFolders,
+      items: trimmed,
+      message: trimmed.length > 0
+        ? `원격 호스팅에서 업로드 이미지 ${trimmed.length}건을 불러왔습니다.`
+        : '업로드된 원격 이미지가 없습니다.'
+    };
+  }
+
+  async deleteUploadedImage(payload = {}) {
+    if (payload.confirmRemoteDelete !== true) {
+      return {
+        ok: false,
+        statusCode: 400,
+        status: 'BLOCKED',
+        reason: 'REMOTE_IMAGE_DELETE_CONFIRMATION_REQUIRED',
+        message: '원격 호스팅 이미지를 삭제하려면 명시적 삭제 확인(confirmRemoteDelete: true)이 필요합니다.'
+      };
+    }
+    const loaded = this.loadConfig();
+    if (!loaded.ok) {
+      return {
+        ok: false,
+        statusCode: 503,
+        status: 'CONFIG_REQUIRED',
+        reason: 'CONFIG_REQUIRED',
+        message: '공개 이미지 호스팅 설정이 없습니다. 먼저 호스팅 설정을 등록하세요.'
+      };
+    }
+    const cfg = loaded.config;
+    const target = this.parseManagedImageTarget(payload, cfg);
+    if (!target.ok) return target;
+
+    if (cfg.provider === 'GITHUB_PUBLIC_REPO') {
+      const targetBranch = String(cfg.branch || 'main').trim() || 'main';
+      const encRel = target.relPath.split('/').map(encodeURIComponent).join('/');
+      const contentsUrl = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${encRel}`;
+      const ghHeaders = {
+        'Authorization': `Bearer ${cfg.token}`,
+        'User-Agent': 'XPIDER-Email-Studio/7.0',
+        'Accept': 'application/vnd.github+json',
+        'Content-Type': 'application/json'
+      };
+
+      let fileSha = (typeof payload.sha === 'string' && /^[a-f0-9]{40}$/i.test(payload.sha.trim())) ? payload.sha.trim() : '';
+      if (!fileSha) {
+        const lookupRes = await this.httpRequest({
+          url: `${contentsUrl}?ref=${encodeURIComponent(targetBranch)}`,
+          method: 'GET',
+          headers: ghHeaders,
+          timeoutMs: 15000
+        });
+        if (lookupRes.statusCode === 404) {
+          this._invalidateCacheForPublicUrl(target.publicUrl, payload.publicUrl);
+          return {
+            ok: false,
+            statusCode: 404,
+            status: 'NOT_FOUND',
+            reason: 'REMOTE_IMAGE_NOT_FOUND',
+            relPath: target.relPath,
+            publicUrl: target.publicUrl,
+            message: `원격 저장소에서 이미지(${target.basename})를 찾을 수 없습니다 (이미 삭제되었거나 브랜치/경로가 다릅니다).`
+          };
+        }
+        if (lookupRes.error || lookupRes.statusCode < 200 || lookupRes.statusCode >= 300 || !lookupRes.json || !lookupRes.json.sha) {
+          const statusCode = lookupRes.statusCode === 401 || lookupRes.statusCode === 403 ? lookupRes.statusCode : (lookupRes.error === 'TIMEOUT' ? 504 : 502);
+          const reason = lookupRes.statusCode === 401 || lookupRes.statusCode === 403 ? 'HOST_AUTH_FAILED' : (lookupRes.error === 'TIMEOUT' ? 'DELETE_TIMEOUT' : 'REMOTE_IMAGE_LOOKUP_FAILED');
+          return {
+            ok: false,
+            statusCode,
+            status: 'ERROR',
+            reason,
+            message: `원격 이미지 메타데이터(SHA) 확인 실패 (HTTP ${lookupRes.statusCode || lookupRes.error}).`
+          };
+        }
+        fileSha = String(lookupRes.json.sha);
+      }
+
+      const delRes = await this.httpRequest({
+        url: contentsUrl,
+        method: 'DELETE',
+        headers: ghHeaders,
+        body: {
+          message: `chore(email-assets): delete ${target.basename}`,
+          sha: fileSha,
+          branch: targetBranch
+        },
+        timeoutMs: 30000
+      });
+      if (delRes.statusCode === 404) {
+        this._invalidateCacheForPublicUrl(target.publicUrl, payload.publicUrl);
+        return {
+          ok: false,
+          statusCode: 404,
+          status: 'NOT_FOUND',
+          reason: 'REMOTE_IMAGE_NOT_FOUND',
+          relPath: target.relPath,
+          publicUrl: target.publicUrl,
+          message: `원격 저장소에서 이미지(${target.basename})가 이미 삭제되었습니다.`
+        };
+      }
+      if (delRes.error || delRes.statusCode < 200 || delRes.statusCode >= 300) {
+        const statusCode = delRes.statusCode || (delRes.error === 'TIMEOUT' ? 504 : 502);
+        const reason = delRes.statusCode === 401 || delRes.statusCode === 403
+          ? 'HOST_AUTH_FAILED'
+          : (delRes.statusCode === 409 ? 'REMOTE_IMAGE_CONFLICT' : (delRes.error === 'TIMEOUT' ? 'DELETE_TIMEOUT' : 'REMOTE_IMAGE_DELETE_FAILED'));
+        return {
+          ok: false,
+          statusCode,
+          status: 'ERROR',
+          reason,
+          message: `GitHub 원격 이미지 삭제 실패 (HTTP ${delRes.statusCode || delRes.error}).`
+        };
+      }
+
+      const cacheCleared = this._invalidateCacheForPublicUrl(target.publicUrl, payload.publicUrl);
+      return {
+        ok: true,
+        statusCode: 200,
+        status: 'DELETED',
+        provider: cfg.provider,
+        relPath: target.relPath,
+        publicUrl: target.publicUrl,
+        cacheCleared,
+        commitSha: (delRes.json && delRes.json.commit && delRes.json.commit.sha) || null,
+        message: `원격 이미지(${target.basename})를 GitHub 저장소에서 영구 삭제했습니다. (CDN 캐시 반영까지 잠시 걸릴 수 있으며, 기존 발송 이메일에서는 이미지가 표시되지 않습니다.)`
+      };
+    }
+
+    if (cfg.provider === 'CUSTOM_HTTPS_PUT') {
+      const targetDelUrl = `${cfg.uploadEndpoint}/${target.relPath}`;
+      const ssrfDel = await assertPublicHttpsTarget(new URL(targetDelUrl), this.trustedTestMode);
+      if (!ssrfDel.ok) {
+        return { ok: false, statusCode: 400, status: 'BLOCKED', reason: ssrfDel.reason, message: ssrfDel.message };
+      }
+      const delRes = await this.httpRequest({
+        url: targetDelUrl,
+        method: 'DELETE',
+        headers: { 'Authorization': `Bearer ${cfg.token}` },
+        timeoutMs: 30000
+      });
+      if (delRes.statusCode === 404) {
+        this._invalidateCacheForPublicUrl(target.publicUrl, payload.publicUrl);
+        return {
+          ok: false,
+          statusCode: 404,
+          status: 'NOT_FOUND',
+          reason: 'REMOTE_IMAGE_NOT_FOUND',
+          relPath: target.relPath,
+          publicUrl: target.publicUrl,
+          message: `원격 호스트에서 이미지(${target.basename})를 찾을 수 없습니다.`
+        };
+      }
+      if (delRes.error || delRes.statusCode < 200 || delRes.statusCode >= 300) {
+        const statusCode = delRes.statusCode || (delRes.error === 'TIMEOUT' ? 504 : 502);
+        const reason = delRes.statusCode === 401 || delRes.statusCode === 403 ? 'HOST_AUTH_FAILED' : (delRes.error === 'TIMEOUT' ? 'DELETE_TIMEOUT' : 'REMOTE_IMAGE_DELETE_FAILED');
+        return {
+          ok: false,
+          statusCode,
+          status: 'ERROR',
+          reason,
+          message: `HTTPS 호스트 원격 이미지 삭제 실패 (HTTP ${delRes.statusCode || delRes.error}).`
+        };
+      }
+      const cacheCleared = this._invalidateCacheForPublicUrl(target.publicUrl, payload.publicUrl);
+      return {
+        ok: true,
+        statusCode: 200,
+        status: 'DELETED',
+        provider: cfg.provider,
+        relPath: target.relPath,
+        publicUrl: target.publicUrl,
+        cacheCleared,
+        message: `원격 이미지(${target.basename})를 HTTPS 호스트에서 삭제했습니다.`
+      };
+    }
+
+    return { ok: false, statusCode: 400, status: 'BLOCKED', reason: 'UNSUPPORTED_PROVIDER', message: '지원되지 않는 호스팅 공급자입니다.' };
+  }
 }
 
 module.exports = {
   MAX_IMAGE_BYTES,
   detectImageSignature,
+  assertPublicHttpsTarget,
   EmailImageHostManager
 };
