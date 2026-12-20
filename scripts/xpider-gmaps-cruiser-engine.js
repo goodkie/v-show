@@ -94,6 +94,13 @@
   }
 
   function parseMapCoordsFromUrl(urlStr) {
+    const geo = (typeof globalThis !== 'undefined' && globalThis.XpiderCruiserGeoNav) ||
+      (typeof window !== 'undefined' && window.XpiderCruiserGeoNav) || null;
+    if (geo && typeof geo.parseGeoCoordsFromUrl === 'function') {
+      const vh = (typeof window !== 'undefined' && Number(window.innerHeight)) ? Number(window.innerHeight) : 700;
+      const vw = (typeof window !== 'undefined' && Number(window.innerWidth)) ? Number(window.innerWidth) : 900;
+      return geo.parseGeoCoordsFromUrl(urlStr, { viewportHeightPx: vh, viewportWidthPx: vw });
+    }
     const m = String(urlStr || '').match(/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(\d+(?:\.\d+)?)z/);
     if (!m) return null;
     return { lat: parseFloat(m[1]), lng: parseFloat(m[2]), zoom: parseFloat(m[3]) };
@@ -1370,7 +1377,81 @@
       return decision;
     };
 
-    // Listen for Side Panel [▶ 탐색 재개] command (chrome.runtime + XPIDER bridge)
+    // Listen for Side Panel [▶ 탐색 재개] and [RC62] live slider updateCruiserConfig commands (chrome.runtime + XPIDER bridge)
+    const getGeoNav = () => (typeof globalThis !== 'undefined' && globalThis.XpiderCruiserGeoNav) ||
+      (typeof window !== 'undefined' && window.XpiderCruiserGeoNav) || null;
+
+    cruiser._refreshSpeedTimings = function () {
+      const geo = getGeoNav();
+      this.speedTimings = (geo && typeof geo.computeSpeedTimings === 'function')
+        ? geo.computeSpeedTimings(this.speedMult)
+        : {
+          speedMult: Math.max(0.1, Math.min(3.0, Number(this.speedMult) || 0.3)),
+          sectorDelayMs: Math.round(Math.max(800, Math.min(25000, 4000 / Math.max(0.1, Number(this.speedMult) || 0.3)))),
+          emptyDelayMs: Math.round(Math.max(450, Math.min(7000, 1200 / Math.max(0.1, Number(this.speedMult) || 0.3)))),
+          escapeStepDelayMs: Math.round(Math.max(250, Math.min(2500, 550 / Math.max(0.1, Number(this.speedMult) || 0.3)))),
+          escapeSouthDelayMs: Math.round(Math.max(350, Math.min(3000, 750 / Math.max(0.1, Number(this.speedMult) || 0.3)))),
+          postMoveSettleMs: Math.round(Math.max(450, Math.min(2800, 900 / Math.max(0.1, Number(this.speedMult) || 0.3))))
+        };
+      return this.speedTimings;
+    };
+
+    cruiser._delay = function () {
+      const t = this._refreshSpeedTimings();
+      return t.sectorDelayMs;
+    };
+
+    cruiser.applyLiveConfig = function (cfg = {}) {
+      const geo = getGeoNav();
+      if (cfg.range !== undefined && Number.isFinite(Number(cfg.range))) {
+        this.range = Math.max(1, Math.min(500, Number(cfg.range)));
+      }
+      if (cfg.stepSize !== undefined && Number.isFinite(Number(cfg.stepSize))) {
+        this.stepSize = Math.max(0.5, Math.min(30, Number(cfg.stepSize)));
+      }
+      if (cfg.speedMult !== undefined && Number.isFinite(Number(cfg.speedMult))) {
+        this.speedMult = Math.max(0.1, Math.min(3.0, Number(cfg.speedMult)));
+      }
+      if (cfg.emptySkipThreshold !== undefined) {
+        const newK = clampSkipThreshold(cfg.emptySkipThreshold);
+        if (newK !== this.emptySkipThreshold) {
+          this.emptySkipThreshold = newK;
+          const obsApi = getObstacleApi();
+          if (obsApi && typeof obsApi.createObstacleEscapeController === 'function') {
+            this.obstacleCtrl = obsApi.createObstacleEscapeController({
+              emptySkipThreshold: newK,
+              sameDirMoves: newK,
+              nextLineMoves: newK,
+              maxCycles: 3
+            });
+          }
+        }
+      }
+      this._refreshSpeedTimings();
+      if (geo && this.originCoords) {
+        this.geoBounds = geo.createGeoBounds(this.originCoords, this.range, this.stepSize);
+      }
+      this.scanline = createScanlineController({
+        emptySkipThreshold: this.emptySkipThreshold,
+        stepSizeMiles: this.stepSize,
+        rangeMiles: Math.max(this.stepSize, this.range)
+      });
+      diagLog('CRUISER', 'CRUISER_CONFIG_LIVE_UPDATED', {
+        range: this.range,
+        stepSize: this.stepSize,
+        speedMult: this.speedMult,
+        emptySkipThreshold: this.emptySkipThreshold,
+        sectorDelayMs: this.speedTimings.sectorDelayMs,
+        emptyDelayMs: this.speedTimings.emptyDelayMs
+      });
+      return {
+        range: this.range,
+        stepSize: this.stepSize,
+        speedMult: this.speedMult,
+        emptySkipThreshold: this.emptySkipThreshold
+      };
+    };
+
     if (!cruiser._rc59ResumeListenerBound) {
       cruiser._rc59ResumeListenerBound = true;
       try {
@@ -1378,6 +1459,8 @@
           chrome.runtime.onMessage.addListener((req) => {
             if (req && req.action === 'resumeCruiser') {
               cruiser.resumeFromObstacle();
+            } else if (req && req.action === 'updateCruiserConfig') {
+              cruiser.applyLiveConfig(req);
             }
           });
         }
@@ -1385,8 +1468,12 @@
       try {
         if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
           window.addEventListener('message', (ev) => {
-            if (ev && ev.data && ev.data.type === 'XPIDER_CONTENT_MSG' && ev.data.message && ev.data.message.action === 'resumeCruiser') {
-              cruiser.resumeFromObstacle();
+            if (ev && ev.data && ev.data.type === 'XPIDER_CONTENT_MSG' && ev.data.message) {
+              if (ev.data.message.action === 'resumeCruiser') {
+                cruiser.resumeFromObstacle();
+              } else if (ev.data.message.action === 'updateCruiserConfig') {
+                cruiser.applyLiveConfig(ev.data.message);
+              }
             }
           });
         }
@@ -1398,9 +1485,9 @@
       this.active = true;
       this.paused = false;
       this._resolveObstaclePause = null;
-      this.stepSize = Math.max(0.5, Number(config.stepSize) || 5.0);
-      this.range = Math.max(this.stepSize, Number(config.range) || 25);
-      this.speedMult = Math.max(0.1, Number(config.speedMult) || 0.3);
+      this.stepSize = Math.max(0.5, Math.min(30, Number(config.stepSize) || 5.0));
+      this.range = Math.max(1, Math.min(500, Number(config.range) || 25));
+      this.speedMult = Math.max(0.1, Math.min(3.0, Number(config.speedMult) || 0.3));
       this.emptySkipThreshold = clampSkipThreshold(config.emptySkipThreshold);
       this.dist = 0;
       this.lineSteps = 0;
@@ -1409,10 +1496,28 @@
       this.targetSteps = 0;
       this.direction = 1;
       this.searchQuery = getActiveSearchQuery(document, window);
+
+      const geo = getGeoNav();
+      this._refreshSpeedTimings();
+      const startCoords = parseMapCoordsFromUrl(window.location.href);
+      this.originCoords = startCoords ? Object.assign({}, startCoords) : null;
+      this.lastValidCoords = startCoords ? Object.assign({}, startCoords) : null;
+      const canvas = typeof this._getMapCanvas === 'function' ? this._getMapCanvas() : null;
+      const cw = (canvas && canvas.getBoundingClientRect) ? (canvas.getBoundingClientRect().width || 800) : 800;
+      if (geo && this.originCoords) {
+        const idealZ = geo.idealZoomForStepMiles(this.stepSize, this.originCoords.lat, cw);
+        // Respect user's starting zoom unless they are zoomed way out (>1.8z wider than stepSize needs)
+        this.targetZoom = (this.originCoords.zoom < idealZ - 1.8) ? idealZ : this.originCoords.zoom;
+        this.geoBounds = geo.createGeoBounds(this.originCoords, this.range, this.stepSize);
+      } else {
+        this.targetZoom = startCoords ? startCoords.zoom : 13;
+        this.geoBounds = null;
+      }
+
       this.scanline = createScanlineController({
         emptySkipThreshold: this.emptySkipThreshold,
         stepSizeMiles: this.stepSize,
-        rangeMiles: this.range
+        rangeMiles: Math.max(this.stepSize, this.range)
       });
       const obsApi = getObstacleApi();
       this.obstacleCtrl = (obsApi && typeof obsApi.createObstacleEscapeController === 'function')
@@ -1450,14 +1555,14 @@
 
       this.hud.create();
       this.hud.update({
-        status: `ACTIVE (Skip K=${this.emptySkipThreshold})`,
+        status: `ACTIVE (${this.stepSize.toFixed(1)}Mi · ${this.speedMult.toFixed(1)}x)`,
         direction: 'EAST',
         distance: 0,
         newLeads: scraper?.totalLeads ?? 0,
         streak: `0/${this.emptySkipThreshold}`
       });
 
-      diagLog('CRUISER', 'CRUISER_START_RC60', {
+      diagLog('CRUISER', 'CRUISER_START_RC62', {
         range: this.range,
         stepSize: this.stepSize,
         speedMult: this.speedMult,
@@ -1465,7 +1570,11 @@
         sameDirMoves: this.emptySkipThreshold,
         nextLineMoves: this.emptySkipThreshold,
         maxObstacleCycles: 3,
-        rowWidthSteps: this.scanline.rowWidthSteps,
+        originCoords: this.originCoords,
+        targetZoom: this.targetZoom,
+        hardFenceMiles: this.geoBounds ? Math.round(this.geoBounds.hardFenceMiles) : null,
+        sectorDelayMs: this.speedTimings.sectorDelayMs,
+        emptyDelayMs: this.speedTimings.emptyDelayMs,
         query: this.searchQuery || '(none)'
       });
 
@@ -1473,67 +1582,261 @@
       this._loop();
     };
 
-    cruiser._panWithRetry = async function (mode, cruiserDir) {
-      let res = await this._panMapNative(mode, cruiserDir);
-      if (res && res.moved) return res;
-      if (!this.active) return { moved: false, method: 'stopped' };
-      // One clean retry after closing any obstructing detail pane
-      ensureSearchFeedOpen(document, window);
-      await sleep(500);
-      if (!this.active) return { moved: false, method: 'stopped' };
-      res = await this._panMapNative(mode, cruiserDir);
-      return res || { moved: false, method: 'retry_failed' };
-    };
+    // [RC62] Single calibrated canvas drag primitive (exact pixel vector, smooth Pointer+Mouse events)
+    cruiser._dispatchCanvasDragPx = async function (canvas, dx, dy, fast = false) {
+      if (!canvas) return false;
+      const rect = canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : { left: 450, top: 80, width: 800, height: 600 };
+      const padX = Math.max(40, Math.min(100, Math.round(rect.width * 0.12)));
+      const padY = Math.max(40, Math.min(100, Math.round(rect.height * 0.14)));
+      // Choose start point away from target edge so the entire drag stays strictly inside the canvas!
+      let startX = Math.round(rect.left + rect.width * 0.50);
+      let startY = Math.round(rect.top + rect.height * 0.50);
+      if (dx < 0) startX = Math.round(Math.min(rect.right - padX, rect.left + rect.width * 0.50 + Math.abs(dx) * 0.45));
+      else if (dx > 0) startX = Math.round(Math.max(rect.left + padX, rect.left + rect.width * 0.50 - Math.abs(dx) * 0.45));
+      if (dy < 0) startY = Math.round(Math.min(rect.bottom - padY, rect.top + rect.height * 0.50 + Math.abs(dy) * 0.45));
+      else if (dy > 0) startY = Math.round(Math.max(rect.top + padY, rect.top + rect.height * 0.50 - Math.abs(dy) * 0.45));
 
-    // [RC60] Snappy canvas drag for K-step same-dir & K-step next-line consecutive obstacle-escape moves (falls back to _panWithRetry if needed)
-    cruiser._panFastEscape = async function (mode, cruiserDir) {
-      const before = parseMapCoordsFromUrl(window.location.href);
-      const canvas = typeof this._getMapCanvas === 'function' ? this._getMapCanvas() : null;
-      if (canvas) {
+      const fire = (pType, mType, x, y, buttons) => {
         try {
-          const rect = canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : { left: 450, top: 80, width: 800, height: 600 };
-          const startX = Math.round(rect.left + Math.max(rect.width * 0.62, 120));
-          const startY = Math.round(rect.top + rect.height * 0.50);
-          const isSouth = (mode === 'SOUTH' || mode === 'REVERSE_SOUTH');
-          const dragDistX = isSouth ? 0 : Math.round((cruiserDir > 0 ? -1 : 1) * Math.min(rect.width * 0.45, 420));
-          const dragDistY = isSouth ? -Math.round(Math.min(rect.height * 0.45, 340)) : 0;
-          const fire = (pType, mType, x, y, buttons) => {
-            try {
-              if (typeof PointerEvent === 'function') {
-                canvas.dispatchEvent(new PointerEvent(pType, {
-                  bubbles: true, cancelable: true, view: window,
-                  clientX: x, clientY: y, button: 0, buttons,
-                  pointerId: 1, pointerType: 'mouse', isPrimary: true
-                }));
-              }
-            } catch (_) {}
-            try {
-              canvas.dispatchEvent(new MouseEvent(mType, {
-                bubbles: true, cancelable: true, view: window,
-                clientX: x, clientY: y, button: 0, buttons
-              }));
-            } catch (_) {}
-          };
-          fire('pointerdown', 'mousedown', startX, startY, 1);
-          const steps = 10;
-          for (let s = 1; s <= steps && this.active; s++) {
-            const ratio = s / steps;
-            fire('pointermove', 'mousemove', Math.round(startX + dragDistX * ratio), Math.round(startY + dragDistY * ratio), 1);
-            await sleep(16);
-          }
-          fire('pointerup', 'mouseup', startX + dragDistX, startY + dragDistY, 0);
-          await sleep(320);
-          const after = parseMapCoordsFromUrl(window.location.href);
-          if (before && after && (Math.abs(before.lat - after.lat) > 1e-5 || Math.abs(before.lng - after.lng) > 1e-5)) {
-            return { moved: true, method: 'fast_canvas_drag' };
+          if (typeof PointerEvent === 'function') {
+            canvas.dispatchEvent(new PointerEvent(pType, {
+              bubbles: true, cancelable: true, view: window,
+              clientX: x, clientY: y, button: 0, buttons,
+              pointerId: 1, pointerType: 'mouse', isPrimary: true
+            }));
           }
         } catch (_) {}
+        try {
+          canvas.dispatchEvent(new MouseEvent(mType, {
+            bubbles: true, cancelable: true, view: window,
+            clientX: x, clientY: y, button: 0, buttons
+          }));
+        } catch (_) {}
+      };
+
+      const steps = fast ? 10 : 14;
+      const stepWait = fast ? 14 : 18;
+      fire('pointerdown', 'mousedown', startX, startY, 1);
+      for (let s = 1; s <= steps && this.active; s++) {
+        const ratio = s / steps;
+        fire('pointermove', 'mousemove', Math.round(startX + dx * ratio), Math.round(startY + dy * ratio), 1);
+        await sleep(stepWait);
       }
-      return await this._panWithRetry(mode, cruiserDir);
+      fire('pointerup', 'mouseup', Math.round(startX + dx), Math.round(startY + dy), 0);
+      await sleep(fast ? 340 : 480);
+      return true;
+    };
+
+    // [RC62] Recover cleanly from a Google Maps camera teleport (e.g., jumping to another city/country/continent)
+    cruiser._recoverFromTeleport = async function (beforeCoords, afterCoords, anomaly) {
+      const geo = getGeoNav();
+      const anchor = this.lastValidCoords || beforeCoords || this.originCoords;
+      diagLog('CRUISER', 'CAMERA_TELEPORT_BLOCKED', {
+        reason: anomaly && anomaly.reason,
+        jumpMiles: anomaly ? Number(anomaly.jumpMiles.toFixed(2)) : 0,
+        distFromOriginMiles: anomaly ? Number(anomaly.distFromOriginMiles.toFixed(2)) : 0,
+        before: beforeCoords,
+        after: afterCoords,
+        anchor
+      });
+      this.hud.update({ status: '🛡️ 대륙/이탈 텔레포트 차단 — 복귀 중' });
+      sendToXpider({
+        action: 'cruiserUpdate',
+        data: {
+          direction: this.direction > 0 ? 'EAST' : 'WEST',
+          distance: this.dist,
+          newLeads: scraper?.totalLeads ?? 0,
+          status: '🛡️ 텔레포트 차단 — 원위치 복귀 중'
+        }
+      });
+
+      // Tier 1: SPA history.back() (zero reload, restores exact previous camera immediately!)
+      try {
+        if (typeof window !== 'undefined' && window.history && typeof window.history.back === 'function') {
+          window.history.back();
+          await sleep(1400);
+          if (!this.active) return false;
+          const afterBack = parseMapCoordsFromUrl(window.location.href);
+          if (afterBack && anchor && geo) {
+            const backDist = geo.haversineMiles(anchor, afterBack);
+            if (backDist <= Math.max(this.stepSize * 3 + 15, 25)) {
+              if (this.targetZoom && (this.targetZoom - afterBack.zoom) >= 1.2) {
+                await geo.restoreMapZoomInPlace(document, window, this.targetZoom, 'gmaps', sleep, () => this.active);
+              }
+              diagLog('CRUISER', 'TELEPORT_RECOVERED_HISTORY_BACK', { backDist: Number(backDist.toFixed(2)), afterBack });
+              return true;
+            }
+          }
+        }
+      } catch (_) {}
+
+      // Tier 2: Restore zoom in-place if still within fence, or safe recovery URL if stranded on another continent
+      if (geo && anchor) {
+        const cur = parseMapCoordsFromUrl(window.location.href);
+        const curDist = cur ? geo.haversineMiles(anchor, cur) : 9999;
+        if (this.geoBounds && curDist > this.geoBounds.hardFenceMiles) {
+          const recUrl = geo.buildRecoveryUrl('gmaps', { lat: anchor.lat, lng: anchor.lng, zoom: this.targetZoom || anchor.zoom }, this.searchQuery);
+          if (recUrl && typeof window !== 'undefined' && window.location) {
+            diagLog('CRUISER', 'TELEPORT_HARD_RECOVERY_URL', { curDist: Number(curDist.toFixed(1)), lat: anchor.lat, lng: anchor.lng });
+            try { window.location.assign(recUrl); } catch (_) {}
+            await sleep(2500);
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    // [RC62] Closed-loop Web Mercator calibrated step pan: drags EXACTLY `this.stepSize` miles!
+    cruiser._panCalibratedStep = async function (mode, cruiserDir, { fast = false } = {}) {
+      const geo = getGeoNav();
+      const isSouth = (mode === 'SOUTH' || mode === 'REVERSE_SOUTH');
+      let startCoords = parseMapCoordsFromUrl(window.location.href);
+      if (startCoords && !this.originCoords && geo) {
+        this.originCoords = Object.assign({}, startCoords);
+        this.lastValidCoords = Object.assign({}, startCoords);
+        this.geoBounds = geo.createGeoBounds(this.originCoords, this.range, this.stepSize);
+      }
+
+      const canvas = typeof this._getMapCanvas === 'function' ? this._getMapCanvas() : null;
+      if (!canvas || !geo || !startCoords) {
+        // Fallback to native drag if URL coords/canvas unavailable
+        const fb = await this._panMapNative(mode, cruiserDir);
+        const afterFb = parseMapCoordsFromUrl(window.location.href);
+        const milesFb = (startCoords && afterFb && geo) ? geo.haversineMiles(startCoords, afterFb) : (fb && fb.moved ? this.stepSize : 0);
+        return { moved: Boolean(fb && fb.moved), method: (fb && fb.method) || 'native_fallback', actualMiles: milesFb, beforeCoords: startCoords, afterCoords: afterFb };
+      }
+
+      const rect = canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : { width: 800, height: 600 };
+      let plan = geo.computeDragPlanForStepMiles({
+        stepMiles: this.stepSize,
+        lat: startCoords.lat,
+        zoom: startCoords.zoom,
+        canvasWidth: rect.width,
+        canvasHeight: rect.height,
+        isSouth,
+        dirX: cruiserDir
+      });
+
+      // If map drifted or started zoomed way out so 1 step < 28px, zoom in BEFORE dragging (prevents 60–480 Mi jumps!)
+      if (plan.zoomTooFarOut) {
+        diagLog('CRUISER', 'AUTO_ZOOM_IN_BEFORE_STEP', { curZoom: startCoords.zoom, targetZoom: plan.recommendedZoom, stepSize: this.stepSize });
+        await geo.restoreMapZoomInPlace(document, window, plan.recommendedZoom, 'gmaps', sleep, () => this.active);
+        if (!this.active) return { moved: false, actualMiles: 0, method: 'stopped' };
+        const zoomedCoords = parseMapCoordsFromUrl(window.location.href);
+        if (zoomedCoords) {
+          startCoords = zoomedCoords;
+          this.targetZoom = Math.max(this.targetZoom || zoomedCoords.zoom, zoomedCoords.zoom);
+          plan = geo.computeDragPlanForStepMiles({
+            stepMiles: this.stepSize,
+            lat: startCoords.lat,
+            zoom: startCoords.zoom,
+            canvasWidth: rect.width,
+            canvasHeight: rect.height,
+            isSouth,
+            dirX: cruiserDir
+          });
+        }
+      }
+
+      let curCoords = startCoords;
+      let totalMovedMiles = 0;
+      let anyMoved = false;
+      const maxSub = Math.max(1, Math.min(geo.MAX_SUB_DRAGS || 8, plan.subDragCount + 2));
+
+      for (let sub = 0; sub < maxSub && this.active; sub++) {
+        const remainingMiles = Math.max(0.05, this.stepSize - totalMovedMiles);
+        const subPlan = geo.computeDragPlanForStepMiles({
+          stepMiles: remainingMiles,
+          lat: curCoords.lat,
+          zoom: curCoords.zoom,
+          canvasWidth: rect.width,
+          canvasHeight: rect.height,
+          isSouth,
+          dirX: cruiserDir
+        });
+
+        await this._dispatchCanvasDragPx(canvas, subPlan.dx, subPlan.dy, fast);
+        if (!this.active) return { moved: false, actualMiles: 0, method: 'stopped' };
+
+        const afterSub = parseMapCoordsFromUrl(window.location.href);
+        if (!afterSub) break;
+        const subMiles = geo.haversineMiles(curCoords, afterSub);
+        if (subMiles > 0.002 || Math.abs(curCoords.lat - afterSub.lat) > 1e-5 || Math.abs(curCoords.lng - afterSub.lng) > 1e-5) {
+          anyMoved = true;
+        } else {
+          // Canvas drag did not move map -> try closing obstructing detail pane once and retry
+          ensureSearchFeedOpen(document, window);
+          await sleep(300);
+          continue;
+        }
+
+        // Check teleport anomaly right away
+        const anom = geo.detectCameraAnomaly({
+          beforeCoords: startCoords,
+          afterCoords: afterSub,
+          bounds: this.geoBounds,
+          targetZoom: this.targetZoom,
+          expectedMoveMiles: this.stepSize
+        });
+        if (anom.isTeleport) {
+          await this._recoverFromTeleport(startCoords, afterSub, anom);
+          return { moved: false, teleported: true, actualMiles: 0, method: 'teleport_blocked' };
+        }
+
+        curCoords = afterSub;
+        totalMovedMiles = geo.haversineMiles(startCoords, curCoords);
+        // Stop as soon as real geographic movement reaches >= 88% of configured stepSize!
+        if (totalMovedMiles >= this.stepSize * 0.88) break;
+      }
+
+      if (!anyMoved) {
+        // Last-resort native/keyboard fallback
+        const fb = await this._panMapNative(mode, cruiserDir);
+        const afterFb = parseMapCoordsFromUrl(window.location.href);
+        if (fb && fb.moved && afterFb) {
+          const anomFb = geo.detectCameraAnomaly({ beforeCoords: startCoords, afterCoords: afterFb, bounds: this.geoBounds, targetZoom: this.targetZoom, expectedMoveMiles: this.stepSize });
+          if (anomFb.isTeleport) {
+            await this._recoverFromTeleport(startCoords, afterFb, anomFb);
+            return { moved: false, teleported: true, actualMiles: 0, method: 'teleport_blocked' };
+          }
+          const fbMiles = geo.haversineMiles(startCoords, afterFb);
+          this.lastValidCoords = Object.assign({}, afterFb);
+          return { moved: true, method: fb.method, actualMiles: fbMiles, beforeCoords: startCoords, afterCoords: afterFb };
+        }
+        return { moved: false, actualMiles: 0, method: 'calibrated_failed' };
+      }
+
+      this.lastValidCoords = Object.assign({}, curCoords);
+      diagLog('CRUISER', 'CALIBRATED_STEP_OK', {
+        mode,
+        targetStepMi: Number(this.stepSize.toFixed(2)),
+        actualMi: Number(totalMovedMiles.toFixed(2)),
+        zoom: Number(curCoords.zoom.toFixed(2)),
+        lat: Number(curCoords.lat.toFixed(5)),
+        lng: Number(curCoords.lng.toFixed(5))
+      });
+      return {
+        moved: true,
+        method: 'calibrated_canvas_drag',
+        actualMiles: totalMovedMiles,
+        beforeCoords: startCoords,
+        afterCoords: curCoords
+      };
+    };
+
+    cruiser._panWithRetry = async function (mode, cruiserDir) {
+      return await this._panCalibratedStep(mode, cruiserDir, { fast: false });
+    };
+
+    cruiser._panFastEscape = async function (mode, cruiserDir) {
+      return await this._panCalibratedStep(mode, cruiserDir, { fast: true });
     };
 
     cruiser._searchAndObserveViewport = async function (beforeCoords, beforeSigs, moveConfirmed, moveError) {
+      const geo = getGeoNav();
       this.hud.update({ status: 'SEARCHING AREA...' });
+      const preSearchCoords = parseMapCoordsFromUrl(window.location.href) || beforeCoords;
       // Keep non-empty searchQuery up to date whenever search box has text
       const liveQ = getActiveSearchQuery(document, window);
       if (liveQ) this.searchQuery = liveQ;
@@ -1543,7 +1846,7 @@
         fallbackQuery: this.searchQuery
       });
       if (!searchTriggered) {
-        await sleep(800);
+        await sleep(750);
         if (!this.active) return { aborted: true };
         searchTriggered = await scraper.forceSearchThisArea({
           allowSearchBoxFallback: true,
@@ -1551,13 +1854,43 @@
         });
       }
 
-      await sleep(1800);
+      await sleep(1700);
       if (!this.active) return { aborted: true };
+
+      // [RC62] Post-search Camera Teleport & Auto-Zoom-Out Guard!
+      // Prevents Google Maps from silently teleporting to another city/country/continent or zooming out to z=5!
+      if (geo && preSearchCoords) {
+        const postSearchCoords = parseMapCoordsFromUrl(window.location.href);
+        if (postSearchCoords) {
+          const searchAnom = geo.detectCameraAnomaly({
+            beforeCoords: preSearchCoords,
+            afterCoords: postSearchCoords,
+            bounds: this.geoBounds,
+            targetZoom: this.targetZoom,
+            expectedMoveMiles: 0
+          });
+          if (searchAnom.isTeleport) {
+            await this._recoverFromTeleport(preSearchCoords, postSearchCoords, searchAnom);
+            return {
+              aborted: false,
+              obs: { moveConfirmed: true, settled: true, isLoading: false, listingCount: 0, explicitNoResults: true, oceanOrEmptySettled: true },
+              cls: { classification: 'EMPTY_CONFIRMED', contributesToEmptySkip: true, reason: 'TELEPORT_BLOCKED_EMPTY_SECTOR' }
+            };
+          }
+          if (searchAnom.isZoomDrift) {
+            diagLog('CRUISER', 'SEARCH_ZOOM_DRIFT_RESTORE', { beforeZ: preSearchCoords.zoom, afterZ: postSearchCoords.zoom, targetZ: this.targetZoom });
+            await geo.restoreMapZoomInPlace(document, window, this.targetZoom || preSearchCoords.zoom, 'gmaps', sleep, () => this.active);
+          } else {
+            this.lastValidCoords = Object.assign({}, postSearchCoords);
+          }
+        }
+      }
 
       const afterSigs = snapshotVisibleCardSignatures(document);
       if (beforeSigs.length > 0 && areCardSignaturesIdentical(beforeSigs, afterSigs)) {
         diagLog('CRUISER', 'STALE_FEED_DETECTED_RETRY', { cardCount: afterSigs.length });
         this.hud.update({ status: '🔄 REFRESHING LIST...' });
+        const retryPreCoords = parseMapCoordsFromUrl(window.location.href) || preSearchCoords;
         const retryTriggered = await scraper.forceSearchThisArea({
           allowSearchBoxFallback: true,
           aggressive: true,
@@ -1565,8 +1898,31 @@
         });
         if (retryTriggered) {
           searchTriggered = true;
-          await sleep(2200);
+          await sleep(2100);
           if (!this.active) return { aborted: true };
+          if (geo && retryPreCoords) {
+            const postRetryCoords = parseMapCoordsFromUrl(window.location.href);
+            if (postRetryCoords) {
+              const retryAnom = geo.detectCameraAnomaly({
+                beforeCoords: retryPreCoords,
+                afterCoords: postRetryCoords,
+                bounds: this.geoBounds,
+                targetZoom: this.targetZoom,
+                expectedMoveMiles: 0
+              });
+              if (retryAnom.isTeleport) {
+                await this._recoverFromTeleport(retryPreCoords, postRetryCoords, retryAnom);
+                return {
+                  aborted: false,
+                  obs: { moveConfirmed: true, settled: true, isLoading: false, listingCount: 0, explicitNoResults: true, oceanOrEmptySettled: true },
+                  cls: { classification: 'EMPTY_CONFIRMED', contributesToEmptySkip: true, reason: 'TELEPORT_BLOCKED_EMPTY_SECTOR' }
+                };
+              }
+              if (retryAnom.isZoomDrift) {
+                await geo.restoreMapZoomInPlace(document, window, this.targetZoom || retryPreCoords.zoom, 'gmaps', sleep, () => this.active);
+              }
+            }
+          }
         }
       }
 
@@ -1593,12 +1949,19 @@
     };
 
     cruiser._loop = async function () {
-      console.log(`[CRUISER-RC60] Starting serpentine + 3-cycle obstacle-escape loop (K=${this.emptySkipThreshold}, K-same -> K-nextline x3)...`);
+      const geo = getGeoNav();
+      console.log(`[CRUISER-RC62] Starting geo-calibrated serpentine + K/K obstacle-escape loop (Range=${this.range}Mi, Step=${this.stepSize}Mi, Speed=${this.speedMult}x, K=${this.emptySkipThreshold})...`);
       let isFirstSector = true;
       let consecutiveMoveFailures = 0;
 
       while (this.active) {
+        const timings = this._refreshSpeedTimings();
         const beforeCoords = parseMapCoordsFromUrl(window.location.href);
+        if (beforeCoords && !this.originCoords && geo) {
+          this.originCoords = Object.assign({}, beforeCoords);
+          this.lastValidCoords = Object.assign({}, beforeCoords);
+          this.geoBounds = geo.createGeoBounds(this.originCoords, this.range, this.stepSize);
+        }
         const beforeSigs = snapshotVisibleCardSignatures(document);
         let moveConfirmed = true;
         let moveError = null;
@@ -1608,22 +1971,47 @@
           const closed = ensureSearchFeedOpen(document, window);
           if (closed.closedDetail) {
             diagLog('CRUISER', 'DETAIL_PANE_CLOSED', { method: closed.method });
-            await sleep(500);
+            await sleep(400);
             if (!this.active) break;
           }
 
-          // Check if current row reached configured exploration width -> serpentine SOUTH + flip!
-          if (this.lineSteps >= this.scanline.rowWidthSteps) {
+          // [RC62] Real Geographic Exploration Range boundary check!
+          const boundary = (geo && beforeCoords && this.geoBounds)
+            ? geo.checkGeoBoundary(beforeCoords, this.geoBounds, this.direction)
+            : { hitRowBoundary: false, hitSouthComplete: false, outOfHardFence: false };
+
+          if (boundary.outOfHardFence && geo && this.lastValidCoords) {
+            await this._recoverFromTeleport(this.lastValidCoords, beforeCoords, {
+              reason: 'TELEPORT_OUTSIDE_RANGE_FENCE',
+              jumpMiles: geo.haversineMiles(this.lastValidCoords, beforeCoords),
+              distFromOriginMiles: boundary.distFromOriginMiles
+            });
+            continue;
+          }
+
+          if (boundary.hitSouthComplete) {
+            this.hud.update({ status: `✅ RANGE COMPLETE (${this.range} Mi)` });
+            diagLog('CRUISER', 'GEO_RANGE_COMPLETE', { range: this.range, coveredMi: Number(this.dist.toFixed(2)), totalLines: this.totalLines, totalLeads: scraper.totalLeads });
+            sendToXpider({ action: 'cruiserUpdate', data: { direction: this.direction > 0 ? 'EAST' : 'WEST', distance: this.dist, newLeads: scraper.totalLeads, status: `✅ 탐색 범위 완료 (${this.range} Mi)` } });
+            this.stop();
+            break;
+          }
+
+          // Check if current row reached REAL geographic east/west edge (or step count fallback) -> serpentine SOUTH + flip!
+          if (boundary.hitRowBoundary || this.lineSteps >= this.scanline.rowWidthSteps) {
             const cp = this.scanline.noteNormalRowAdvance();
             this.lineSteps = 0;
             this.totalLines++;
             this.direction = cp.dirX;
             const turnDir = this.direction > 0 ? 'EAST' : 'WEST';
             this.hud.update({ status: `⬇ NEXT LINE (${turnDir})`, direction: turnDir, distance: this.dist, streak: `0/${this.emptySkipThreshold}` });
-            diagLog('CRUISER', 'ROW_END_TURN_SOUTH', { row: cp.rowIndex, newDirection: turnDir });
-            sendToXpider({ action: 'cruiserUpdate', data: { direction: turnDir, distance: this.dist, newLeads: scraper.totalLeads, status: `Next line (${turnDir})` } });
+            diagLog('CRUISER', 'ROW_END_TURN_SOUTH', { row: cp.rowIndex, newDirection: turnDir, viaGeoBound: Boolean(boundary.hitRowBoundary) });
             const southPan = await this._panWithRetry('REVERSE_SOUTH', this.direction);
             if (!this.active) break;
+            if (southPan && southPan.moved && Number.isFinite(southPan.actualMiles)) {
+              this.dist += southPan.actualMiles;
+            }
+            sendToXpider({ action: 'cruiserUpdate', data: { direction: turnDir, distance: this.dist, newLeads: scraper.totalLeads, status: `Next line (${turnDir})` } });
             if (cp.completed) {
               this.hud.update({ status: '✅ RANGE COMPLETE' });
               diagLog('CRUISER', 'RANGE_COMPLETE', { totalLines: this.totalLines, totalLeads: scraper.totalLeads });
@@ -1633,14 +2021,16 @@
             moveConfirmed = Boolean(southPan && southPan.moved);
             moveError = moveConfirmed ? null : 'MAP_MOVE_FAILED_SOUTH';
           } else {
-            this.dist += this.stepSize;
             this.lineSteps++;
             const dirLabel = this.direction > 0 ? 'EAST' : 'WEST';
-            this.hud.update({ status: `MOVING ${dirLabel}...`, direction: dirLabel, distance: this.dist });
+            this.hud.update({ status: `MOVING ${dirLabel} (${this.stepSize.toFixed(1)} Mi)...`, direction: dirLabel, distance: this.dist });
             const pan = await this._panWithRetry('HORIZONTAL', this.direction);
             if (!this.active) break;
+            if (pan && pan.moved && Number.isFinite(pan.actualMiles)) {
+              this.dist += pan.actualMiles;
+            }
             moveConfirmed = Boolean(pan && pan.moved);
-            moveError = moveConfirmed ? null : 'MAP_MOVE_FAILED_HORIZONTAL';
+            moveError = moveConfirmed ? null : (pan && pan.teleported ? 'CAMERA_TELEPORT_BLOCKED' : 'MAP_MOVE_FAILED_HORIZONTAL');
           }
 
           if (!moveConfirmed) {
@@ -1651,13 +2041,13 @@
               this.stop();
               break;
             }
-            await sleep(1500);
+            await sleep(timings.emptyDelayMs);
             continue;
           }
           consecutiveMoveFailures = 0;
 
-          // Wait for Google Maps to settle tiles and render "Search this area"
-          await sleep(800);
+          // Wait for Google Maps to settle tiles and render "Search this area" (scales with speedMult!)
+          await sleep(timings.postMoveSettleMs);
           if (!this.active) break;
 
           const checked = await this._searchAndObserveViewport(beforeCoords, beforeSigs, moveConfirmed, moveError);
@@ -1676,7 +2066,7 @@
             // Still loading even after settle retries — never fall through into 26s COLLECTING stall!
             const dirLabel = this.direction > 0 ? 'EAST' : 'WEST';
             this.hud.update({ status: '⏳ 지도 결과 대기 중...', direction: dirLabel, distance: this.dist });
-            await sleep(1200);
+            await sleep(timings.emptyDelayMs);
             continue;
           }
 
@@ -1709,7 +2099,8 @@
                     status: `빈 구역 (${obsStep.consecutiveEmpty}/${this.emptySkipThreshold}) — 이동 중`
                   }
                 });
-                await sleep(900);
+                // [RC62] Honor Scanning Speed slider even across empty sectors!
+                await sleep(this._refreshSpeedTimings().emptyDelayMs);
                 continue;
               }
 
@@ -1721,6 +2112,7 @@
                   nextLineMoves: obsStep.nextLineMoves,
                   direction: this.direction > 0 ? 'EAST' : 'WEST'
                 });
+                const curTimings = this._refreshSpeedTimings();
                 const escapeRes = await this.obstacleCtrl.executeEscapeCycle({
                   isActive: () => this.active,
                   getDirection: () => this.direction,
@@ -1731,13 +2123,19 @@
                     return this.direction;
                   },
                   moveHorizontal: async (dir) => {
-                    this.dist += this.stepSize;
                     this.lineSteps++;
-                    return await this._panFastEscape('HORIZONTAL', dir);
+                    const mv = await this._panFastEscape('HORIZONTAL', dir);
+                    if (mv && mv.moved && Number.isFinite(mv.actualMiles)) {
+                      this.dist += mv.actualMiles;
+                    }
+                    return mv;
                   },
                   moveSouth: async (newDir) => {
-                    this.dist += this.stepSize;
-                    return await this._panFastEscape('REVERSE_SOUTH', newDir);
+                    const mv = await this._panFastEscape('REVERSE_SOUTH', newDir);
+                    if (mv && mv.moved && Number.isFinite(mv.actualMiles)) {
+                      this.dist += mv.actualMiles;
+                    }
+                    return mv;
                   },
                   searchAndCheckLeads: async () => {
                     const preCoords = parseMapCoordsFromUrl(window.location.href);
@@ -1767,8 +2165,8 @@
                     });
                   },
                   sleep,
-                  stepDelayMs: 320,
-                  southDelayMs: 450
+                  stepDelayMs: curTimings.escapeStepDelayMs,
+                  southDelayMs: curTimings.escapeSouthDelayMs
                 });
 
                 if (!this.active || escapeRes.outcome === 'STOPPED') break;
@@ -1785,7 +2183,13 @@
                 if (escapeRes.outcome === 'OBSTACLE_PAUSE_REQUIRED') {
                   const pauseDecision = await this._pauseForObstacle(escapeRes);
                   if (pauseDecision !== 'RESUME' || !this.active) break;
-                  // Resumed by operator at new map position -> scan current viewport immediately!
+                  // Resumed by operator at new map position -> re-anchor origin & scan immediately!
+                  const resumeCoords = parseMapCoordsFromUrl(window.location.href);
+                  if (resumeCoords && geo) {
+                    this.originCoords = Object.assign({}, resumeCoords);
+                    this.lastValidCoords = Object.assign({}, resumeCoords);
+                    this.geoBounds = geo.createGeoBounds(this.originCoords, this.range, this.stepSize);
+                  }
                   isFirstSector = true;
                   continue;
                 }
@@ -1796,7 +2200,7 @@
                     maxCycles: escapeRes.maxCycles,
                     direction: escapeRes.direction
                   });
-                  await sleep(900);
+                  await sleep(this._refreshSpeedTimings().emptyDelayMs);
                   continue;
                 }
                 // LEADS_FOUND_SAME_DIR or LEADS_FOUND_NEXT_LINE -> fall through to harvest the newly discovered leads!

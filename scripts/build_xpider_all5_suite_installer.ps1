@@ -111,7 +111,7 @@ try {
   $buildMetaJson = @{
     app = "XPIDER AutoForm Sender Pro"
     packageVersion = "7.1.0"
-    rcLabel = "RC61"
+    rcLabel = "RC62"
     manifestVersion = [string]$extManifestObj.version
     commitShort = $gitShort
     commitFull = $gitFull
@@ -142,14 +142,14 @@ try {
   )
   foreach ($s in $siblings) {
     $dstExt = Join-Path $suiteRoot $s.Folder
-    $patchOut = (& $nodeExe $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc61" --rc-label "RC61" --commit-short $gitShort --enforce-min-version) | Out-String
+    $patchOut = (& $nodeExe $patcherJs --role $s.Role --source $s.Src --target $dstExt --suite-version "v7.1.0-rc62" --rc-label "RC62" --commit-short $gitShort --enforce-min-version) | Out-String
     if ($LASTEXITCODE -ne 0) { throw "PATCH_SIBLING_FAILED role=$($s.Role) exit=$LASTEXITCODE out=$patchOut" }
     Write-Output $patchOut.Trim()
-    if ($s.Role -eq "bingmaps" -and (($patchOut -notmatch "bingMoveTimeout=true") -or ($patchOut -notmatch "bingStability=true") -or ($patchOut -notmatch "bingSessionExport=true") -or ($patchOut -notmatch "obstacleEscape=true"))) {
-      throw "BINGMAPS_RC61_PATCH_MISSING: $patchOut"
+    if ($s.Role -eq "bingmaps" -and (($patchOut -notmatch "bingMoveTimeout=true") -or ($patchOut -notmatch "bingStability=true") -or ($patchOut -notmatch "bingSessionExport=true") -or ($patchOut -notmatch "obstacleEscape=true") -or ($patchOut -notmatch "geoNav=true"))) {
+      throw "BINGMAPS_RC62_PATCH_MISSING: $patchOut"
     }
-    if ($s.Role -eq "gmaps" -and (($patchOut -notmatch "gmapsEngine=true") -or ($patchOut -notmatch "gmapsSessionExport=true") -or ($patchOut -notmatch "gmapsNetTap=true") -or ($patchOut -notmatch "obstacleEscape=true"))) {
-      throw "GMAPS_RC61_PATCH_MISSING: $patchOut"
+    if ($s.Role -eq "gmaps" -and (($patchOut -notmatch "gmapsEngine=true") -or ($patchOut -notmatch "gmapsSessionExport=true") -or ($patchOut -notmatch "gmapsNetTap=true") -or ($patchOut -notmatch "obstacleEscape=true") -or ($patchOut -notmatch "geoNav=true"))) {
+      throw "GMAPS_RC62_PATCH_MISSING: $patchOut"
     }
   }
 
@@ -188,7 +188,7 @@ try {
   $prov = @{
     app = "XPIDER All-5 Hybrid Proxy Suite Installer"
     packageVersion = "7.1.0-all5"
-    rcLabel = "RC61"
+    rcLabel = "RC62"
     commitFull = $gitFull
     commitShort = $gitShort
     bundledNodeVersion = $nodeVer

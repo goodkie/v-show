@@ -497,8 +497,362 @@
     return true;
   }
 
+  // [RC62] Shared Precision Geo-Navigation helpers for Bing Maps Business Finder
+  function getGeoNav() {
+    return (typeof globalThis !== 'undefined' && globalThis.XpiderCruiserGeoNav) ||
+      (typeof window !== 'undefined' && window.XpiderCruiserGeoNav) || null;
+  }
+
+  function readBingGeoCoords(win) {
+    const geo = getGeoNav();
+    const w = win || (typeof window !== 'undefined' ? window : null);
+    if (!geo || !w || !w.location) return null;
+    return geo.parseGeoCoordsFromUrl(w.location.href, {
+      viewportHeightPx: Number(w.innerHeight) || 700,
+      viewportWidthPx: Number(w.innerWidth) || 900
+    });
+  }
+
+  function findBingMapCanvas(doc) {
+    const d = doc || (typeof document !== 'undefined' ? document : null);
+    if (!d || typeof d.querySelectorAll !== 'function') return null;
+    let best = null;
+    let bestArea = 0;
+    const canvases = Array.from(d.querySelectorAll('canvas'));
+    for (const c of canvases) {
+      if (!c || typeof c.getBoundingClientRect !== 'function') continue;
+      const r = c.getBoundingClientRect();
+      const area = (r.width || 0) * (r.height || 0);
+      if (r.width >= 300 && r.height >= 200 && area > bestArea) {
+        bestArea = area;
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  function getBingSpeedTimings(cruiser) {
+    const geo = getGeoNav();
+    const sm = (cruiser && Number.isFinite(Number(cruiser.speedMult))) ? Number(cruiser.speedMult) : 1.0;
+    if (geo && typeof geo.computeSpeedTimings === 'function') {
+      return geo.computeSpeedTimings(sm);
+    }
+    const clamped = Math.max(0.1, Math.min(3.0, sm));
+    return {
+      speedMult: clamped,
+      sectorDelayMs: Math.round(Math.max(800, Math.min(25000, 4000 / clamped))),
+      emptyDelayMs: Math.round(Math.max(450, Math.min(7000, 1200 / clamped))),
+      escapeStepDelayMs: Math.round(Math.max(250, Math.min(2500, 550 / clamped))),
+      escapeSouthDelayMs: Math.round(Math.max(350, Math.min(3000, 750 / clamped))),
+      postMoveSettleMs: Math.round(Math.max(450, Math.min(2800, 900 / clamped))),
+      bingMoveWaitMs: Math.round(Math.max(600, Math.min(12000, 1800 / clamped)))
+    };
+  }
+
+  function getBingMoveWaitMs(cruiser) {
+    return getBingSpeedTimings(cruiser).bingMoveWaitMs;
+  }
+
+  function initBingGeoNavState(cruiser) {
+    if (!cruiser) return null;
+    const geo = getGeoNav();
+    const startCoords = readBingGeoCoords(typeof window !== 'undefined' ? window : null);
+    cruiser.speedTimings = getBingSpeedTimings(cruiser);
+    cruiser.baseDelay = cruiser.speedTimings.bingMoveWaitMs;
+    cruiser.originCoords = startCoords ? Object.assign({}, startCoords) : null;
+    cruiser.lastValidCoords = startCoords ? Object.assign({}, startCoords) : null;
+    const canvas = findBingMapCanvas(typeof document !== 'undefined' ? document : null);
+    const cw = (canvas && canvas.getBoundingClientRect) ? (canvas.getBoundingClientRect().width || 800) : 800;
+    if (geo && cruiser.originCoords) {
+      const idealZ = geo.idealZoomForStepMiles(cruiser.stepSize || 9.0, cruiser.originCoords.lat, cw);
+      cruiser.targetZoom = (cruiser.originCoords.zoom < idealZ - 1.8) ? idealZ : cruiser.originCoords.zoom;
+      cruiser.geoBounds = geo.createGeoBounds(cruiser.originCoords, cruiser.rangeMiles || 5, cruiser.stepSize || 9.0);
+    } else {
+      cruiser.targetZoom = startCoords ? startCoords.zoom : 13;
+      cruiser.geoBounds = null;
+    }
+    return cruiser.geoBounds;
+  }
+
+  function applyBingLiveConfig(cruiser, cfg = {}) {
+    if (!cruiser) return null;
+    const geo = getGeoNav();
+    if (cfg.range !== undefined && Number.isFinite(Number(cfg.range))) {
+      cruiser.rangeMiles = Math.max(1, Math.min(500, Number(cfg.range)));
+    }
+    if (cfg.stepSize !== undefined && Number.isFinite(Number(cfg.stepSize))) {
+      cruiser.stepSize = Math.max(0.5, Math.min(30, Number(cfg.stepSize)));
+    }
+    if (cfg.speedMult !== undefined && Number.isFinite(Number(cfg.speedMult))) {
+      cruiser.speedMult = Math.max(0.1, Math.min(3.0, Number(cfg.speedMult)));
+    }
+    cruiser.speedTimings = getBingSpeedTimings(cruiser);
+    cruiser.baseDelay = cruiser.speedTimings.bingMoveWaitMs;
+    cruiser.maxSteps = Math.max(1, Math.ceil((cruiser.rangeMiles || 5) / Math.max(0.5, cruiser.stepSize || 9.0)));
+    if (cfg.emptySkipThreshold !== undefined && cruiser.scanline) {
+      const k = Math.max(2, Math.min(5, Math.round(Number(cfg.emptySkipThreshold) || 3)));
+      cruiser.scanline.emptySkipThreshold = k;
+      ensureBingObstacleController(cruiser);
+    }
+    if (geo && cruiser.originCoords) {
+      cruiser.geoBounds = geo.createGeoBounds(cruiser.originCoords, cruiser.rangeMiles, cruiser.stepSize);
+    }
+    if (typeof cruiser._diag === 'function') {
+      cruiser._diag('CRUISER_CONFIG_LIVE_UPDATED', 'OK', {
+        range: cruiser.rangeMiles,
+        stepSize: cruiser.stepSize,
+        speedMult: cruiser.speedMult,
+        bingMoveWaitMs: cruiser.speedTimings.bingMoveWaitMs
+      });
+    }
+    return {
+      rangeMiles: cruiser.rangeMiles,
+      stepSize: cruiser.stepSize,
+      speedMult: cruiser.speedMult,
+      bingMoveWaitMs: cruiser.speedTimings.bingMoveWaitMs
+    };
+  }
+
+  function checkBingGeoBoundary(cruiser) {
+    const geo = getGeoNav();
+    const cur = readBingGeoCoords(typeof window !== 'undefined' ? window : null);
+    if (!cruiser || !geo || !cur) {
+      return { hitRowBoundary: false, hitSouthComplete: false, outOfHardFence: false, curCoords: cur };
+    }
+    if (!cruiser.originCoords) {
+      initBingGeoNavState(cruiser);
+    }
+    if (!cruiser.geoBounds) {
+      return { hitRowBoundary: false, hitSouthComplete: false, outOfHardFence: false, curCoords: cur };
+    }
+    return Object.assign(geo.checkGeoBoundary(cur, cruiser.geoBounds, cruiser.dirX), { curCoords: cur });
+  }
+
+  async function dispatchBingDragPx(cruiser, canvas, dx, dy) {
+    if (!canvas) return false;
+    const rect = canvas.getBoundingClientRect();
+    const padX = Math.max(40, Math.min(100, Math.round(rect.width * 0.12)));
+    const padY = Math.max(40, Math.min(100, Math.round(rect.height * 0.14)));
+    let startX = Math.round(rect.left + rect.width * 0.50);
+    let startY = Math.round(rect.top + rect.height * 0.50);
+    if (dx < 0) startX = Math.round(Math.min(rect.right - padX, rect.left + rect.width * 0.50 + Math.abs(dx) * 0.45));
+    else if (dx > 0) startX = Math.round(Math.max(rect.left + padX, rect.left + rect.width * 0.50 - Math.abs(dx) * 0.45));
+    if (dy < 0) startY = Math.round(Math.min(rect.bottom - padY, rect.top + rect.height * 0.50 + Math.abs(dy) * 0.45));
+    else if (dy > 0) startY = Math.round(Math.max(rect.top + padY, rect.top + rect.height * 0.50 - Math.abs(dy) * 0.45));
+
+    const dragTarget = (typeof document.elementFromPoint === 'function' && document.elementFromPoint(startX, startY)) || canvas;
+    const mkMouse = (type, x, y, buttons, mx, my) => new MouseEvent(type, {
+      bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, screenX: x, screenY: y, movementX: mx, movementY: my, button: 0, buttons
+    });
+    const mkPtr = (type, x, y, buttons, mx, my) => (typeof PointerEvent === 'function')
+      ? new PointerEvent(type, { bubbles: true, cancelable: true, view: window, pointerId: 1, pointerType: 'mouse', isPrimary: true, clientX: x, clientY: y, screenX: x, screenY: y, movementX: mx, movementY: my, button: 0, buttons })
+      : null;
+    const fire = (pType, mType, x, y, buttons, mx = 0, my = 0) => {
+      const pe = mkPtr(pType, x, y, buttons, mx, my);
+      if (pe) dragTarget.dispatchEvent(pe);
+      dragTarget.dispatchEvent(mkMouse(mType, x, y, buttons, mx, my));
+    };
+
+    fire('pointerdown', 'mousedown', startX, startY, 1, 0, 0);
+    const steps = 10;
+    let prevX = startX, prevY = startY;
+    for (let s = 1; s <= steps && cruiser.active; s++) {
+      const frac = s / steps;
+      const curX = Math.round(startX + dx * frac);
+      const curY = Math.round(startY + dy * frac);
+      fire('pointermove', 'mousemove', curX, curY, 1, curX - prevX, curY - prevY);
+      prevX = curX; prevY = curY;
+      await cruiser.sleep(24);
+    }
+    fire('pointerup', 'mouseup', Math.round(startX + dx), Math.round(startY + dy), 0, 0, 0);
+    return true;
+  }
+
+  async function recoverBingFromTeleport(cruiser, beforeCoords, afterCoords, anomaly) {
+    const geo = getGeoNav();
+    const anchor = (cruiser && (cruiser.lastValidCoords || beforeCoords || cruiser.originCoords)) || null;
+    if (cruiser && typeof cruiser._diag === 'function') {
+      cruiser._diag('CAMERA_TELEPORT_BLOCKED', 'RECOVERING', {
+        reason: anomaly && anomaly.reason,
+        jumpMiles: anomaly ? Number(anomaly.jumpMiles.toFixed(2)) : 0,
+        distFromOriginMiles: anomaly ? Number(anomaly.distFromOriginMiles.toFixed(2)) : 0
+      });
+    }
+    if (cruiser && cruiser.hud && typeof cruiser.hud.update === 'function') {
+      cruiser.hud.update({ status: '🛡️ 텔레포트 차단 — 원위치 복귀 중' });
+    }
+    try {
+      if (typeof window !== 'undefined' && window.history && typeof window.history.back === 'function') {
+        window.history.back();
+        await cruiser.sleep(1400);
+        const afterBack = readBingGeoCoords(window);
+        if (afterBack && anchor && geo && geo.haversineMiles(anchor, afterBack) <= Math.max((cruiser.stepSize || 5) * 3 + 15, 25)) {
+          if (cruiser.targetZoom && (cruiser.targetZoom - afterBack.zoom) >= 1.2) {
+            await geo.restoreMapZoomInPlace(document, window, cruiser.targetZoom, 'bing', (ms) => cruiser.sleep(ms), () => cruiser.active);
+          }
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  async function performBingCalibratedDrag(cruiser, isSouth, dirX) {
+    const geo = getGeoNav();
+    const canvas = findBingMapCanvas(typeof document !== 'undefined' ? document : null);
+    if (!canvas) return false;
+    let startCoords = readBingGeoCoords(typeof window !== 'undefined' ? window : null);
+    if (startCoords && !cruiser.originCoords) initBingGeoNavState(cruiser);
+    const stepMiles = Math.max(0.5, Math.min(30, Number(cruiser.stepSize) || 5.0));
+
+    if (!geo || !startCoords) {
+      const r = canvas.getBoundingClientRect();
+      const dx = isSouth ? 0 : (dirX >= 0 ? -Math.round(r.width * 0.35) : Math.round(r.width * 0.35));
+      const dy = isSouth ? -Math.round(r.height * 0.35) : 0;
+      return await dispatchBingDragPx(cruiser, canvas, dx, dy);
+    }
+
+    const rect = canvas.getBoundingClientRect();
+    let plan = geo.computeDragPlanForStepMiles({
+      stepMiles,
+      lat: startCoords.lat,
+      zoom: startCoords.zoom,
+      canvasWidth: rect.width,
+      canvasHeight: rect.height,
+      isSouth: Boolean(isSouth),
+      dirX
+    });
+
+    if (plan.zoomTooFarOut) {
+      await geo.restoreMapZoomInPlace(document, window, plan.recommendedZoom, 'bing', (ms) => cruiser.sleep(ms), () => cruiser.active);
+      if (!cruiser.active) return false;
+      const zc = readBingGeoCoords(window);
+      if (zc) {
+        startCoords = zc;
+        cruiser.targetZoom = Math.max(cruiser.targetZoom || zc.zoom, zc.zoom);
+        plan = geo.computeDragPlanForStepMiles({
+          stepMiles,
+          lat: startCoords.lat,
+          zoom: startCoords.zoom,
+          canvasWidth: rect.width,
+          canvasHeight: rect.height,
+          isSouth: Boolean(isSouth),
+          dirX
+        });
+      }
+    }
+
+    let curCoords = startCoords;
+    let totalMoved = 0;
+    let moved = false;
+    const maxSub = Math.max(1, Math.min(geo.MAX_SUB_DRAGS || 8, plan.subDragCount + 2));
+
+    for (let s = 0; s < maxSub && cruiser.active; s++) {
+      const rem = Math.max(0.05, stepMiles - totalMoved);
+      const sp = geo.computeDragPlanForStepMiles({
+        stepMiles: rem,
+        lat: curCoords.lat,
+        zoom: curCoords.zoom,
+        canvasWidth: rect.width,
+        canvasHeight: rect.height,
+        isSouth: Boolean(isSouth),
+        dirX
+      });
+      await dispatchBingDragPx(cruiser, canvas, sp.dx, sp.dy);
+      await cruiser.sleep(420);
+      if (!cruiser.active) return false;
+
+      const afterSub = readBingGeoCoords(window);
+      if (!afterSub) {
+        moved = true;
+        break;
+      }
+      const delta = geo.haversineMiles(curCoords, afterSub);
+      if (delta > 0.002) moved = true;
+      const anom = geo.detectCameraAnomaly({
+        beforeCoords: startCoords,
+        afterCoords: afterSub,
+        bounds: cruiser.geoBounds,
+        targetZoom: cruiser.targetZoom,
+        expectedMoveMiles: stepMiles
+      });
+      if (anom.isTeleport) {
+        await recoverBingFromTeleport(cruiser, startCoords, afterSub, anom);
+        return false;
+      }
+      curCoords = afterSub;
+      totalMoved = geo.haversineMiles(startCoords, curCoords);
+      if (totalMoved >= stepMiles * 0.88) break;
+    }
+
+    if (moved && curCoords) {
+      cruiser.lastValidCoords = Object.assign({}, curCoords);
+    }
+    return moved;
+  }
+
+  function recordBingActualMoveDistance(cruiser, beforeCoords, fallbackIfNoCoords = false) {
+    const geo = getGeoNav();
+    const afterCoords = readBingGeoCoords(typeof window !== 'undefined' ? window : null);
+    if (!cruiser) return { actualMiles: 0, teleported: false, afterCoords };
+    if (geo && beforeCoords && afterCoords) {
+      const anom = geo.detectCameraAnomaly({
+        beforeCoords,
+        afterCoords,
+        bounds: cruiser.geoBounds,
+        targetZoom: cruiser.targetZoom,
+        expectedMoveMiles: cruiser.stepSize || 5.0
+      });
+      if (anom.isTeleport) {
+        return { actualMiles: 0, teleported: true, anomaly: anom, afterCoords };
+      }
+      const mi = geo.haversineMiles(beforeCoords, afterCoords);
+      cruiser.totalDistance = (cruiser.totalDistance || 0) + mi;
+      cruiser.lastValidCoords = Object.assign({}, afterCoords);
+      return { actualMiles: mi, teleported: false, afterCoords };
+    }
+    if (fallbackIfNoCoords) {
+      const step = Math.max(0.5, Number(cruiser.stepSize) || 5.0);
+      cruiser.totalDistance = (cruiser.totalDistance || 0) + step;
+      return { actualMiles: step, teleported: false, afterCoords };
+    }
+    return { actualMiles: 0, teleported: false, afterCoords };
+  }
+
+  async function guardBingPostSearchCamera(cruiser, beforeCoords) {
+    const geo = getGeoNav();
+    if (!cruiser || !geo || !beforeCoords) return { teleported: false, zoomRestored: false };
+    const afterCoords = readBingGeoCoords(typeof window !== 'undefined' ? window : null);
+    if (!afterCoords) return { teleported: false, zoomRestored: false };
+    const anom = geo.detectCameraAnomaly({
+      beforeCoords,
+      afterCoords,
+      bounds: cruiser.geoBounds,
+      targetZoom: cruiser.targetZoom,
+      expectedMoveMiles: 0
+    });
+    if (anom.isTeleport) {
+      await recoverBingFromTeleport(cruiser, beforeCoords, afterCoords, anom);
+      return { teleported: true, zoomRestored: false, anomaly: anom };
+    }
+    if (anom.isZoomDrift) {
+      await geo.restoreMapZoomInPlace(document, window, cruiser.targetZoom || beforeCoords.zoom, 'bing', (ms) => cruiser.sleep(ms), () => cruiser.active);
+      return { teleported: false, zoomRestored: true };
+    }
+    cruiser.lastValidCoords = Object.assign({}, afterCoords);
+    return { teleported: false, zoomRestored: false };
+  }
+
   async function performBingFastEscapeMove(cruiser, sendMessageSafe, isSouth, dirX) {
     const before = typeof cruiser._mapCenterSig === 'function' ? cruiser._mapCenterSig() : null;
+    const beforeCoords = readBingGeoCoords(typeof window !== 'undefined' ? window : null);
+    const dragged = await performBingCalibratedDrag(cruiser, !!isSouth, dirX);
+    if (!cruiser.active) return { moved: false, aborted: true, actualMiles: 0 };
+    const afterDrag = typeof cruiser._mapCenterSig === 'function' ? cruiser._mapCenterSig() : null;
+    if (dragged && before && afterDrag && afterDrag !== before) {
+      const rec = recordBingActualMoveDistance(cruiser, beforeCoords, false);
+      return { moved: !rec.teleported, teleported: rec.teleported, actualMiles: rec.actualMiles };
+    }
     if (typeof sendMessageSafe === 'function') {
       if (isSouth) {
         sendMessageSafe({ action: 'reverseAndMoveSouth', newDirection: dirX, cruiserDir: dirX });
@@ -506,25 +860,14 @@
         sendMessageSafe({ action: 'performHardwareMove', direction: 'HORIZONTAL', cruiserDir: dirX });
       }
     }
-    await cruiser.sleep(320);
-    if (!cruiser.active) return { moved: false, aborted: true };
-    const afterHw = typeof cruiser._mapCenterSig === 'function' ? cruiser._mapCenterSig() : null;
-    if (!afterHw || afterHw === before) {
-      if (typeof cruiser._performInPageCanvasDrag === 'function') {
-        const dragged = await cruiser._performInPageCanvasDrag(!!isSouth, dirX);
-        if (dragged) await cruiser.sleep(420);
-      }
-    }
-    if (!cruiser.active) return { moved: false, aborted: true };
-    const afterDrag = typeof cruiser._mapCenterSig === 'function' ? cruiser._mapCenterSig() : null;
-    if (before && afterDrag && afterDrag !== before) {
-      return { moved: true };
-    }
+    await cruiser.sleep(420);
+    if (!cruiser.active) return { moved: false, aborted: true, actualMiles: 0 };
     if (typeof cruiser._confirmMapMoved === 'function') {
-      const ack = await cruiser._confirmMapMoved(before, 2500, { isSouth: !!isSouth, dirX });
-      return { moved: Boolean(ack && ack.confirmed), error: ack && ack.error };
+      const ack = await cruiser._confirmMapMoved(before, 3500, { isSouth: !!isSouth, dirX });
+      const rec = ack && ack.confirmed ? recordBingActualMoveDistance(cruiser, beforeCoords, false) : { actualMiles: 0, teleported: false };
+      return { moved: Boolean(ack && ack.confirmed && !rec.teleported), error: ack && ack.error, actualMiles: rec.actualMiles };
     }
-    return { moved: true };
+    return { moved: true, actualMiles: 0 };
   }
 
   async function handleBingEmptySector({ cruiser, scraper, sendMessageSafe }) {
@@ -567,6 +910,7 @@
       });
     }
 
+    const bTimings = getBingSpeedTimings(cruiser);
     const escRes = await ctrl.executeEscapeCycle({
       isActive: () => Boolean(cruiser.active),
       getDirection: () => cruiser.dirX,
@@ -579,22 +923,25 @@
         return cruiser.dirX;
       },
       moveHorizontal: async (dir) => {
-        cruiser.totalDistance = (cruiser.totalDistance || 0) + (cruiser.stepSize || 9.0);
         cruiser.currentXSteps = (cruiser.currentXSteps || 0) + 1;
         cruiser.lineSteps = (cruiser.lineSteps || 0) + 1;
         return await performBingFastEscapeMove(cruiser, sendMessageSafe, false, dir);
       },
       moveSouth: async (newDir) => {
-        cruiser.totalDistance = (cruiser.totalDistance || 0) + (cruiser.stepSize || 9.0);
         return await performBingFastEscapeMove(cruiser, sendMessageSafe, true, newDir);
       },
       searchAndCheckLeads: async () => {
+        const preSearchCoords = readBingGeoCoords(typeof window !== 'undefined' ? window : null);
         if (scraper && typeof scraper.clickSearchThisArea === 'function') {
           try { scraper.clickSearchThisArea(); } catch (_) {}
         }
         triggerBingAreaRefresh(document, window, { aggressive: true, allowSearchSubmit: true });
-        await cruiser.sleep(2200);
+        await cruiser.sleep(2000);
         if (!cruiser.active) return { hasLeads: false, aborted: true };
+        const guard = await guardBingPostSearchCamera(cruiser, preSearchCoords);
+        if (guard && guard.teleported) {
+          return { hasLeads: false, count: 0, teleported: true };
+        }
         let found = false;
         if (typeof cruiser.checkResultsWithTimeout === 'function') {
           found = Boolean(await cruiser.checkResultsWithTimeout());
@@ -618,8 +965,8 @@
         }
       },
       sleep: (ms) => cruiser.sleep(ms),
-      stepDelayMs: 320,
-      southDelayMs: 450
+      stepDelayMs: bTimings.escapeStepDelayMs,
+      southDelayMs: bTimings.escapeSouthDelayMs
     });
 
     if (!cruiser.active || escRes.outcome === 'STOPPED') {
@@ -695,7 +1042,8 @@
       if (pauseDecision !== 'RESUME' || !cruiser.active) {
         return { action: 'BREAK_LOOP' };
       }
-      // Resumed by user at new map location -> trigger immediate search & harvest if populated
+      // Resumed by user at new map location -> re-anchor origin bounds & scan!
+      initBingGeoNavState(cruiser);
       if (scraper && typeof scraper.clickSearchThisArea === 'function') {
         try { scraper.clickSearchThisArea(); } catch (_) {}
       }
@@ -708,7 +1056,8 @@
       return { action: 'CONTINUE_LOOP' };
     }
 
-    // CYCLE_FAILED_CONTINUE_SCAN -> keep scanning on new scanline
+    // CYCLE_FAILED_CONTINUE_SCAN -> keep scanning on new scanline (honoring speedMult)
+    await cruiser.sleep(bTimings.emptyDelayMs);
     return { action: 'CONTINUE_LOOP' };
   }
 
@@ -735,7 +1084,17 @@
     ensureBingObstacleController,
     clearBingObstaclePause,
     resumeBingCruiserFromObstacle,
-    handleBingEmptySector
+    handleBingEmptySector,
+    readBingGeoCoords,
+    getBingSpeedTimings,
+    getBingMoveWaitMs,
+    initBingGeoNavState,
+    applyBingLiveConfig,
+    checkBingGeoBoundary,
+    performBingCalibratedDrag,
+    recordBingActualMoveDistance,
+    guardBingPostSearchCamera,
+    recoverBingFromTeleport
   });
 
   // Capture session meta on initial page load & URL changes (lightweight, read-only)

@@ -91,8 +91,9 @@ function patchStagedSiblingExtension({
   gmapsSessionExportSourcePath = path.join(__dirname, 'xpider-gmaps-session-export.js'),
   gmapsNetTapSourcePath = path.join(__dirname, 'xpider-gmaps-network-tap.js'),
   obstacleEscapeSourcePath = path.join(__dirname, 'xpider-cruiser-obstacle-escape.js'),
-  suiteVersion = 'v7.1.0-rc61',
-  rcLabel = 'RC61',
+  geoNavSourcePath = path.join(__dirname, 'xpider-cruiser-geo-nav.js'),
+  suiteVersion = 'v7.1.0-rc62',
+  rcLabel = 'RC62',
   commitShort = '',
   builtAtUtc = new Date().toISOString(),
   suiteIconsRoot = path.join(__dirname, 'suite-icons'),
@@ -273,8 +274,8 @@ function patchStagedSiblingExtension({
     appShortName: SIBLING_SHORT_NAMES[role] || role,
     appName: String(manifest.name || ''),
     appVersion: String(manifest.version || ''),
-    suiteVersion: String(suiteVersion || 'v7.1.0-rc61'),
-    rcLabel: String(rcLabel || 'RC61'),
+    suiteVersion: String(suiteVersion || 'v7.1.0-rc62'),
+    rcLabel: String(rcLabel || 'RC62'),
     commitShort: String(commitShort || '').trim().toLowerCase(),
     builtAtUtc: String(builtAtUtc || new Date().toISOString()),
     masterExtensionId: SUITE_IDS.autoform,
@@ -322,12 +323,20 @@ function patchStagedSiblingExtension({
   let bingStabilityInstalled = false;
   let bingSessionExportInstalled = false;
   let obstacleEscapeInstalled = false;
+  let geoNavInstalled = false;
   if (role === 'bingmaps') {
     const spHtmlPath = path.join(targetExtDir, 'sidepanel.html');
     const spJsPath = path.join(targetExtDir, 'sidepanel.js');
     const contentJsPath = path.join(targetExtDir, 'content.js');
     const hasFullBingMapsSources = fs.existsSync(spHtmlPath) && fs.existsSync(spJsPath) && fs.existsSync(contentJsPath);
     if (hasFullBingMapsSources) {
+      if (!fs.existsSync(geoNavSourcePath)) {
+        throw new Error(`GEO_NAV_SOURCE_NOT_FOUND: ${geoNavSourcePath}`);
+      }
+      const geoNavCode = fs.readFileSync(geoNavSourcePath, 'utf8');
+      new vm.Script(geoNavCode, { filename: 'xpider-cruiser-geo-nav.js' });
+      fs.writeFileSync(path.join(modulesDir, 'xpider-cruiser-geo-nav.js'), geoNavCode, 'utf8');
+
       if (!fs.existsSync(obstacleEscapeSourcePath)) {
         throw new Error(`OBSTACLE_ESCAPE_SOURCE_NOT_FOUND: ${obstacleEscapeSourcePath}`);
       }
@@ -356,11 +365,16 @@ function patchStagedSiblingExtension({
       new vm.Script(expCode, { filename: 'xpider-bingmaps-session-export.js' });
       fs.writeFileSync(path.join(modulesDir, 'xpider-bingmaps-session-export.js'), expCode, 'utf8');
 
-      // 6.0 Inject modules/xpider-cruiser-obstacle-escape.js + modules/xpider-bingmaps-cruiser-stability.js into manifest.json content_scripts before content.js
+      // 6.0 Inject modules/xpider-cruiser-geo-nav.js + modules/xpider-cruiser-obstacle-escape.js + modules/xpider-bingmaps-cruiser-stability.js into manifest.json content_scripts before content.js
       if (Array.isArray(manifest.content_scripts) && manifest.content_scripts.length > 0) {
         let csChanged = false;
         for (const cs of manifest.content_scripts) {
           if (cs && Array.isArray(cs.js) && cs.js.includes('content.js')) {
+            if (!cs.js.includes('modules/xpider-cruiser-geo-nav.js')) {
+              const idxGeo = cs.js.indexOf('content.js');
+              cs.js.splice(idxGeo, 0, 'modules/xpider-cruiser-geo-nav.js');
+              csChanged = true;
+            }
             if (!cs.js.includes('modules/xpider-cruiser-obstacle-escape.js')) {
               const idxObs = cs.js.indexOf('content.js');
               cs.js.splice(idxObs, 0, 'modules/xpider-cruiser-obstacle-escape.js');
@@ -539,6 +553,60 @@ function patchStagedSiblingExtension({
         bingSessionExportInstalled = true;
       }
 
+      // [RC62] Persist & live-sync BingMaps Range / Step Size / Speed / Skip K sliders while running!
+      if (!spJs.includes('RC62_BING_LIVE_SLIDERS_PATCHED')) {
+        const bSliderAnchor = "  cruiserRange.addEventListener('input', (e) => {";
+        if (spJs.includes(bSliderAnchor)) {
+          spJs = spJs.replace(
+            bSliderAnchor,
+            [
+              '  // [RC62] Persist & live-sync BingMaps cruiser sliders (Range / Step / Speed / Empty-Skip K)',
+              '  const _rc62SyncBingSliders = (pushLive) => {',
+              '    const rVal = cruiserRange ? Math.max(1, Math.min(500, parseInt(cruiserRange.value, 10) || 5)) : 5;',
+              '    const sVal = cruiserStep ? Math.max(0.5, Math.min(30, parseFloat(cruiserStep.value) || 3.5)) : 3.5;',
+              '    const spVal = cruiserSpeed ? Math.max(0.1, Math.min(3.0, parseFloat(cruiserSpeed.value) || 1.0)) : 1.0;',
+              '    const kEl = document.getElementById(\'cruiserSkipK\');',
+              '    const kVal = kEl ? Math.max(2, Math.min(5, parseInt(kEl.value, 10) || 3)) : 3;',
+              '    try { chrome.storage.local.set({ xpider_bing_cruiser_cfg_v1: { range: rVal, stepSize: sVal, speedMult: spVal, emptySkipThreshold: kVal } }); } catch (_) {}',
+              '    if (pushLive) {',
+              '      try {',
+              '        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {',
+              '          if (tabs && tabs[0] && tabs[0].id) {',
+              '            xpiderSendMessage(tabs[0].id, { action: \'updateCruiserConfig\', range: rVal, stepSize: sVal, speedMult: spVal, emptySkipThreshold: kVal });',
+              '          }',
+              '        });',
+              '      } catch (_) {}',
+              '    }',
+              '  };',
+              '  try {',
+              '    chrome.storage.local.get([\'xpider_bing_cruiser_cfg_v1\'], (res) => {',
+              '      const cfg = res && res.xpider_bing_cruiser_cfg_v1;',
+              '      if (!cfg) return;',
+              '      if (cruiserRange && Number.isFinite(Number(cfg.range))) { cruiserRange.value = String(cfg.range); cruiserRangeVal.innerText = `${cfg.range} Mi`; }',
+              '      if (cruiserStep && Number.isFinite(Number(cfg.stepSize))) { cruiserStep.value = String(cfg.stepSize); cruiserStepVal.innerText = `${parseFloat(cfg.stepSize).toFixed(1)} Mi`; }',
+              '      if (cruiserSpeed && Number.isFinite(Number(cfg.speedMult))) {',
+              '        cruiserSpeed.value = String(cfg.speedMult);',
+              '        const v = parseFloat(cfg.speedMult).toFixed(1);',
+              '        cruiserSpeedVal.innerText = `${v}x (${v > 1.0 ? \'Fast\' : (v < 1.0 ? \'Slow\' : \'Normal\')})`;',
+              '      }',
+              '      const kEl = document.getElementById(\'cruiserSkipK\');',
+              '      const kValEl = document.getElementById(\'cruiserSkipKVal\');',
+              '      if (kEl && Number.isFinite(Number(cfg.emptySkipThreshold))) { kEl.value = String(cfg.emptySkipThreshold); if (kValEl) kValEl.textContent = String(cfg.emptySkipThreshold); }',
+              '    });',
+              '  } catch (_) {}',
+              '  if (cruiserRange) cruiserRange.addEventListener(\'input\', () => _rc62SyncBingSliders(true));',
+              '  if (cruiserStep) cruiserStep.addEventListener(\'input\', () => _rc62SyncBingSliders(true));',
+              '  if (cruiserSpeed) cruiserSpeed.addEventListener(\'input\', () => _rc62SyncBingSliders(true));',
+              '  const _rc62BingSkipEl = document.getElementById(\'cruiserSkipK\');',
+              '  if (_rc62BingSkipEl) _rc62BingSkipEl.addEventListener(\'input\', () => _rc62SyncBingSliders(true));',
+              '  // RC62_BING_LIVE_SLIDERS_PATCHED',
+              bSliderAnchor
+            ].join('\n')
+          );
+          spJsModified = true;
+        }
+      }
+
       if (spJsModified) {
         new vm.Script(spJs, { filename: 'bingmaps/sidepanel.js' });
         fs.writeFileSync(spJsPath, spJs, 'utf8');
@@ -556,7 +624,7 @@ function patchStagedSiblingExtension({
           throw new Error(`BING_CONTENT_START_MSG_ANCHOR_MISMATCH: expected >=2, found ${msgMatches}`);
         }
         contentJs = contentJs.split(msgStartAnchor).join(
-          "else if (req.action === 'startCruiser') cruiser.start(req.range, req.stepSize || 9.0, req.speedMult || 1.0, req.emptySkipThreshold, req.runId, req.moveTimeoutMs);\n  else if (req.action === 'resumeCruiser' && typeof XpiderBingStability !== 'undefined') XpiderBingStability.resumeBingCruiserFromObstacle(cruiser, scraper, sendMessageSafe);\n  else if (req.action === 'setCruiserMoveTimeout' && cruiser && typeof cruiser.setMoveTimeoutMs === 'function') cruiser.setMoveTimeoutMs(req.moveTimeoutMs);"
+          "else if (req.action === 'startCruiser') cruiser.start(req.range, req.stepSize || 9.0, req.speedMult || 1.0, req.emptySkipThreshold, req.runId, req.moveTimeoutMs);\n  else if (req.action === 'updateCruiserConfig' && typeof XpiderBingStability !== 'undefined') XpiderBingStability.applyBingLiveConfig(cruiser, req);\n  else if (req.action === 'resumeCruiser' && typeof XpiderBingStability !== 'undefined') XpiderBingStability.resumeBingCruiserFromObstacle(cruiser, scraper, sendMessageSafe);\n  else if (req.action === 'setCruiserMoveTimeout' && cruiser && typeof cruiser.setMoveTimeoutMs === 'function') cruiser.setMoveTimeoutMs(req.moveTimeoutMs);"
         );
 
         const startSigAnchor = 'async start(range, stepSize, speedMult, emptySkipThreshold, externalRunId) {';
@@ -919,7 +987,110 @@ function patchStagedSiblingExtension({
           contentJsModified = true;
         }
 
-        // 9. Auto-resume hook after bounded self-heal reload + marker
+        // 9. [RC62] Precision Geo-Navigation patches on BingMaps MapCruiser (Web Mercator step drag, real Haversine distance, real Range bounds, teleport guard, unclamped speed)
+        if (!contentJs.includes('RC62_BING_GEONAV_PATCHED')) {
+          // 9a. Init geo-nav origin & speed timings on cruiser.start()
+          const bingStartInitAnchor = "        this.hud.update({ status: 'Engaging Precision Scan', direction: 'Calibrating' });\n        this.run();";
+          if (contentJs.includes(bingStartInitAnchor)) {
+            contentJs = contentJs.replace(
+              bingStartInitAnchor,
+              "        if (typeof XpiderBingStability !== 'undefined' && typeof XpiderBingStability.initBingGeoNavState === 'function') XpiderBingStability.initBingGeoNavState(this);\n        " + bingStartInitAnchor
+            );
+          }
+
+          // 9b. Delegate _performInPageCanvasDrag to Web Mercator calibrated step drag (replaces hardcoded 40% canvas width!)
+          const bingDragSigAnchor = '    async _performInPageCanvasDrag(isSouth, dirX) {\r\n        try {';
+          const bingDragSigAnchorLf = '    async _performInPageCanvasDrag(isSouth, dirX) {\n        try {';
+          const bingDragCalibrated = "    async _performInPageCanvasDrag(isSouth, dirX) {\n        if (typeof XpiderBingStability !== 'undefined' && typeof XpiderBingStability.performBingCalibratedDrag === 'function') {\n            return await XpiderBingStability.performBingCalibratedDrag(this, isSouth, dirX);\n        }\n        try {";
+          if (contentJs.includes(bingDragSigAnchor)) contentJs = contentJs.replace(bingDragSigAnchor, bingDragCalibrated);
+          else if (contentJs.includes(bingDragSigAnchorLf)) contentJs = contentJs.replace(bingDragSigAnchorLf, bingDragCalibrated);
+
+          // 9c. Check real geographic Exploration Range bounds before each step in run()
+          const bingRowAnchor = '            const rowWidth = (this.currentYSteps === 0) ? this.maxSteps : this.maxSteps * 2;';
+          if (contentJs.includes(bingRowAnchor)) {
+            contentJs = contentJs.replace(
+              bingRowAnchor,
+              [
+                '            const _rc62Bound = (typeof XpiderBingStability !== \'undefined\' && typeof XpiderBingStability.checkBingGeoBoundary === \'function\') ? XpiderBingStability.checkBingGeoBoundary(this) : { hitRowBoundary: false, hitSouthComplete: false, outOfHardFence: false };',
+                '            if (_rc62Bound.outOfHardFence && typeof XpiderBingStability !== \'undefined\' && typeof XpiderBingStability.recoverBingFromTeleport === \'function\') {',
+                '                await XpiderBingStability.recoverBingFromTeleport(this, this.lastValidCoords, _rc62Bound.curCoords, { reason: \'TELEPORT_OUTSIDE_RANGE_FENCE\', jumpMiles: 0, distFromOriginMiles: _rc62Bound.distFromOriginMiles || 0 });',
+                '                continue;',
+                '            }',
+                '            if (_rc62Bound.hitSouthComplete) {',
+                '                this.hud.update({ status: `Mission Complete (${this.rangeMiles} Mi) ✅` });',
+                '                this.stop(\'RANGE_COMPLETE\');',
+                '                break;',
+                '            }',
+                '            const rowWidth = _rc62Bound.hitRowBoundary ? this.currentXSteps : ((this.currentYSteps === 0) ? this.maxSteps : this.maxSteps * 2);'
+              ].join('\n')
+            );
+          }
+
+          // 9d. Capture pre-move geo coords & fix moveDelay (remove broken 2000ms floor clamp so 1.0x..3.0x actually speeds up!)
+          const bingMoveBeforeAnchor = '            const moveBeforeSig = this._mapCenterSig();';
+          if (contentJs.includes(bingMoveBeforeAnchor)) {
+            contentJs = contentJs.replace(
+              bingMoveBeforeAnchor,
+              '            const moveBeforeSig = this._mapCenterSig();\n            const _geoBeforeMove = (typeof XpiderBingStability !== \'undefined\' && typeof XpiderBingStability.readBingGeoCoords === \'function\') ? XpiderBingStability.readBingGeoCoords(window) : null;'
+            );
+          }
+          const bingMoveDelayAnchor = '            const moveDelay = Math.max(this.baseDelay, 2000);';
+          if (contentJs.includes(bingMoveDelayAnchor)) {
+            contentJs = contentJs.replace(
+              bingMoveDelayAnchor,
+              '            const moveDelay = (typeof XpiderBingStability !== \'undefined\' && typeof XpiderBingStability.getBingMoveWaitMs === \'function\') ? XpiderBingStability.getBingMoveWaitMs(this) : Math.max(this.baseDelay, 800);'
+            );
+          }
+
+          // 9e. Record REAL Haversine distance immediately after confirmed move (instead of fake += stepSize only when hasResults!)
+          const bingMoveAckLogAnchor = "                this._diag('MOVE_ACK', 'OK', { phase: 'END', elapsedMs: ack.elapsedMs, traceId: moveTraceId });";
+          if (contentJs.includes(bingMoveAckLogAnchor)) {
+            contentJs = contentJs.replace(
+              bingMoveAckLogAnchor,
+              [
+                bingMoveAckLogAnchor,
+                '                if (typeof XpiderBingStability !== \'undefined\' && typeof XpiderBingStability.recordBingActualMoveDistance === \'function\') {',
+                '                    const _mvRec = XpiderBingStability.recordBingActualMoveDistance(this, _geoBeforeMove, false);',
+                '                    if (_mvRec && _mvRec.teleported) {',
+                '                        await XpiderBingStability.recoverBingFromTeleport(this, _geoBeforeMove, _mvRec.afterCoords, _mvRec.anomaly);',
+                '                        continue;',
+                '                    }',
+                '                    this.hud.update({ distance: this.totalDistance });',
+                '                }'
+              ].join('\n')
+            );
+          }
+
+          // 9f. Guard post-search camera against Bing Maps teleport / auto-zoom-out
+          const bingPostSearchAnchor = '            this.hud.update({ status: \'Scanning sector...\' });';
+          if (contentJs.includes(bingPostSearchAnchor)) {
+            contentJs = contentJs.replace(
+              bingPostSearchAnchor,
+              [
+                '            if (typeof XpiderBingStability !== \'undefined\' && typeof XpiderBingStability.guardBingPostSearchCamera === \'function\') {',
+                '                const _postG = await XpiderBingStability.guardBingPostSearchCamera(this, this.lastValidCoords || _geoBeforeMove);',
+                '                if (_postG && _postG.teleported) {',
+                '                    await XpiderBingStability.handleBingEmptySector({ cruiser: this, scraper, sendMessageSafe });',
+                '                    continue;',
+                '                }',
+                '            }',
+                bingPostSearchAnchor
+              ].join('\n')
+            );
+          }
+
+          // 9g. Remove legacy fake `this.totalDistance += this.stepSize;` so COVERED reflects true Haversine miles!
+          const bingFakeDistAnchor = '            this.totalDistance += this.stepSize;';
+          if (contentJs.includes(bingFakeDistAnchor)) {
+            contentJs = contentJs.replace(
+              bingFakeDistAnchor,
+              '            // [RC62] Real Haversine distance already accumulated on MOVE_ACK (zero fake += stepSize!)'
+            );
+          }
+          contentJs += '\n// RC62_BING_GEONAV_PATCHED\n';
+        }
+
+        // 10. Auto-resume hook after bounded self-heal reload + marker
         contentJs += [
           '',
           '// RC52_STABILITY_PATCHED',
@@ -951,6 +1122,7 @@ function patchStagedSiblingExtension({
       bingMoveTimeoutInstalled = true;
       bingStabilityInstalled = contentJs.includes('RC52_STABILITY_PATCHED') && fs.existsSync(path.join(modulesDir, 'xpider-bingmaps-cruiser-stability.js'));
       obstacleEscapeInstalled = contentJs.includes('handleBingEmptySector') && fs.existsSync(path.join(modulesDir, 'xpider-cruiser-obstacle-escape.js'));
+      geoNavInstalled = contentJs.includes('RC62_BING_GEONAV_PATCHED') && fs.existsSync(path.join(modulesDir, 'xpider-cruiser-geo-nav.js'));
     }
   }
 
@@ -978,6 +1150,13 @@ function patchStagedSiblingExtension({
       if (!fs.existsSync(obstacleEscapeSourcePath)) {
         throw new Error(`OBSTACLE_ESCAPE_SOURCE_NOT_FOUND: ${obstacleEscapeSourcePath}`);
       }
+      if (!fs.existsSync(geoNavSourcePath)) {
+        throw new Error(`GEO_NAV_SOURCE_NOT_FOUND: ${geoNavSourcePath}`);
+      }
+
+      const gGeoNavCode = fs.readFileSync(geoNavSourcePath, 'utf8');
+      new vm.Script(gGeoNavCode, { filename: 'xpider-cruiser-geo-nav.js' });
+      fs.writeFileSync(path.join(modulesDir, 'xpider-cruiser-geo-nav.js'), gGeoNavCode, 'utf8');
 
       const gObsEscCode = fs.readFileSync(obstacleEscapeSourcePath, 'utf8');
       new vm.Script(gObsEscCode, { filename: 'xpider-cruiser-obstacle-escape.js' });
@@ -995,13 +1174,18 @@ function patchStagedSiblingExtension({
       new vm.Script(netTapCode, { filename: 'xpider-gmaps-network-tap.js' });
       fs.writeFileSync(path.join(modulesDir, 'xpider-gmaps-network-tap.js'), netTapCode, 'utf8');
 
-      // 7a. Prepend modules/xpider-cruiser-obstacle-escape.js + modules/xpider-gmaps-cruiser-engine.js before content.js AND register MAIN-world document_start network tap
+      // 7a. Prepend modules/xpider-cruiser-geo-nav.js + modules/xpider-cruiser-obstacle-escape.js + modules/xpider-gmaps-cruiser-engine.js before content.js AND register MAIN-world document_start network tap
       if (Array.isArray(manifest.content_scripts)) {
         let gCsChanged = false;
         let firstMapsMatches = null;
         for (const cs of manifest.content_scripts) {
           if (cs && Array.isArray(cs.js) && cs.js.includes('content.js')) {
             if (!firstMapsMatches && Array.isArray(cs.matches)) firstMapsMatches = cs.matches.slice();
+            if (!cs.js.includes('modules/xpider-cruiser-geo-nav.js')) {
+              const idxGeo = cs.js.indexOf('content.js');
+              cs.js.splice(idxGeo, 0, 'modules/xpider-cruiser-geo-nav.js');
+              gCsChanged = true;
+            }
             if (!cs.js.includes('modules/xpider-cruiser-obstacle-escape.js')) {
               const idxObs = cs.js.indexOf('content.js');
               cs.js.splice(idxObs, 0, 'modules/xpider-cruiser-obstacle-escape.js');
@@ -1103,22 +1287,51 @@ function patchStagedSiblingExtension({
               cruiserSpeedAnchor,
               "  const cruiserEmptySkip = getEl('cruiserEmptySkip');",
               "  const cruiserEmptySkipVal = getEl('cruiserEmptySkipVal');",
+              "  const _rc62SyncGmapsSliders = (pushLive) => {",
+              "    const rVal = cruiserRange ? Math.max(1, Math.min(500, parseInt(cruiserRange.value, 10) || 5)) : 5;",
+              "    const sVal = cruiserStep ? Math.max(0.5, Math.min(30, parseFloat(cruiserStep.value) || 3.5)) : 3.5;",
+              "    const spVal = cruiserSpeed ? Math.max(0.1, Math.min(3.0, parseFloat(cruiserSpeed.value) || 0.3)) : 0.3;",
+              "    const kVal = cruiserEmptySkip ? Math.max(2, Math.min(5, parseInt(cruiserEmptySkip.value, 10) || 3)) : 3;",
+              "    try { chrome.storage.local.set({ xpider_gmaps_empty_skip_k_v1: kVal, xpider_gmaps_cruiser_cfg_v1: { range: rVal, stepSize: sVal, speedMult: spVal, emptySkipThreshold: kVal } }); } catch (_) {}",
+              "    if (pushLive) {",
+              "      try {",
+              "        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {",
+              "          if (tabs && tabs[0] && tabs[0].id) {",
+              "            xpiderSendMessage(tabs[0].id, { action: 'updateCruiserConfig', range: rVal, stepSize: sVal, speedMult: spVal, emptySkipThreshold: kVal });",
+              "          }",
+              "        });",
+              "      } catch (_) {}",
+              "    }",
+              "  };",
+              "  try {",
+              "    chrome.storage.local.get(['xpider_gmaps_empty_skip_k_v1', 'xpider_gmaps_cruiser_cfg_v1'], (r) => {",
+              "      const cfg = (r && r.xpider_gmaps_cruiser_cfg_v1) || {};",
+              "      if (cruiserRange && Number.isFinite(Number(cfg.range))) { cruiserRange.value = String(cfg.range); if (cruiserRangeVal) cruiserRangeVal.innerText = `${cfg.range} Mi`; }",
+              "      if (cruiserStep && Number.isFinite(Number(cfg.stepSize))) { cruiserStep.value = String(cfg.stepSize); if (cruiserStepVal) cruiserStepVal.innerText = `${parseFloat(cfg.stepSize).toFixed(1)} Mi`; }",
+              "      if (cruiserSpeed && Number.isFinite(Number(cfg.speedMult))) {",
+              "        cruiserSpeed.value = String(cfg.speedMult);",
+              "        const sv = parseFloat(cfg.speedMult).toFixed(1);",
+              "        const sl = sv <= 0.3 ? '느림' : (sv <= 0.8 ? '보통' : (sv <= 1.5 ? '빠름' : (sv <= 2.5 ? '초고속' : '최고속')));",
+              "        if (cruiserSpeedVal) cruiserSpeedVal.innerText = `${sv}x (${sl})`;",
+              "      }",
+              "      const savedK = cfg.emptySkipThreshold || (r && r.xpider_gmaps_empty_skip_k_v1);",
+              "      if (cruiserEmptySkip && savedK) {",
+              "        const k = Math.max(2, Math.min(5, parseInt(savedK, 10) || 3));",
+              "        cruiserEmptySkip.value = String(k);",
+              "        if (cruiserEmptySkipVal) cruiserEmptySkipVal.innerText = String(k);",
+              "      }",
+              "    });",
+              "  } catch (_) {}",
               "  if (cruiserEmptySkip) {",
-              "    try {",
-              "      chrome.storage.local.get(['xpider_gmaps_empty_skip_k_v1'], (r) => {",
-              "        if (r && r.xpider_gmaps_empty_skip_k_v1) {",
-              "          const k = Math.max(2, Math.min(5, parseInt(r.xpider_gmaps_empty_skip_k_v1, 10) || 3));",
-              "          cruiserEmptySkip.value = String(k);",
-              "          if (cruiserEmptySkipVal) cruiserEmptySkipVal.innerText = String(k);",
-              "        }",
-              "      });",
-              "    } catch (_) {}",
               "    cruiserEmptySkip.oninput = (e) => {",
               "      const k = Math.max(2, Math.min(5, parseInt(e.target.value, 10) || 3));",
               "      if (cruiserEmptySkipVal) cruiserEmptySkipVal.innerText = String(k);",
-              "      try { chrome.storage.local.set({ xpider_gmaps_empty_skip_k_v1: k }); } catch (_) {}",
+              "      _rc62SyncGmapsSliders(true);",
               "    };",
-              "  }"
+              "  }",
+              "  if (cruiserRange) cruiserRange.addEventListener('input', () => _rc62SyncGmapsSliders(true));",
+              "  if (cruiserStep) cruiserStep.addEventListener('input', () => _rc62SyncGmapsSliders(true));",
+              "  if (cruiserSpeed) cruiserSpeed.addEventListener('input', () => _rc62SyncGmapsSliders(true));"
             ].join('\n')
           );
           gSpJsModified = true;
@@ -1144,6 +1357,12 @@ function patchStagedSiblingExtension({
               "            safeSendMessage({ action: 'startScraping' });"
             ].join('\n')
           );
+          gSpJsModified = true;
+        }
+
+        // Fix Korean speed label typo
+        if (gSpJs.includes('엕스트리임')) {
+          gSpJs = gSpJs.replace(/엕스트리임/g, '최고속');
           gSpJsModified = true;
         }
 
@@ -1251,6 +1470,7 @@ function patchStagedSiblingExtension({
 
       gmapsEngineInstalled = gContentJs.includes('RC55_GMAPS_ENGINE_ATTACHED') && fs.existsSync(path.join(modulesDir, 'xpider-gmaps-cruiser-engine.js'));
       obstacleEscapeInstalled = fs.existsSync(path.join(modulesDir, 'xpider-cruiser-obstacle-escape.js'));
+      geoNavInstalled = fs.existsSync(path.join(modulesDir, 'xpider-cruiser-geo-nav.js'));
     }
   }
 
@@ -1274,7 +1494,8 @@ function patchStagedSiblingExtension({
     gmapsEngineInstalled,
     gmapsSessionExportInstalled,
     gmapsNetTapInstalled,
-    obstacleEscapeInstalled
+    obstacleEscapeInstalled,
+    geoNavInstalled
   };
 }
 
@@ -1287,8 +1508,8 @@ if (require.main === module) {
   const role = getArg('--role');
   const src = getArg('--source');
   const dst = getArg('--target');
-  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc61';
-  const rcLabel = getArg('--rc-label') || 'RC61';
+  const suiteVersion = getArg('--suite-version') || 'v7.1.0-rc62';
+  const rcLabel = getArg('--rc-label') || 'RC62';
   const commitShort = getArg('--commit-short') || '';
   const enforceMinVersion = args.includes('--enforce-min-version');
   try {
@@ -1301,7 +1522,7 @@ if (require.main === module) {
       commitShort,
       enforceMinVersion
     });
-    console.log(`SIBLING_PATCHED role=${res.role} id=${res.extensionId} ver=${res.version} peers=${res.peerCount} versionBar=${res.versionBarInjected}(${res.versionBarScriptSrc}) bingMoveTimeout=${res.bingMoveTimeoutInstalled} bingStability=${res.bingStabilityInstalled} bingSessionExport=${res.bingSessionExportInstalled} gmapsEngine=${res.gmapsEngineInstalled} gmapsSessionExport=${res.gmapsSessionExportInstalled} gmapsNetTap=${res.gmapsNetTapInstalled} obstacleEscape=${res.obstacleEscapeInstalled}`);
+    console.log(`SIBLING_PATCHED role=${res.role} id=${res.extensionId} ver=${res.version} peers=${res.peerCount} versionBar=${res.versionBarInjected}(${res.versionBarScriptSrc}) bingMoveTimeout=${res.bingMoveTimeoutInstalled} bingStability=${res.bingStabilityInstalled} bingSessionExport=${res.bingSessionExportInstalled} gmapsEngine=${res.gmapsEngineInstalled} gmapsSessionExport=${res.gmapsSessionExportInstalled} gmapsNetTap=${res.gmapsNetTapInstalled} obstacleEscape=${res.obstacleEscapeInstalled} geoNav=${res.geoNavInstalled}`);
     process.exit(0);
   } catch (err) {
     console.error(`[SIBLING_PATCH_ERROR] ${err.message}`);

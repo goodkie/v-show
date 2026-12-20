@@ -3874,6 +3874,204 @@ async function main() {
     }
   });
 
+  // TEST 34: RC62 Precision Geo-Navigation Engine (GMaps & BingMaps: Web Mercator Step Calibration, Haversine Distance, Real Geo Range Bounds, Teleport/Zoom Guard, Unified Speed Timings & Live Config)
+  await runTest('34. RC62 Precision Geo-Navigation Engine (GMaps & BingMaps step calibration, Haversine distance, real range bounds, teleport/zoom guard, speed timings & real E2E patching)', async () => {
+    const crypto = require('crypto');
+    const geoNav = require(path.join(ROOT, 'scripts', 'xpider-cruiser-geo-nav.js'));
+    const patcherMod = require(path.join(ROOT, 'scripts', 'patch_sibling_coop_proxy.js'));
+
+    // 1. URL coordinate parsing: GMaps @Zz, GMaps @Mm altitude, Bing cp+lvl, Bing mb box
+    const gZ = geoNav.parseGeoCoordsFromUrl('https://www.google.com/maps/search/restaurant/@40.7128,-74.0060,13.5z');
+    assert.ok(gZ && Math.abs(gZ.lat - 40.7128) < 1e-4 && Math.abs(gZ.lng - (-74.0060)) < 1e-4 && Math.abs(gZ.zoom - 13.5) < 0.01 && gZ.source === 'gmaps_z');
+
+    const gM = geoNav.parseGeoCoordsFromUrl('https://www.google.com/maps/search/restaurant/@40.7128,-74.0060,15000m/data=!3m1!1e3');
+    assert.ok(gM && Math.abs(gM.lat - 40.7128) < 1e-4 && Math.abs(gM.lng - (-74.0060)) < 1e-4 && gM.source === 'gmaps_m');
+    assert.ok(gM.zoom >= 11.5 && gM.zoom <= 14.5, `Expected realistic globe zoom from 15000m altitude, got ${gM.zoom}`);
+
+    const bCp = geoNav.parseGeoCoordsFromUrl('https://www.bing.com/maps?q=restaurant&cp=41.0342~-74.0285&lvl=14');
+    assert.ok(bCp && Math.abs(bCp.lat - 41.0342) < 1e-4 && Math.abs(bCp.lng - (-74.0285)) < 1e-4 && bCp.zoom === 14 && bCp.source === 'bing_cp');
+
+    const bMb = geoNav.parseGeoCoordsFromUrl('https://www.bing.com/maps/search?style=r&q=restaurant&mb=41.038281~-74.033153~41.030124~-74.023926');
+    assert.ok(bMb && Math.abs(bMb.lat - 41.0342) < 1e-3 && Math.abs(bMb.lng - (-74.0285)) < 1e-3 && bMb.zoom >= 12 && bMb.source === 'bing_box');
+
+    // 2. Haversine accuracy (NYC -> Newark ~8.5-9.5 Mi, NYC -> London ~3450+ Mi)
+    const nyc = { lat: 40.7128, lng: -74.0060, zoom: 13 };
+    const newark = { lat: 40.7357, lng: -74.1724, zoom: 13 };
+    const london = { lat: 51.5074, lng: -0.1278, zoom: 13 };
+    const nycNewarkMi = geoNav.haversineMiles(nyc, newark);
+    const nycLondonMi = geoNav.haversineMiles(nyc, london);
+    assert.ok(nycNewarkMi > 8.0 && nycNewarkMi < 10.0, `Expected NYC->Newark ~8.8 Mi, got ${nycNewarkMi}`);
+    assert.ok(nycLondonMi > 3400 && nycLondonMi < 3550, `Expected NYC->London ~3460 Mi, got ${nycLondonMi}`);
+
+    // 3. Web Mercator step->px calibration (never blind 420px!)
+    const planZ13 = geoNav.computeDragPlanForStepMiles({ stepMiles: 3.5, lat: 40.7128, zoom: 13, canvasWidth: 900, canvasHeight: 700, isSouth: false, dirX: 1 });
+    assert.strictEqual(planZ13.zoomTooFarOut, false);
+    assert.strictEqual(planZ13.subDragCount, 1);
+    assert.ok(planZ13.subDragPx >= 320 && planZ13.subDragPx <= 440, `Expected ~390px for 3.5 Mi at z=13, got ${planZ13.subDragPx}`);
+    assert.strictEqual(planZ13.dx, -planZ13.subDragPx); // EAST pans pointer LEFT
+
+    const planZ8 = geoNav.computeDragPlanForStepMiles({ stepMiles: 3.5, lat: 40.7128, zoom: 8, canvasWidth: 900, canvasHeight: 700, isSouth: false, dirX: 1 });
+    assert.strictEqual(planZ8.zoomTooFarOut, true, 'Zoom 8 must flag zoomTooFarOut instead of blindly dragging 420px (120+ Mi)!');
+    assert.ok(planZ8.neededPx < 28 && planZ8.subDragPx <= 28, `Zoom 8 subDragPx must NEVER be 420px, got ${planZ8.subDragPx}`);
+
+    const planMulti = geoNav.computeDragPlanForStepMiles({ stepMiles: 15.0, lat: 40.7128, zoom: 15, canvasWidth: 900, canvasHeight: 700, isSouth: false, dirX: 1 });
+    assert.ok(planMulti.subDragCount >= 2 && planMulti.subDragCount <= geoNav.MAX_SUB_DRAGS, `Expected bounded multi-drag for 15 Mi at z=15, got ${planMulti.subDragCount}`);
+
+    // 4. Real Geographic Exploration Range Bounds
+    const bounds = geoNav.createGeoBounds(nyc, 25, 3.5);
+    assert.ok(bounds && bounds.eastBoundLng > nyc.lng && bounds.southBoundLat < nyc.lat);
+    const inBox = geoNav.checkGeoBoundary({ lat: 40.71, lng: -73.85 }, bounds, 1);
+    assert.strictEqual(inBox.hitRowBoundary, false);
+    assert.strictEqual(inBox.hitSouthComplete, false);
+    assert.strictEqual(inBox.outOfHardFence, false);
+
+    const eastEdge = geoNav.checkGeoBoundary({ lat: 40.71, lng: bounds.eastBoundLng + 0.01 }, bounds, 1);
+    assert.strictEqual(eastEdge.hitEastEdge, true);
+    assert.strictEqual(eastEdge.hitRowBoundary, true);
+
+    const westEdge = geoNav.checkGeoBoundary({ lat: 40.71, lng: bounds.westTurnLng - 0.01 }, bounds, -1);
+    assert.strictEqual(westEdge.hitWestEdge, true);
+    assert.strictEqual(westEdge.hitRowBoundary, true);
+
+    const southEnd = geoNav.checkGeoBoundary({ lat: bounds.southBoundLat - 0.01, lng: -73.9 }, bounds, 1);
+    assert.strictEqual(southEnd.hitSouthComplete, true);
+
+    const continentCheck = geoNav.checkGeoBoundary(london, bounds, 1);
+    assert.strictEqual(continentCheck.outOfHardFence, true);
+
+    // 5. Camera Teleport & Auto-Zoom-Out Anomaly Detection
+    const anomContinent = geoNav.detectCameraAnomaly({ beforeCoords: nyc, afterCoords: london, bounds, targetZoom: 13, expectedMoveMiles: 3.5 });
+    assert.strictEqual(anomContinent.isTeleport, true);
+    assert.strictEqual(anomContinent.reason, 'TELEPORT_OUTSIDE_RANGE_FENCE');
+
+    const anomSearchJump = geoNav.detectCameraAnomaly({ beforeCoords: nyc, afterCoords: { lat: 41.35, lng: -74.006, zoom: 13 }, bounds, targetZoom: 13, expectedMoveMiles: 0 });
+    assert.strictEqual(anomSearchJump.isTeleport, true);
+    assert.strictEqual(anomSearchJump.reason, 'TELEPORT_SUDDEN_CAMERA_JUMP');
+
+    const anomZoomDrop = geoNav.detectCameraAnomaly({ beforeCoords: nyc, afterCoords: { lat: 40.713, lng: -74.005, zoom: 10.0 }, bounds, targetZoom: 13, expectedMoveMiles: 0 });
+    assert.strictEqual(anomZoomDrop.isTeleport, false);
+    assert.strictEqual(anomZoomDrop.isZoomDrift, true);
+    assert.strictEqual(anomZoomDrop.reason, 'AUTO_ZOOM_OUT_DRIFT');
+
+    const anomNormal = geoNav.detectCameraAnomaly({ beforeCoords: nyc, afterCoords: { lat: 40.7128, lng: -73.94, zoom: 13.0 }, bounds, targetZoom: 13, expectedMoveMiles: 3.5 });
+    assert.strictEqual(anomNormal.isTeleport, false);
+    assert.strictEqual(anomNormal.isZoomDrift, false);
+
+    // 6. Unified Scanning Speed Timings (strictly monotonic faster across 0.1x -> 0.3x -> 1.0x -> 3.0x, NO 2000ms floor!)
+    const t01 = geoNav.computeSpeedTimings(0.1);
+    const t03 = geoNav.computeSpeedTimings(0.3);
+    const t10 = geoNav.computeSpeedTimings(1.0);
+    const t30 = geoNav.computeSpeedTimings(3.0);
+    for (const k of ['sectorDelayMs', 'emptyDelayMs', 'escapeStepDelayMs', 'postMoveSettleMs', 'bingMoveWaitMs']) {
+      assert.ok(t01[k] > t03[k] && t03[k] > t10[k] && t10[k] > t30[k], `Speed field ${k} must strictly decrease from 0.1x to 3.0x: ${t01[k]}, ${t03[k]}, ${t10[k]}, ${t30[k]}`);
+    }
+    assert.ok(t30.bingMoveWaitMs < 1000 && t10.bingMoveWaitMs < 2000, `Bing move wait must NOT have broken 2000ms floor (1.0x=${t10.bingMoveWaitMs}, 3.0x=${t30.bingMoveWaitMs})`);
+
+    // 7. BingStability live config & speed timing integration
+    const bingStabSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'xpider-bingmaps-cruiser-stability.js'), 'utf8');
+    const bsSb = {
+      console, Date, Number, Math, String, Boolean, Object, Array, URL, URLSearchParams, Promise, setTimeout, clearTimeout,
+      XpiderCruiserGeoNav: geoNav,
+      window: { location: { href: 'https://www.bing.com/maps?q=restaurant&cp=40.7128~-74.0060&lvl=13' } },
+      document: { querySelector: () => null, querySelectorAll: () => [] },
+      chrome: { runtime: { lastError: null }, storage: { local: { get: (_k, cb) => cb({}), set: (_o, cb) => cb && cb(), remove: (_k, cb) => cb && cb() } } }
+    };
+    bsSb.globalThis = bsSb;
+    vm.runInNewContext(bingStabSrc, bsSb, { filename: 'xpider-bingmaps-cruiser-stability.js' });
+    const bingStab = bsSb.XpiderBingStability;
+    const mockBingCruiser = { active: true, rangeMiles: 25, stepSize: 3.5, speedMult: 0.3, totalDistance: 0 };
+    bingStab.initBingGeoNavState(mockBingCruiser);
+    assert.ok(mockBingCruiser.originCoords && mockBingCruiser.geoBounds, 'Bing geo-nav state must anchor originCoords & geoBounds');
+    const waitSlow = bingStab.getBingMoveWaitMs(mockBingCruiser);
+    bingStab.applyBingLiveConfig(mockBingCruiser, { range: 100, stepSize: 6.0, speedMult: 3.0 });
+    assert.strictEqual(mockBingCruiser.rangeMiles, 100);
+    assert.strictEqual(mockBingCruiser.stepSize, 6.0);
+    assert.strictEqual(mockBingCruiser.speedMult, 3.0);
+    assert.strictEqual(mockBingCruiser.geoBounds.rangeMiles, 100);
+    const waitFast = bingStab.getBingMoveWaitMs(mockBingCruiser);
+    assert.ok(waitFast < 1000 && waitFast < waitSlow, `Live Bing speed update must drop wait from ${waitSlow}ms to ${waitFast}ms`);
+
+    // Real Haversine accumulation (teleport jump rejected!)
+    bsSb.window.location.href = 'https://www.bing.com/maps?q=restaurant&cp=40.7128~-73.9300&lvl=13';
+    const goodRec = bingStab.recordBingActualMoveDistance(mockBingCruiser, nyc, false);
+    assert.strictEqual(goodRec.teleported, false);
+    assert.ok(goodRec.actualMiles > 3.0 && goodRec.actualMiles < 5.0 && Math.abs(mockBingCruiser.totalDistance - goodRec.actualMiles) < 1e-6);
+    const prevTotal = mockBingCruiser.totalDistance;
+    bsSb.window.location.href = 'https://www.bing.com/maps?q=restaurant&cp=51.5074~-0.1278&lvl=13';
+    const bogusRec = bingStab.recordBingActualMoveDistance(mockBingCruiser, nyc, false);
+    assert.strictEqual(bogusRec.teleported, true, 'Teleport to London must be detected and rejected!');
+    assert.strictEqual(bogusRec.actualMiles, 0, 'Teleport distance must NEVER be added to COVERED totalDistance!');
+    assert.strictEqual(mockBingCruiser.totalDistance, prevTotal);
+
+    // 8. Real read-only GMaps v1.1.74 AND BingMaps v1.2.5.1 E2E patching checks (source SHA-256 unchanged!)
+    const realGmapsSrc = 'E:\\vivpr\\ai\\XPIDER_GMapsBusinessFinder_Dev_v1.1.61\\candidates\\v1.1.74_gmaps_candidate\\extension';
+    const realBingSrc = 'E:\\vivpr\\ai\\XPIDER_BingMapsBusinessFinder_Dev_v1.1.60\\candidates\\v1.2.5.1_audit_delta\\extension';
+    const hashFile = (p) => crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+
+    if (fs.existsSync(realGmapsSrc)) {
+      const tracked = ['manifest.json', 'sidepanel.js', 'content.js'];
+      const before = Object.fromEntries(tracked.map(f => [f, hashFile(path.join(realGmapsSrc, f))]));
+      const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc62_gmaps_'));
+      try {
+        const res = patcherMod.patchStagedSiblingExtension({
+          role: 'gmaps',
+          sourceExtDir: realGmapsSrc,
+          targetExtDir: tmpOut,
+          suiteVersion: 'v7.1.0-rc62',
+          rcLabel: 'RC62',
+          enforceMinVersion: true
+        });
+        assert.strictEqual(res.ok, true);
+        assert.strictEqual(res.geoNavInstalled, true);
+        assert.strictEqual(fs.existsSync(path.join(tmpOut, 'modules', 'xpider-cruiser-geo-nav.js')), true);
+        const mf = JSON.parse(fs.readFileSync(path.join(tmpOut, 'manifest.json'), 'utf8'));
+        const csJs = mf.content_scripts[0].js;
+        assert.ok(csJs.indexOf('modules/xpider-cruiser-geo-nav.js') >= 0 && csJs.indexOf('modules/xpider-cruiser-geo-nav.js') < csJs.indexOf('content.js'), `GMaps manifest must load geo-nav before content.js: ${JSON.stringify(csJs)}`);
+        const spJs = fs.readFileSync(path.join(tmpOut, 'sidepanel.js'), 'utf8');
+        assert.strictEqual(spJs.includes('xpider_gmaps_cruiser_cfg_v1'), true);
+        assert.strictEqual(spJs.includes('updateCruiserConfig'), true);
+        assert.strictEqual(spJs.includes('엕스트리임'), false, 'Typo 엕스트리임 must be fixed to 최고속');
+        for (const f of tracked) assert.strictEqual(hashFile(path.join(realGmapsSrc, f)), before[f], `GMaps read-only source mutated: ${f}`);
+      } finally {
+        fs.rmSync(tmpOut, { recursive: true, force: true });
+      }
+    }
+
+    if (fs.existsSync(realBingSrc)) {
+      const tracked = ['manifest.json', 'sidepanel.js', 'content.js'];
+      const before = Object.fromEntries(tracked.map(f => [f, hashFile(path.join(realBingSrc, f))]));
+      const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'xpider_rc62_bing_'));
+      try {
+        const res = patcherMod.patchStagedSiblingExtension({
+          role: 'bingmaps',
+          sourceExtDir: realBingSrc,
+          targetExtDir: tmpOut,
+          suiteVersion: 'v7.1.0-rc62',
+          rcLabel: 'RC62',
+          enforceMinVersion: true
+        });
+        assert.strictEqual(res.ok, true);
+        assert.strictEqual(res.geoNavInstalled, true);
+        assert.strictEqual(fs.existsSync(path.join(tmpOut, 'modules', 'xpider-cruiser-geo-nav.js')), true);
+        const mf = JSON.parse(fs.readFileSync(path.join(tmpOut, 'manifest.json'), 'utf8'));
+        const csJs = mf.content_scripts[0].js;
+        assert.ok(csJs.indexOf('modules/xpider-cruiser-geo-nav.js') >= 0 && csJs.indexOf('modules/xpider-cruiser-geo-nav.js') < csJs.indexOf('content.js'), `BingMaps manifest must load geo-nav before content.js: ${JSON.stringify(csJs)}`);
+        const spJs = fs.readFileSync(path.join(tmpOut, 'sidepanel.js'), 'utf8');
+        assert.strictEqual(spJs.includes('xpider_bing_cruiser_cfg_v1'), true);
+        assert.strictEqual(spJs.includes('updateCruiserConfig'), true);
+        const cJs = fs.readFileSync(path.join(tmpOut, 'content.js'), 'utf8');
+        assert.strictEqual(cJs.includes('RC62_BING_GEONAV_PATCHED'), true);
+        assert.strictEqual(cJs.includes('performBingCalibratedDrag'), true);
+        assert.strictEqual(cJs.includes('getBingMoveWaitMs'), true);
+        assert.strictEqual(cJs.includes('recordBingActualMoveDistance'), true);
+        assert.strictEqual(cJs.includes('guardBingPostSearchCamera'), true);
+        for (const f of tracked) assert.strictEqual(hashFile(path.join(realBingSrc, f)), before[f], `BingMaps read-only source mutated: ${f}`);
+      } finally {
+        fs.rmSync(tmpOut, { recursive: true, force: true });
+      }
+    }
+  });
+
   const passed = results.filter(r => r.pass).length;
   const failed = results.length - passed;
   console.log(`\nALL-5 SUITE HYBRID PROXY VERIFICATION: ${passed}/${results.length} PASS`);
