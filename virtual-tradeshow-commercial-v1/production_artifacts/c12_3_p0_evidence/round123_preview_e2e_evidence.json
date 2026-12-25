@@ -1,36 +1,61 @@
 {
   "protocol": "OCA-DEV-1.4",
-  "phase": "ROUND123-VIEWER-REPAIR-V4",
-  "timestamp": "2026-12-25T03:19:40.511Z",
+  "phase": "ROUND123-VIEWER-REPAIR-V5",
+  "timestamp": "2026-12-25T04:55:06.517Z",
   "targetOrigin": "https://3d2r-dark-minimal-flow-preview-production.up.railway.app",
-  "localHeadAtRun": "db9181dc463d7b97ea2a67c45340b585d5d74247",
+  "localHeadAtRun": "f45d60512d6d1502d5a7b60a0767b33dd21fdc58",
   "deployedBuildInfo": {
     "ok": true,
     "service": "virtual-tradeshow-commercial-v1",
-    "gitCommit": "db9181dc463d7b97ea2a67c45340b585d5d74247",
+    "gitCommit": "f45d60512d6d1502d5a7b60a0767b33dd21fdc58",
     "schemaVersion": 5,
     "uiVersion": "3D2-C12.9-P2R15",
-    "timestamp": "2026-12-25T03:17:16.078Z"
+    "timestamp": "2026-12-25T04:52:19.521Z"
   },
   "authAndTenantIsolation": {
-    "authMethod": "CUSTOMER_PASSWORD",
-    "tenantAAccountId": "acc-4e7ee39a",
-    "tenantBAccountId": "acc-7141b92b",
-    "projectAId": "prj-free-f1857cb1",
-    "projectBId": "prj-free-11bb2060",
+    "authMethod": "CUSTOMER_PASSWORD_VIA_PORTAL_UI",
+    "provisioningMode": "ISOLATED_AUTHENTICATED_PREVIEW_QA_PROVISIONER",
+    "tenantAAccountId": "acc-f5c1a3e3",
+    "tenantBAccountId": "acc-80226194",
+    "tenantAEntitlement": "FREE BOOTH",
+    "tenantBEntitlement": "FREE BOOTH",
+    "projectAId": "prj-free-9d3d401c",
+    "projectBId": "prj-free-b33f9aab",
     "devBypassUsed": false,
     "negativeChecks": {
+      "publicUnverifiedRegisterStatus": 403,
+      "privilegedIdentityRegisterStatus": 403,
+      "legacyOtpBypassStatus": 400,
+      "provisionerNoSecretStatus": 403,
+      "provisionerNonSyntheticEmailStatus": 403,
       "unauthCandidateFrameStatus": 401,
       "devBypassCandidateFrameStatus": 403,
       "crossTenantCandidateFrameStatus": 403,
+      "unauthKeyframesStatus": 401,
+      "crossTenantKeyframesStatus": 403,
+      "unauthDraftTourReadStatus": 401,
+      "crossTenantDraftTourReadStatus": 403,
+      "unauthWizardStateStatus": 401,
+      "unauthPrivateProjectReadStatus": 401,
+      "crossTenantPrivateProjectReadStatus": 403,
+      "unauthInternalStorageAuditStatus": 401,
       "unauthPanoramaStartStatus": 401,
       "devBypassPanoramaStartStatus": 403,
       "crossTenantPanoramaStartStatus": 403,
       "crossTenantProjectGetStatus": 403,
+      "crossTenantCapturePoolReadStatus": 403,
+      "crossProjectSessionReadStatus": 403,
       "unauthJobPollStatus": 401,
       "crossTenantJobPollStatus": 403
     },
-    "positiveOwnerProjectGetStatus": 200
+    "positiveOwnerProjectGetStatus": 200,
+    "portalUiAuth": {
+      "verified": true,
+      "seededLocalStorageUsed": false,
+      "authModalHidden": true,
+      "tokenPrefixValid": true,
+      "boothVisibleInPortal": true
+    }
   },
   "diagnosticMode": {
     "routerStep": 6,
@@ -42,17 +67,17 @@
       "width": 1920,
       "height": 1080
     },
-    "downloadedFileName": "RI-DIAG-1798168669252-VFRR4F.json",
+    "downloadedFileName": "RI-DIAG-1798174372330-16HLQY.json",
     "hudCollapsedOnTrustedClick": true
   },
   "naturalPipelineAndIdentity": {
-    "captureSessionId": "sess_r123v4_1798168633888",
+    "captureSessionId": "sess_r123v5_1798174337808",
     "physicalFramesUploaded": 8,
     "finalizeStatus": 200,
-    "jobId": "job-pano-1798168721759-c8xyp",
-    "candidateId": "cand-panorama-1798168721763",
-    "stitchedPanoramaUrl": "/uploads/cand-panorama-1798168721763_native.jpg",
-    "panoramaVersionId": "pano-ver-cand-panorama-1798168721763",
+    "jobId": "job-pano-1798174425769-wq9n1",
+    "candidateId": "cand-panorama-1798174425776",
+    "stitchedPanoramaUrl": "/uploads/cand-panorama-1798174425776_native.jpg",
+    "panoramaVersionId": "pano-ver-cand-panorama-1798174425776",
     "wizardStepHistory": [
       7,
       8,
@@ -83,7 +108,7 @@
       3368,
       1087
     ],
-    "loadedTextureUrl": "/uploads/cand-panorama-1798168721763_native.jpg",
+    "loadedTextureUrl": "/uploads/cand-panorama-1798174425776_native.jpg",
     "spatialRgb": {
       "ok": true,
       "drawingBufferWidth": 534,
@@ -126,6 +151,20 @@
       ]
     },
     "lsBtnHitTestable": true,
+    "step7LandscapeActivationState": {
+      "trigger": "PREVIEW_STEP7",
+      "trustedActivation": true,
+      "viewportBefore": {
+        "w": 344,
+        "h": 801
+      },
+      "fullscreenResult": "REJECTED_FALLBACK",
+      "fullscreenError": "not granted",
+      "orientationLockResult": "REJECTED_FALLBACK",
+      "orientationLockError": "screen.orientation.lock() is not available on this device.",
+      "fallbackMode": "CSS_LANDSCAPE_CONTAINED",
+      "timestamp": 1798174448709
+    },
     "rotatePromptVisible": true,
     "riHudPresent": false
   },
@@ -146,10 +185,10 @@
     "studioVisible": true,
     "heroHidden": true,
     "activeViewerMode": "PANORAMIC_IMMERSIVE",
-    "activePanoramaVersionId": "pano-ver-cand-panorama-1798168721763",
-    "viewerVersionId": "pano-ver-cand-panorama-1798168721763",
-    "viewerJobId": "job-pano-1798168721759-c8xyp",
-    "loadedTextureUrl": "/uploads/cand-panorama-1798168721763_native.jpg",
+    "activePanoramaVersionId": "pano-ver-cand-panorama-1798174425776",
+    "viewerVersionId": "pano-ver-cand-panorama-1798174425776",
+    "viewerJobId": "job-pano-1798174425769-wq9n1",
+    "loadedTextureUrl": "/uploads/cand-panorama-1798174425776_native.jpg",
     "textureDecoded": true,
     "textureDimensions": [
       3368,
@@ -233,7 +272,7 @@
       "orientationLockResult": "REJECTED_FALLBACK",
       "orientationLockError": "screen.orientation.lock() is not available on this device.",
       "fallbackMode": "CSS_LANDSCAPE_CONTAINED",
-      "timestamp": 1798168761882
+      "timestamp": 1798174463499
     },
     "trustedDrag": {
       "yawBefore": 0,
@@ -301,19 +340,72 @@
       "scrollWidth": 344,
       "innerWidth": 344
     },
-    "reopenDecoded": true,
-    "reopenLoadedUrl": "/uploads/cand-panorama-1798168721763_native.jpg",
-    "reopenVersionId": "pano-ver-cand-panorama-1798168721763",
+    "userDrivenFullReloadReopen": {
+      "method": "FULL_PAGE_NAVIGATION_PERSISTED_SERVER_PROJECT",
+      "directRemountUsed": false,
+      "studioVisible": true,
+      "persistedServerVersionId": "pano-ver-cand-panorama-1798174425776",
+      "reopenDecoded": true,
+      "reopenLoadedUrl": "/uploads/cand-panorama-1798174425776_native.jpg",
+      "reopenVersionId": "pano-ver-cand-panorama-1798174425776",
+      "reopenJobId": "job-pano-1798174425769-wq9n1",
+      "spatialRgb": {
+        "ok": true,
+        "drawingBufferWidth": 652,
+        "drawingBufferHeight": 366,
+        "totalSampled": 125,
+        "nonZeroRgbCount": 82,
+        "regionsWithContent": 4,
+        "lumStdDev": 69.58,
+        "avgRgb": [
+          95,
+          68,
+          60
+        ],
+        "regionSummary": [
+          {
+            "region": "center",
+            "nonZero": 0,
+            "sampled": 25
+          },
+          {
+            "region": "topLeft",
+            "nonZero": 25,
+            "sampled": 25
+          },
+          {
+            "region": "topRight",
+            "nonZero": 25,
+            "sampled": 25
+          },
+          {
+            "region": "bottomLeft",
+            "nonZero": 7,
+            "sampled": 25
+          },
+          {
+            "region": "bottomRight",
+            "nonZero": 25,
+            "sampled": 25
+          }
+        ]
+      }
+    },
     "loadErrorOverlayVerified": {
       "code": "PANORAMA_TEXTURE_LOAD_FAILED",
-      "correlatedJobId": "job-pano-1798168721759-c8xyp",
-      "correlatedVersionId": "pano-ver-cand-panorama-1798168721763",
+      "correlatedJobId": "job-pano-1798174425769-wq9n1",
+      "correlatedVersionId": "pano-ver-cand-panorama-1798174425776",
       "recoveredAfterTrustedRetryClick": true
     },
-    "generationErrorUiVerified": {
-      "hasErrorBadge": true,
-      "hasSessionRef": true,
-      "hasRetryPrimary": true
+    "realServerGenerationErrorVerified": {
+      "serverRejectStatus": 404,
+      "serverRejectCode": "CAPTURE_SESSION_NOT_FOUND",
+      "wizardErrorUi": {
+        "status": "FAILED",
+        "hasErrorBadge": true,
+        "hasSessionRef": true,
+        "hasRetryPrimary": true
+      }
     }
   },
   "screenshots": [
