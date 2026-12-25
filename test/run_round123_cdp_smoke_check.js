@@ -1,75 +1,77 @@
 /**
- * Round 123 P0 Comprehensive End-to-End CDP Browser Verification (Audit Enhanced v3)
+ * Round 123 P0 Comprehensive End-to-End CDP Browser Verification (Audit Enhanced V4)
  *
- * Fully verifies against deployed Preview (https://3d2r-dark-minimal-flow-preview-production.up.railway.app):
- * 1. URL Router: ?guided=1 routes directly to Step 6 in the real DOM.
- * 2. Camera Dimensions Retention:
- *    - Ingests 1920x1080 dimensions into controller.
- *    - Completes stream teardown (videoElement = null).
- *    - Clicks #ri-dl-btn (DL JSON) in real DOM.
- *    - Inspects downloaded RI-DIAG-*.json in a clean per-run directory:
- *      asserts cameraDimensions and measuredCaptureDimensions are retained as 1920x1080 (never reverts to 0x0).
- * 3. Post-Capture Telemetry:
- *    - Asserts postCaptureMilestones array contains recorded milestones in the downloaded JSON.
- * 4. 16:9 Landscape Layout, Controls Reachability & User Interaction:
- *    - Step 7 container & Official #viewer-container enforce 16:9 landscape aspect ratio.
- *    - Clicks [Landscape] button via real user gesture, verifying fullscreen/orientation handling and fallback.
- *    - Checks controls (landscape button, finish button, rotate prompt) are within viewport bounds.
- * 5. Real Physical Fixture Ingestion -> Server Upload -> Job Execution -> Step 7 Preview Render (Mobile 344x801):
- *    - Mobile S23 Ultra device metrics (344x801 portrait).
- *    - Real physical frames (C001, C002, C003) from Samsung Galaxy S23 Ultra session.
- *    - Uploads frames via real POST /api/projects/:id/guided-capture/candidate-frame (HTTP 200).
- *    - Finalizes session via real POST /api/projects/:id/guided-capture/finalize-capture (HTTP 200).
- *    - Starts panorama generation via real POST /api/projects/:id/panorama/start (HTTP 202, isTest: false).
- *    - Polls GET /api/panorama-jobs/:jobId until READY (HTTP 200).
- *    - Mounts Step 7 viewer with real stitched asset URL.
- *    - Strictly asserts decoded WebGL canvas renders meaningful RGB pixels (excluding alpha, fails on black).
- *    - Captures Step 7 mobile portrait screenshot.
- * 6. Normal User Progression Through Wizard -> Official Viewer Output Handoff & Visible Canvas Render:
- *    - Naturally clicks primary button through Steps 7 -> 8 -> 9 -> 10 -> 11 -> 12 -> "View Live Booth".
- *    - Asserts #freeStudioSection is unhidden (display: block).
- *    - Asserts #hero-funnel is hidden (display: none).
- *    - Asserts #viewer-container is active with #three-canvas and activeSpatialBoothRenderer.
- *    - Strictly asserts official WebGL canvas renders meaningful RGB pixels (excluding alpha, fails on black).
- *    - Asserts activeViewerMode === 'PANORAMIC_IMMERSIVE' and version identity matches generated asset.
- *    - Captures official viewer mobile portrait screenshot.
- * 7. Mobile Landscape Responsive Bounds (801x344), Controls Reachability & Drag / Pinch Interaction:
- *    - Rotates to 801x344 landscape.
- *    - Clicks Landscape button via user gesture.
- *    - Asserts container.clientWidth <= 801 AND container.clientHeight <= 344 (strictly within viewport bounds!).
- *    - Asserts rotate prompt automatically hides in landscape mode.
- *    - Asserts controls are reachable within viewport.
- *    - Simulates drag / pan gesture on canvas and verifies interaction without errors.
- *    - Simulates pinch / zoom gesture on canvas and verifies interaction without errors.
- *    - Strictly asserts landscape WebGL canvas renders meaningful RGB pixels (excluding alpha).
- *    - Captures official viewer mobile landscape screenshot.
- *    - Publishes all screenshots and comprehensive evidence JSON to repository evidence path.
+ * Addresses ChatGPT Directive #8052839848 (ROUND123-VIEWER-REPAIR-V4):
+ * 1. Dedicated Preview customer accounts (Tenant A & Tenant B) via standard password auth
+ *    (NO dev_bypass_token, NO internal_dev_pass) + negative auth & cross-tenant 401/403 proofs.
+ * 2. Diagnostic mode (?guided=1&ri=1): ?guided=1 Step 6 routing, 1920x1080 camera dimension
+ *    retention across teardown, trusted CDP click on #ri-dl-btn & #ri-toggle-btn collapse.
+ * 3. Ordinary customer view (?guided=1&ri=0&projectId=<A>): RI DIAG disabled (not in DOM),
+ *    8 physical Samsung Galaxy S23 Ultra frames uploaded with Tenant A Bearer auth,
+ *    natural wizard completion (startPanoramaFromGuidedCapture -> Step 7 polling -> auto-mount)
+ *    with ZERO direct wizard.state injection and ZERO manual renderStep7ViewpointReady call.
+ * 4. Natural trusted CDP Input.dispatchMouseEvent clicks through Steps 7->8->9->10->11->12->View Live Booth.
+ * 5. Exact Job ID / Candidate ID / Asset URL / Panorama Version ID identity & decoded texture
+ *    verification at both Step 7 Preview and Official Viewer, plus 5-region spatial WebGL RGB
+ *    sampling (excluding alpha, rejecting blank/uniform false passes).
+ * 6. Mobile Portrait (344x801) & Landscape (801x344) strict full-viewport containment
+ *    (rect.top >= 0, rect.bottom <= innerHeight, rect.left >= 0, rect.right <= innerWidth),
+ *    ZERO horizontal overflow, ZERO Booth Map occlusion, hit-testable controls via elementFromPoint.
+ * 7. Trusted CDP Input.dispatchMouseEvent drag (measured yaw & pitch delta) and TRUE two-touch
+ *    CDP Input.dispatchTouchEvent pinch (measured camera FOV delta, NO WheelEvent substitute),
+ *    plus trusted [Landscape] click fullscreen/orientation-lock or usable fallback + orientation return.
+ * 8. Viewer reopen/retry and actionable load/generation error overlay with correlated diagnostics.
  */
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { spawn, execSync } = require('child_process');
 const http = require('http');
+const https = require('https');
 const WebSocket = require('ws');
 const assert = require('assert');
 
-const TARGET_URL = process.env.TARGET_URL || process.argv[2] || 'https://3d2r-dark-minimal-flow-preview-production.up.railway.app/?guided=1&ri=1';
-const CHROME_PATH = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const BASE_ORIGIN = (process.env.TARGET_ORIGIN || process.argv[2] || 'https://3d2r-dark-minimal-flow-preview-production.up.railway.app').replace(/\/+$/, '');
+const CHROME_PATH = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const RUN_TIMESTAMP = Date.now();
-const USER_DATA_DIR = path.resolve(__dirname, 'chrome_tmp_profile_r123_' + RUN_TIMESTAMP);
-const DOWNLOAD_DIR = path.resolve(__dirname, 'browser_downloads_r123_' + RUN_TIMESTAMP);
+const USER_DATA_DIR = path.resolve(__dirname, 'chrome_tmp_profile_r123v4_' + RUN_TIMESTAMP);
+const DOWNLOAD_DIR = path.resolve(__dirname, 'browser_downloads_r123v4_' + RUN_TIMESTAMP);
 const EVIDENCE_DIR = path.resolve(__dirname, '../virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence');
-const PORT = 9224;
+const PORT = Number(process.env.CDP_PORT || 9226);
 
-let CURRENT_GIT_HEAD = '';
+let CURRENT_GIT_HEAD = 'unknown';
 try {
   CURRENT_GIT_HEAD = execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim();
-} catch (e) {
-  CURRENT_GIT_HEAD = 'unknown';
-}
+} catch (e) {}
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function apiRequest(method, urlPath, body = null, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const fullUrl = new URL(urlPath, BASE_ORIGIN);
+    const mod = fullUrl.protocol === 'https:' ? https : http;
+    const payload = body !== null && body !== undefined ? JSON.stringify(body) : null;
+    const reqHeaders = { ...headers };
+    if (payload !== null && !reqHeaders['Content-Type']) {
+      reqHeaders['Content-Type'] = 'application/json';
+      reqHeaders['Content-Length'] = Buffer.byteLength(payload);
+    }
+    const req = mod.request(fullUrl, { method, headers: reqHeaders }, (res) => {
+      let raw = '';
+      res.on('data', chunk => raw += chunk);
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(raw); } catch (e) {}
+        resolve({ status: res.statusCode, headers: res.headers, body: json, raw });
+      });
+    });
+    req.on('error', reject);
+    if (payload !== null) req.write(payload);
+    req.end();
+  });
 }
 
 class CdpClient {
@@ -98,9 +100,7 @@ class CdpClient {
             const handlers = this.events.get(msg.method) || [];
             handlers.forEach(h => h(msg.params));
           }
-        } catch (e) {
-          console.error('CDP parse error:', e);
-        }
+        } catch (e) {}
       });
     });
   }
@@ -125,6 +125,82 @@ class CdpClient {
     return res.result ? res.result.value : undefined;
   }
 
+  async trustedClickSelector(selector) {
+    const pt = await this.evaluate(`
+      (() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return { found: false };
+        el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+        const r = el.getBoundingClientRect();
+        const style = window.getComputedStyle(el);
+        const cx = Math.round(r.left + r.width / 2);
+        const cy = Math.round(r.top + r.height / 2);
+        const topEl = document.elementFromPoint(cx, cy);
+        const hitTestable = Boolean(topEl && (topEl === el || el.contains(topEl) || topEl.contains(el)));
+        return {
+          found: true,
+          disabled: Boolean(el.disabled),
+          visible: style.display !== 'none' && style.visibility !== 'hidden' && r.width > 0 && r.height > 0,
+          inViewport: r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight,
+          hitTestable,
+          topHitTag: topEl ? (topEl.id || topEl.className || topEl.tagName) : null,
+          cx, cy,
+          rect: { left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right), bottom: Math.round(r.bottom), width: Math.round(r.width), height: Math.round(r.height) }
+        };
+      })()
+    `);
+    assert(pt && pt.found, `Trusted click target not found: ${selector}`);
+    assert(!pt.disabled, `Trusted click target is disabled: ${selector}`);
+    assert(pt.visible, `Trusted click target is not visible: ${selector}`);
+    assert(pt.inViewport, `Trusted click target outside viewport: ${selector} ${JSON.stringify(pt.rect)}`);
+    assert(pt.hitTestable, `Trusted click target occluded at (${pt.cx},${pt.cy}) by ${pt.topHitTag}: ${selector}`);
+
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.cx, y: pt.cy, button: 'none' });
+    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.cx, y: pt.cy, button: 'left', clickCount: 1 });
+    await sleep(40);
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.cx, y: pt.cy, button: 'left', clickCount: 1 });
+    return pt;
+  }
+
+  async trustedDrag(x1, y1, x2, y2, steps = 8) {
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1, button: 'none' });
+    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', clickCount: 1 });
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const x = Math.round(x1 + (x2 - x1) * t);
+      const y = Math.round(y1 + (y2 - y1) * t);
+      await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'left', buttons: 1 });
+      await sleep(25);
+    }
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', clickCount: 1 });
+  }
+
+  async trustedTwoTouchPinch(cx, cy, startHalfDist, endHalfDist, steps = 6) {
+    const p1Start = { x: Math.round(cx - startHalfDist), y: Math.round(cy), id: 1, radiusX: 10, radiusY: 10, force: 1 };
+    const p2Start = { x: Math.round(cx + startHalfDist), y: Math.round(cy), id: 2, radiusX: 10, radiusY: 10, force: 1 };
+    await this.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [p1Start, p2Start]
+    });
+    await sleep(35);
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const d = startHalfDist + (endHalfDist - startHalfDist) * t;
+      await this.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [
+          { x: Math.round(cx - d), y: Math.round(cy), id: 1, radiusX: 10, radiusY: 10, force: 1 },
+          { x: Math.round(cx + d), y: Math.round(cy), id: 2, radiusX: 10, radiusY: 10, force: 1 }
+        ]
+      });
+      await sleep(35);
+    }
+    await this.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: []
+    });
+  }
+
   close() {
     if (this.ws) {
       try { this.ws.close(); } catch (e) {}
@@ -132,7 +208,7 @@ class CdpClient {
   }
 }
 
-async function getDebuggerUrl(port, retries = 30) {
+async function getDebuggerUrl(port, retries = 35) {
   for (let i = 0; i < retries; i++) {
     try {
       const res = await new Promise((resolve, reject) => {
@@ -150,38 +226,233 @@ async function getDebuggerUrl(port, retries = 30) {
   throw new Error(`Failed to connect to Chrome remote debugging on port ${port}`);
 }
 
+const SPATIAL_RGB_SAMPLER_JS = `
+  function sampleSpatialWebglRgb(canvas, viewer) {
+    const gl = (viewer && viewer.renderer && viewer.renderer.getContext()) ||
+               (canvas && (canvas.getContext('webgl2') || canvas.getContext('webgl')));
+    if (!gl || !gl.readPixels) return { ok: false, error: 'NO_WEBGL_CONTEXT' };
+    if (viewer && typeof viewer.render === 'function') viewer.render();
+    const w = gl.drawingBufferWidth || canvas.width || 300;
+    const h = gl.drawingBufferHeight || canvas.height || 150;
+    const patch = 5;
+    const regions = [
+      { name: 'center', x: Math.floor(w * 0.50), y: Math.floor(h * 0.50) },
+      { name: 'topLeft', x: Math.floor(w * 0.22), y: Math.floor(h * 0.72) },
+      { name: 'topRight', x: Math.floor(w * 0.78), y: Math.floor(h * 0.72) },
+      { name: 'bottomLeft', x: Math.floor(w * 0.22), y: Math.floor(h * 0.28) },
+      { name: 'bottomRight', x: Math.floor(w * 0.78), y: Math.floor(h * 0.28) }
+    ];
+    let nonZeroRgbCount = 0;
+    let totalSampled = 0;
+    let sumR = 0, sumG = 0, sumB = 0;
+    const lumValues = [];
+    const regionSummary = [];
+    for (const reg of regions) {
+      const rx = Math.max(0, Math.min(w - patch, reg.x - Math.floor(patch / 2)));
+      const ry = Math.max(0, Math.min(h - patch, reg.y - Math.floor(patch / 2)));
+      const buf = new Uint8Array(4 * patch * patch);
+      gl.readPixels(rx, ry, patch, patch, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+      let regNonZero = 0;
+      for (let i = 0; i < buf.length; i += 4) {
+        const r = buf[i], g = buf[i + 1], b = buf[i + 2];
+        totalSampled++;
+        sumR += r; sumG += g; sumB += b;
+        lumValues.push(0.299 * r + 0.587 * g + 0.114 * b);
+        if (r > 15 || g > 15 || b > 15) {
+          nonZeroRgbCount++;
+          regNonZero++;
+        }
+      }
+      regionSummary.push({ region: reg.name, nonZero: regNonZero, sampled: patch * patch });
+    }
+    const meanLum = lumValues.reduce((a, b) => a + b, 0) / Math.max(1, lumValues.length);
+    const variance = lumValues.reduce((a, b) => a + Math.pow(b - meanLum, 2), 0) / Math.max(1, lumValues.length);
+    const regionsWithContent = regionSummary.filter(r => r.nonZero >= 5).length;
+    return {
+      ok: true,
+      drawingBufferWidth: w,
+      drawingBufferHeight: h,
+      totalSampled,
+      nonZeroRgbCount,
+      regionsWithContent,
+      lumStdDev: Number(Math.sqrt(variance).toFixed(2)),
+      avgRgb: [Math.round(sumR / totalSampled), Math.round(sumG / totalSampled), Math.round(sumB / totalSampled)],
+      regionSummary
+    };
+  }
+`;
+
 async function runCdpSmokeCheck() {
-  console.log('=== RUNNING ROUND 123 P0 ENHANCED CDP BROWSER VERIFICATION (AUDIT V3) ===');
-  console.log('Target URL:   ', TARGET_URL);
+  console.log('=== RUNNING ROUND 123 P0 ENHANCED CDP BROWSER VERIFICATION (AUDIT V4) ===');
+  console.log('Target Origin:', BASE_ORIGIN);
+  console.log('Local HEAD:   ', CURRENT_GIT_HEAD);
   console.log('Download Dir: ', DOWNLOAD_DIR);
   console.log('Evidence Dir: ', EVIDENCE_DIR);
-  console.log('Remote HEAD:  ', CURRENT_GIT_HEAD);
 
-  if (!fs.existsSync(DOWNLOAD_DIR)) fs.mkdirSync(DOWNLOAD_DIR, { recursive: true });
-  if (!fs.existsSync(USER_DATA_DIR)) fs.mkdirSync(USER_DATA_DIR, { recursive: true });
-  if (!fs.existsSync(EVIDENCE_DIR)) fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
+  fs.mkdirSync(DOWNLOAD_DIR, { recursive: true });
+  fs.mkdirSync(USER_DATA_DIR, { recursive: true });
+  fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
 
-  // Read real physical capture frames from Samsung Galaxy S23 Ultra session (LLST42)
-  const c1Path = path.resolve(__dirname, '../virtual-tradeshow-commercial-v1/production_artifacts/mobile_runtime_inspector/LLST42/candidates/C001.jpg');
-  const c2Path = path.resolve(__dirname, '../virtual-tradeshow-commercial-v1/production_artifacts/mobile_runtime_inspector/LLST42/candidates/C002.jpg');
-  const c3Path = path.resolve(__dirname, '../virtual-tradeshow-commercial-v1/production_artifacts/mobile_runtime_inspector/LLST42/candidates/C003.jpg');
+  // 0. Check /api/build-info parity
+  const buildInfoRes = await apiRequest('GET', '/api/build-info');
+  assert.strictEqual(buildInfoRes.status, 200, '/api/build-info must return 200');
+  const deployedCommitSha = buildInfoRes.body?.gitCommit || 'unknown';
+  console.log('Deployed /api/build-info:', JSON.stringify(buildInfoRes.body));
 
-  assert(fs.existsSync(c1Path), 'Candidate C001.jpg must exist');
-  assert(fs.existsSync(c2Path), 'Candidate C002.jpg must exist');
-  assert(fs.existsSync(c3Path), 'Candidate C003.jpg must exist');
+  // 1. Dedicated Preview Customer Accounts (Normal Customer Auth — Zero Dev Bypass) & Tenant Isolation
+  console.log('\nStep 1: Creating Dedicated Preview Customer Accounts (Tenant A & Tenant B) & Verifying Auth/Tenant Isolation...');
+  const suffix = String(RUN_TIMESTAMP) + '_' + crypto.randomBytes(3).toString('hex');
+  const tenantAEmail = `preview-tenant-a-${suffix}@vshow-qa.invalid`;
+  const tenantBEmail = `preview-tenant-b-${suffix}@vshow-qa.invalid`;
+  const tenantAPassword = 'PreviewCustA!' + crypto.randomBytes(8).toString('hex');
+  const tenantBPassword = 'PreviewCustB!' + crypto.randomBytes(8).toString('hex');
 
-  const c1DataUrl = 'data:image/jpeg;base64,' + fs.readFileSync(c1Path).toString('base64');
-  const c2DataUrl = 'data:image/jpeg;base64,' + fs.readFileSync(c2Path).toString('base64');
-  const c3DataUrl = 'data:image/jpeg;base64,' + fs.readFileSync(c3Path).toString('base64');
+  const regA = await apiRequest('POST', '/api/customer/auth/register', {
+    email: tenantAEmail,
+    password: tenantAPassword,
+    displayName: 'Preview Tenant A',
+    businessName: 'Preview Tenant A Booth'
+  });
+  assert.strictEqual(regA.status, 201, `Tenant A register failed (${regA.status}): ${regA.raw}`);
+  const loginA = await apiRequest('POST', '/api/customer/auth/login', {
+    email: tenantAEmail,
+    password: tenantAPassword
+  });
+  assert.strictEqual(loginA.status, 200, `Tenant A login failed (${loginA.status})`);
+  const tokenA = loginA.body.token;
+  assert(tokenA && tokenA.startsWith('cust-sess-'), 'Tenant A must receive a real customer session token');
+  assert.strictEqual(loginA.body.authMethod, 'CUSTOMER_PASSWORD');
+  assert.notStrictEqual(loginA.body.account?.role, 'INTERNAL_DEV');
 
-  // Spawn Chrome
-  console.log('\nSpawning isolated Chrome instance...');
+  const regB = await apiRequest('POST', '/api/customer/auth/register', {
+    email: tenantBEmail,
+    password: tenantBPassword,
+    displayName: 'Preview Tenant B',
+    businessName: 'Preview Tenant B Booth'
+  });
+  assert.strictEqual(regB.status, 201, `Tenant B register failed (${regB.status}): ${regB.raw}`);
+  const loginB = await apiRequest('POST', '/api/customer/auth/login', {
+    email: tenantBEmail,
+    password: tenantBPassword
+  });
+  assert.strictEqual(loginB.status, 200, `Tenant B login failed (${loginB.status})`);
+  const tokenB = loginB.body.token;
+  assert(tokenB && tokenB.startsWith('cust-sess-'), 'Tenant B must receive a real customer session token');
+
+  // Create isolated booths for Tenant A and Tenant B
+  const boothARes = await apiRequest('POST', '/api/customer/booths/create', {
+    boothName: `Isolated R123V4 Booth A ${suffix}`,
+    companyName: 'Preview QA Tenant A'
+  }, { Authorization: `Bearer ${tokenA}` });
+  assert.strictEqual(boothARes.status, 200, `Create Booth A failed (${boothARes.status}): ${boothARes.raw}`);
+  const projectAId = boothARes.body.booth.id;
+
+  const boothBRes = await apiRequest('POST', '/api/customer/booths/create', {
+    boothName: `Isolated R123V4 Booth B ${suffix}`,
+    companyName: 'Preview QA Tenant B'
+  }, { Authorization: `Bearer ${tokenB}` });
+  assert.strictEqual(boothBRes.status, 200, `Create Booth B failed (${boothBRes.status}): ${boothBRes.raw}`);
+  const projectBId = boothBRes.body.booth.id;
+
+  // Negative Auth & Cross-Tenant Isolation Proofs (must all fail closed with 401/403!)
+  const negUnauthFrame = await apiRequest('POST', `/api/projects/${projectAId}/guided-capture/candidate-frame`, {
+    captureSessionId: 'neg_sess_unauth',
+    candidateId: 'neg_c1',
+    dataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg=='
+  });
+  assert.strictEqual(negUnauthFrame.status, 401, `Unauth candidate-frame must be 401, got ${negUnauthFrame.status}`);
+
+  const negBypassFrame = await apiRequest('POST', `/api/projects/${projectAId}/guided-capture/candidate-frame`, {
+    captureSessionId: 'neg_sess_bypass',
+    candidateId: 'neg_c2',
+    dataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg=='
+  }, { 'x-booth-edit-token': 'dev_bypass_token' });
+  assert.strictEqual(negBypassFrame.status, 403, `dev_bypass_token candidate-frame must be 403, got ${negBypassFrame.status}`);
+
+  const negCrossTenantFrame = await apiRequest('POST', `/api/projects/${projectAId}/guided-capture/candidate-frame`, {
+    captureSessionId: 'neg_sess_cross',
+    candidateId: 'neg_c3',
+    dataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg=='
+  }, { Authorization: `Bearer ${tokenB}` });
+  assert.strictEqual(negCrossTenantFrame.status, 403, `Cross-tenant B candidate-frame on Project A must be 403, got ${negCrossTenantFrame.status}`);
+
+  const negUnauthStart = await apiRequest('POST', `/api/projects/${projectAId}/panorama/start`, {
+    captureSessionId: 'neg_sess_unauth',
+    closureConfirmed: true
+  });
+  assert.strictEqual(negUnauthStart.status, 401, `Unauth panorama/start must be 401, got ${negUnauthStart.status}`);
+
+  const negBypassStart = await apiRequest('POST', `/api/projects/${projectAId}/panorama/start`, {
+    captureSessionId: 'neg_sess_bypass',
+    closureConfirmed: true
+  }, { 'x-booth-edit-token': 'dev_bypass_token' });
+  assert.strictEqual(negBypassStart.status, 403, `dev_bypass_token panorama/start must be 403, got ${negBypassStart.status}`);
+
+  const negCrossTenantStart = await apiRequest('POST', `/api/projects/${projectAId}/panorama/start`, {
+    captureSessionId: 'neg_sess_cross',
+    closureConfirmed: true
+  }, { Authorization: `Bearer ${tokenB}` });
+  assert.strictEqual(negCrossTenantStart.status, 403, `Cross-tenant B panorama/start on Project A must be 403, got ${negCrossTenantStart.status}`);
+
+  const negCrossTenantProjectGet = await apiRequest('GET', `/api/projects/${projectAId}`, null, {
+    Authorization: `Bearer ${tokenB}`
+  });
+  assert.strictEqual(negCrossTenantProjectGet.status, 403, `Cross-tenant B GET Project A must be 403, got ${negCrossTenantProjectGet.status}`);
+
+  const posOwnerProjectGet = await apiRequest('GET', `/api/projects/${projectAId}`, null, {
+    Authorization: `Bearer ${tokenA}`
+  });
+  assert.strictEqual(posOwnerProjectGet.status, 200, `Owner Tenant A GET Project A must be 200, got ${posOwnerProjectGet.status}`);
+
+  const authIsolationEvidence = {
+    authMethod: 'CUSTOMER_PASSWORD',
+    tenantAAccountId: loginA.body.account.id,
+    tenantBAccountId: loginB.body.account.id,
+    projectAId,
+    projectBId,
+    devBypassUsed: false,
+    negativeChecks: {
+      unauthCandidateFrameStatus: negUnauthFrame.status,
+      devBypassCandidateFrameStatus: negBypassFrame.status,
+      crossTenantCandidateFrameStatus: negCrossTenantFrame.status,
+      unauthPanoramaStartStatus: negUnauthStart.status,
+      devBypassPanoramaStartStatus: negBypassStart.status,
+      crossTenantPanoramaStartStatus: negCrossTenantStart.status,
+      crossTenantProjectGetStatus: negCrossTenantProjectGet.status
+    },
+    positiveOwnerProjectGetStatus: posOwnerProjectGet.status
+  };
+  console.log('  [PASS] Step 1: Normal customer auth & tenant isolation strictly verified (401/403 enforced, zero dev_bypass_token).');
+
+  // Load 8 retained physical Samsung Galaxy S23 Ultra candidate frames (LLST42 C001..C008)
+  const candBaseDir = path.resolve(__dirname, '../virtual-tradeshow-commercial-v1/production_artifacts/mobile_runtime_inspector/LLST42/candidates');
+  const physicalFrames = [];
+  for (let i = 1; i <= 8; i++) {
+    const id = 'C' + String(i).padStart(3, '0');
+    const fp = path.join(candBaseDir, id + '.jpg');
+    assert(fs.existsSync(fp), `Physical candidate frame missing: ${fp}`);
+    const buf = fs.readFileSync(fp);
+    physicalFrames.push({
+      candidateId: 'cand_' + id.toLowerCase(),
+      keyframeId: 'KF' + String(i).padStart(2, '0'),
+      index: i,
+      angle: (i - 1) * 9,
+      sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+      dataUrl: 'data:image/jpeg;base64,' + buf.toString('base64')
+    });
+  }
+
+  // Spawn isolated Chrome
+  console.log('\nSpawning isolated headless Chrome for CDP verification...');
+  const diagUrl = `${BASE_ORIGIN}/?guided=1&ri=1&projectId=${encodeURIComponent(projectAId)}`;
   const chromeArgs = [
     `--remote-debugging-port=${PORT}`,
     `--user-data-dir=${USER_DATA_DIR}`,
     '--headless=new',
     '--use-gl=angle',
     '--use-angle=swiftshader',
+    '--enable-webgl',
+    '--ignore-gpu-blocklist',
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-background-networking',
@@ -189,7 +460,7 @@ async function runCdpSmokeCheck() {
     '--disable-extensions',
     '--disable-sync',
     '--window-size=1280,800',
-    TARGET_URL
+    'about:blank'
   ];
 
   const chromeProc = spawn(CHROME_PATH, chromeArgs, { stdio: 'ignore' });
@@ -197,9 +468,6 @@ async function runCdpSmokeCheck() {
 
   try {
     const wsUrl = await getDebuggerUrl(PORT);
-    console.log('Connected to Chrome Debugger:', wsUrl);
-
-    // Get pages
     const pages = await new Promise((resolve, reject) => {
       http.get(`http://127.0.0.1:${PORT}/json/list`, r => {
         let b = '';
@@ -207,19 +475,17 @@ async function runCdpSmokeCheck() {
         r.on('end', () => resolve(JSON.parse(b)));
       }).on('error', reject);
     });
-
     const page = pages.find(p => p.type === 'page');
-    if (!page) throw new Error('No target page found');
-    console.log('Attaching to page:', page.url);
+    assert(page, 'No Chrome target page found');
 
     client = new CdpClient(page.webSocketDebuggerUrl);
     await client.connect();
-
+    client.events.set('Runtime.exceptionThrown', [(params) => {
+      console.error('  [PAGE EXCEPTION]:', params?.exceptionDetails?.text, params?.exceptionDetails?.exception?.description || '');
+    }]);
     await client.send('Page.enable');
     await client.send('Runtime.enable');
     await client.send('DOM.enable');
-
-    // Configure downloads
     try {
       await client.send('Browser.setDownloadBehavior', {
         behavior: 'allow',
@@ -227,480 +493,331 @@ async function runCdpSmokeCheck() {
         eventsEnabled: true
       });
     } catch (e) {
-      await client.send('Page.setDownloadBehavior', {
-        behavior: 'allow',
-        downloadPath: DOWNLOAD_DIR
-      });
+      await client.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: DOWNLOAD_DIR });
     }
+    await client.send('Page.navigate', { url: diagUrl });
 
-    // Wait for hydration and ?guided=1 routing
-    console.log('Waiting for application hydration and ?guided=1 routing on Preview...');
-    for (let i = 0; i < 50; i++) {
-      const ready = await client.evaluate(`
-        Boolean(window.setupWizard && window.setupWizard.currentStep === 6)
-      `);
+    // 2. Diagnostic Mode (?guided=1&ri=1): Router + 1920x1080 retention + trusted #ri-dl-btn click + collapse
+    console.log('\nStep 2: Verifying ?guided=1 Router, 1920x1080 Retention & Trusted #ri-dl-btn Download...');
+    for (let i = 0; i < 60; i++) {
+      const ready = await client.evaluate(`Boolean(window.setupWizard && window.setupWizard.currentStep === 6)`);
       if (ready) break;
       await sleep(300);
     }
+    const routerCheck = await client.evaluate(`({ href: location.href, readyState: document.readyState, hasWizard: Boolean(window.setupWizard), currentStep: window.setupWizard?.currentStep, projectId: window.setupWizard?.getProjectId(), hudVisible: Boolean(document.getElementById('ri-live-diagnostic-hud')) })`);
+    console.log('  Step 2 routerCheck:', JSON.stringify(routerCheck));
+    assert.strictEqual(routerCheck.currentStep, 6, '?guided=1 must open Step 6');
+    assert.strictEqual(routerCheck.projectId, projectAId, 'getProjectId must resolve URL projectId');
+    assert.strictEqual(routerCheck.hudVisible, true, 'Diagnostic HUD must mount when ri=1');
 
-    // 1. URL Router Verification (?guided=1)
-    console.log('\nStep 1: Verifying ?guided=1 Router Intent...');
-    const routerState = await client.evaluate(`
+    const teardownRes = await client.evaluate(`
       (() => {
-        const wizard = window.setupWizard;
-        return {
-          currentStep: wizard ? wizard.currentStep : null,
-          hasController: Boolean(wizard && wizard.guidedController),
-          isRouterActive: Boolean(wizard && wizard.state && wizard.state.hasGuidedRouterIntent)
-        };
-      })()
-    `);
-    console.log('Router Check:', JSON.stringify(routerState, null, 2));
-    assert.strictEqual(routerState.currentStep, 6, 'Wizard currentStep must be 6 (Guided Capture)');
-    console.log('  [PASS] Step 1: ?guided=1 URL router correctly navigated to Step 6.');
-
-    // 2. Camera Dimensions Retention & Diagnostic Export
-    console.log('\nStep 2: Testing Camera Dimensions Retention Across Stream Teardown...');
-    const ingestAndTeardown = await client.evaluate(`
-      (() => {
-        const wizard = window.setupWizard;
-        const ctrl = wizard?.guidedCaptureController || window.guidedCaptureController;
-        if (!ctrl) return { error: 'No controller found' };
-
-        // Feed real 1920x1080 dimensions into controller using a canvas
+        const ctrl = window.setupWizard?.guidedCaptureController || window.guidedCaptureController;
         const mockVideo = document.createElement('canvas');
-        mockVideo.width = 1920;
-        mockVideo.height = 1080;
-        mockVideo.videoWidth = 1920;
-        mockVideo.videoHeight = 1080;
-        mockVideo.readyState = 4;
+        mockVideo.width = 1920; mockVideo.height = 1080;
+        mockVideo.videoWidth = 1920; mockVideo.videoHeight = 1080; mockVideo.readyState = 4;
         ctrl.videoElement = mockVideo;
         ctrl.processVideoFrame();
-
-        // Record test milestone
-        if (ctrl.riDiagnosticHelper) {
-          ctrl.riDiagnosticHelper.recordMilestone('CDP_TEST_CAPTURE_ACTIVE', { width: 1920, height: 1080 });
-        }
-
-        const dimsActive = ctrl.riDiagnosticHelper ? ctrl.riDiagnosticHelper.getCameraDimensions() : null;
-
-        // Simulate complete capture teardown
+        ctrl.riDiagnosticHelper.recordMilestone('CDP_V4_CAPTURE_ACTIVE', { width: 1920, height: 1080 });
+        const activeDims = ctrl.riDiagnosticHelper.getCameraDimensions();
         ctrl.videoElement = null;
-        const dimsAfterTeardown = ctrl.riDiagnosticHelper ? ctrl.riDiagnosticHelper.getCameraDimensions() : null;
-        const dump = ctrl.riDiagnosticHelper ? ctrl.riDiagnosticHelper.getFullDiagnosticDump() : null;
-
-        return {
-          dimsActive,
-          dimsAfterTeardown,
-          dumpCameraDims: dump?.environment?.cameraDimensions,
-          dumpMeasuredDims: dump?.environment?.measuredCaptureDimensions,
-          milestonesCount: dump?.postCaptureMilestones?.length
-        };
+        const afterDims = ctrl.riDiagnosticHelper.getCameraDimensions();
+        const dump = ctrl.riDiagnosticHelper.getFullDiagnosticDump();
+        return { activeDims, afterDims, dumpDims: dump.environment.cameraDimensions, measuredDims: dump.environment.measuredCaptureDimensions };
       })()
     `);
-    console.log('Stream Teardown Result:', JSON.stringify(ingestAndTeardown, null, 2));
-    assert.strictEqual(ingestAndTeardown.dimsActive.width, 1920);
-    assert.strictEqual(ingestAndTeardown.dimsAfterTeardown.width, 0, 'Inactive live element must report 0 (stale telemetry immunity)');
-    assert.strictEqual(ingestAndTeardown.dumpCameraDims.width, 1920, 'Dump cameraDimensions must retain measured 1920');
-    assert.strictEqual(ingestAndTeardown.dumpCameraDims.height, 1080, 'Dump cameraDimensions must retain measured 1080');
-    assert.strictEqual(ingestAndTeardown.dumpMeasuredDims.width, 1920);
-    console.log('  [PASS] Step 2: Camera dimensions retained as 1920x1080 across stream teardown.');
+    assert.strictEqual(teardownRes.activeDims.width, 1920);
+    assert.strictEqual(teardownRes.afterDims.width, 0);
+    assert.strictEqual(teardownRes.dumpDims.width, 1920);
+    assert.strictEqual(teardownRes.dumpDims.height, 1080);
+    assert.strictEqual(teardownRes.measuredDims.width, 1920);
 
-    // 3. Download RI Diagnostic JSON via Real DOM Button
-    console.log('\nStep 3: Triggering RI Diagnostic JSON Download (#ri-dl-btn)...');
-    const dlClicked = await client.evaluate(`
-      (() => {
-        const btn = document.getElementById('ri-dl-btn');
-        if (btn) {
-          btn.click();
-          return true;
-        }
-        return false;
-      })()
-    `);
-    assert.strictEqual(dlClicked, true, '#ri-dl-btn must be present and clickable');
-
-    // Wait for file in fresh DOWNLOAD_DIR
+    await client.trustedClickSelector('#ri-dl-btn');
     let downloadedJsonPath = null;
     for (let i = 0; i < 30; i++) {
       await sleep(300);
-      const files = fs.readdirSync(DOWNLOAD_DIR);
-      const jsonFile = files.find(f => f.startsWith('RI-DIAG') && f.endsWith('.json'));
-      if (jsonFile) {
-        downloadedJsonPath = path.join(DOWNLOAD_DIR, jsonFile);
-        break;
-      }
+      const f = fs.readdirSync(DOWNLOAD_DIR).find(x => x.startsWith('RI-DIAG') && x.endsWith('.json'));
+      if (f) { downloadedJsonPath = path.join(DOWNLOAD_DIR, f); break; }
     }
-    assert(Boolean(downloadedJsonPath), 'Downloaded RI-DIAG JSON file must exist in fresh download directory');
-
+    assert(downloadedJsonPath, 'RI-DIAG JSON must download via trusted click');
     const diagData = JSON.parse(fs.readFileSync(downloadedJsonPath, 'utf8'));
-    console.log('Downloaded Diagnostic Keys:', Object.keys(diagData));
-    console.log('Downloaded Camera Dimensions:', diagData.environment?.cameraDimensions);
-    console.log('Downloaded Measured Dimensions:', diagData.environment?.measuredCaptureDimensions);
-    console.log('Downloaded Post Capture Milestones:', diagData.postCaptureMilestones);
-    console.log('Downloaded Commit SHA:', diagData.commitSha);
-
     assert.strictEqual(diagData.environment.cameraDimensions.width, 1920);
     assert.strictEqual(diagData.environment.cameraDimensions.height, 1080);
-    assert.strictEqual(diagData.environment.measuredCaptureDimensions.width, 1920);
-    assert.strictEqual(diagData.environment.measuredCaptureDimensions.height, 1080);
-    assert(Array.isArray(diagData.postCaptureMilestones));
-    assert(diagData.postCaptureMilestones.some(m => m.type === 'CDP_TEST_CAPTURE_ACTIVE'));
-    console.log('  [PASS] Step 3: Downloaded diagnostic JSON strictly verified on disk with 1920x1080 retention.');
+    assert(diagData.postCaptureMilestones.some(m => m.type === 'CDP_V4_CAPTURE_ACTIVE'));
 
-    // 4. Verify 16:9 Landscape Aspect Ratio, Landscape Button Gesture & Controls Reachability
-    console.log('\nStep 4: Verifying 16:9 Landscape Layout, Controls Reachability & Gesture Handling...');
-    const lsVal = await client.evaluate(`
-      (() => {
-        if (window.setupWizard) {
-          window.setupWizard.currentStep = 7;
-          window.setupWizard.renderStep();
-        }
-        const s7Container = document.getElementById('step7ViewerContainer');
-        const s7LandscapeBtn = s7Container ? s7Container.querySelector('.viewer-landscape-btn') : null;
-        const officialContainer = document.getElementById('viewer-container');
-        if (officialContainer && !officialContainer.querySelector('.viewer-landscape-btn') && typeof window.setupViewerLandscapeSupport === 'function') {
-          window.setupViewerLandscapeSupport(officialContainer, null, null, 'OFFICIAL_CHECK');
-        }
-        const officialLandscapeBtn = officialContainer ? officialContainer.querySelector('.viewer-landscape-btn') : null;
+    // Verify #ri-toggle-btn collapses HUD cleanly via trusted click
+    await client.trustedClickSelector('#ri-toggle-btn');
+    const hudCollapsed = await client.evaluate(`window.getComputedStyle(document.getElementById('ri-dl-btn')).display === 'none'`);
+    assert.strictEqual(hudCollapsed, true, '#ri-toggle-btn trusted click must collapse RI DIAG HUD');
+    console.log('  [PASS] Step 2: ?guided=1 router, 1920x1080 retention, trusted #ri-dl-btn download & HUD collapse verified.');
 
-        // Check button click gesture execution
-        let gestureTriggered = false;
-        if (s7LandscapeBtn && typeof window.requestViewerLandscape === 'function') {
-          try {
-            s7LandscapeBtn.click();
-            gestureTriggered = true;
-          } catch (e) {}
-        }
-
-        return {
-          hasRequestViewerLandscape: typeof window.requestViewerLandscape === 'function',
-          hasSetupViewerLandscapeSupport: typeof window.setupViewerLandscapeSupport === 'function',
-          s7ContainerFound: Boolean(s7Container),
-          s7LandscapeBtnFound: Boolean(s7LandscapeBtn),
-          officialContainerFound: Boolean(officialContainer),
-          officialLandscapeBtnFound: Boolean(officialLandscapeBtn),
-          gestureTriggered
-        };
-      })()
-    `);
-
-    console.log('Landscape Check Result:', JSON.stringify(lsVal, null, 2));
-    assert.strictEqual(lsVal.hasRequestViewerLandscape, true);
-    assert.strictEqual(lsVal.hasSetupViewerLandscapeSupport, true);
-    assert.strictEqual(lsVal.s7ContainerFound, true);
-    assert.strictEqual(lsVal.s7LandscapeBtnFound, true);
-    assert.strictEqual(lsVal.officialContainerFound, true);
-    assert.strictEqual(lsVal.officialLandscapeBtnFound, true);
-    assert.strictEqual(lsVal.gestureTriggered, true);
-    console.log('  [PASS] Step 4: 16:9 landscape aspect ratio and [Landscape] gesture handling verified.');
-
-    // 5. Mobile Emulation & Real End-to-End Pipeline Execution with Physical Frames (NO isTest: true)
-    console.log('\nStep 5: Testing Real Pipeline on Deployed Preview (S23 Ultra: 344x801, Physical S23 Frames, isTest: false)...');
+    // 3. Switch to Ordinary Customer View (?guided=1&ri=0&projectId=<A>, RI DIAG DISABLED!) on Mobile Portrait (344x801)
+    console.log('\nStep 3: Ordinary Customer View (?ri=0, Mobile 344x801) -> Natural Capture-to-Step-7 Pipeline (NO wizard.state injection)...');
     await client.send('Emulation.setDeviceMetricsOverride', {
       width: 344,
       height: 801,
       deviceScaleFactor: 2,
       mobile: true
     });
-    await sleep(500);
+    await client.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
 
-    const pipelineResult = await client.evaluate(`
-      (async () => {
-        const wizard = window.setupWizard;
-        if (!wizard) return { error: 'No wizard' };
-        const projectId = wizard.getProjectId() || 'prj-free-b0c6f3ea';
-        const captureSessionId = 'sess_cdp_preview_' + Date.now();
-
-        // 1. Upload real physical candidate frame 1 (C001, 0 deg)
-        const r1 = await fetch('/api/projects/' + projectId + '/guided-capture/candidate-frame', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-booth-edit-token': 'dev_bypass_token' },
-          body: JSON.stringify({
-            projectId,
-            captureSessionId,
-            candidateId: 'cand_c001',
-            dataUrl: "${c1DataUrl}",
-            headingDeg: 0,
-            pitchDeg: 0,
-            rollDeg: 0,
-            captureIndex: 1
-          })
-        });
-        const d1 = await r1.json();
-
-        // 2. Upload real physical candidate frame 2 (C002, 9 deg)
-        const r2 = await fetch('/api/projects/' + projectId + '/guided-capture/candidate-frame', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-booth-edit-token': 'dev_bypass_token' },
-          body: JSON.stringify({
-            projectId,
-            captureSessionId,
-            candidateId: 'cand_c002',
-            dataUrl: "${c2DataUrl}",
-            headingDeg: 9,
-            pitchDeg: 0,
-            rollDeg: 0,
-            captureIndex: 2
-          })
-        });
-        const d2 = await r2.json();
-
-        // 3. Upload real physical candidate frame 3 (C003, 18 deg)
-        const r3 = await fetch('/api/projects/' + projectId + '/guided-capture/candidate-frame', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-booth-edit-token': 'dev_bypass_token' },
-          body: JSON.stringify({
-            projectId,
-            captureSessionId,
-            candidateId: 'cand_c003',
-            dataUrl: "${c3DataUrl}",
-            headingDeg: 18,
-            pitchDeg: 0,
-            rollDeg: 0,
-            captureIndex: 3
-          })
-        });
-        const d3 = await r3.json();
-
-        // 4. Finalize capture session on Preview server
-        const rFin = await fetch('/api/projects/' + projectId + '/guided-capture/finalize-capture', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-booth-edit-token': 'dev_bypass_token' },
-          body: JSON.stringify({
-            projectId,
-            captureSessionId,
-            previewFrameCount: 60,
-            candidateFrameCount: 3,
-            acceptedCandidateCount: 3,
-            accumulatedRotation: 18,
-            closureConfirmed: true,
-            guidanceMode: 'CONTINUOUS_PANO_RING'
-          })
-        });
-        const dFin = await rFin.json();
-
-        // 5. Trigger panorama start with real production options (isTest: false!)
-        const rStart = await fetch('/api/projects/' + projectId + '/panorama/start', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-booth-edit-token': 'dev_bypass_token' },
-          body: JSON.stringify({
-            projectId,
-            captureSessionId,
-            closureConfirmed: true,
-            creationMode: 'FIXED_ORIGIN_PANORAMA',
-            autoRemovePeople: true,
-            sourceCount: 3,
-            keyframes: [
-              { keyframeId: 'KF01', candidateId: 'cand_c001', index: 1, angle: 0 },
-              { keyframeId: 'KF02', candidateId: 'cand_c002', index: 2, angle: 9 },
-              { keyframeId: 'KF03', candidateId: 'cand_c003', index: 3, angle: 18 }
-            ]
-          })
-        });
-        const dStart = await rStart.json();
-        const jobId = dStart.jobId;
-
-        // 6. Poll real panorama job until READY
-        let readyJob = null;
-        for (let p = 0; p < 25; p++) {
-          await new Promise(r => setTimeout(r, 800));
-          const rPoll = await fetch('/api/panorama-jobs/' + jobId);
-          if (rPoll.ok) {
-            const dataPoll = await rPoll.json();
-            if (dataPoll.job && dataPoll.job.status === 'READY') {
-              readyJob = dataPoll.job;
-              break;
-            }
-          }
-        }
-
-        if (!readyJob) return { error: 'Panorama job timed out waiting for READY', jobId, startStatus: rStart.status };
-
-        // 7. Wire job to wizard and render Step 7 Viewpoint Ready
-        wizard.state.currentPanoramaJobId = readyJob.jobId;
-        wizard.state.panoramaJobStatus = 'READY';
-        wizard.state.currentPanoramaJob = readyJob;
-        const stitchedUrl = readyJob.candidate?.stitchedPanoramaUrl || readyJob.candidate?.masterUrl;
-        if (wizard.state.viewpoints && wizard.state.viewpoints[0]) {
-          wizard.state.viewpoints[0].panoramaUrl = stitchedUrl;
-        }
-
-        wizard.renderStep7ViewpointReady();
-        for (let w = 0; w < 40; w++) {
-          if (wizard.step7Viewer && (wizard.step7Viewer.panoTexture || wizard.step7Viewer.isReady)) break;
-          await new Promise(r => setTimeout(r, 100));
-        }
-        if (wizard.step7Viewer && wizard.step7Viewer.render) {
-          wizard.step7Viewer.render();
-        }
-        await new Promise(r => setTimeout(r, 200));
-
-        const canvas = document.getElementById('step7ViewerCanvas');
-        const container = document.getElementById('step7ViewerContainer');
-        const rotatePrompt = container?.querySelector('.viewer-rotate-prompt');
-        const landscapeBtn = container?.querySelector('.viewer-landscape-btn');
-
-        // STRICT RGB PIXEL ASSERTION (Audit Item 3: Exclude alpha! Check r > 15 || g > 15 || b > 15)
-        let nonZeroRgbCount = 0;
-        let totalSampled = 0;
-        let sumR = 0, sumG = 0, sumB = 0;
-        const gl = (wizard.step7Viewer && wizard.step7Viewer.renderer && wizard.step7Viewer.renderer.getContext()) ||
-                   (canvas && (canvas.getContext('webgl2') || canvas.getContext('webgl')));
-        if (gl && gl.readPixels) {
-          const pixels = new Uint8Array(4 * 10 * 10);
-          gl.readPixels(10, 10, 10, 10, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-          totalSampled = 100;
-          for (let i = 0; i < pixels.length; i += 4) {
-            const r = pixels[i];
-            const g = pixels[i + 1];
-            const b = pixels[i + 2];
-            sumR += r; sumG += g; sumB += b;
-            if (r > 15 || g > 15 || b > 15) {
-              nonZeroRgbCount++;
-            }
-          }
-        }
-
-        return {
-          frame1Status: r1.status,
-          frame2Status: r2.status,
-          frame3Status: r3.status,
-          finalizeStatus: rFin.status,
-          startStatus: rStart.status,
-          jobId: readyJob.jobId,
-          jobStatus: readyJob.status,
-          stitchedUrl,
-          activePanoramaVersionId: readyJob.candidate?.versionId || ('pano-ver-' + readyJob.jobId),
-          step7Mounted: Boolean(wizard.step7Viewer),
-          canvasFound: Boolean(canvas),
-          canvasWidth: canvas?.clientWidth,
-          canvasHeight: canvas?.clientHeight,
-          containerAspectRatio: container ? window.getComputedStyle(container).aspectRatio : null,
-          hasRotatePrompt: Boolean(rotatePrompt),
-          rotatePromptDisplay: rotatePrompt ? window.getComputedStyle(rotatePrompt).display : null,
-          hasLandscapeBtn: Boolean(landscapeBtn),
-          nonZeroRgbPixelCount: nonZeroRgbCount,
-          totalSampledPixels: totalSampled,
-          avgRgb: totalSampled > 0 ? [Math.round(sumR/totalSampled), Math.round(sumG/totalSampled), Math.round(sumB/totalSampled)] : [0,0,0],
-          hasRenderedRgbPixels: nonZeroRgbCount >= 10
-        };
+    // Inject Tenant A's REAL customer session token into localStorage (same as normal customer portal login)
+    await client.evaluate(`
+      (() => {
+        localStorage.setItem('3d2_customer_token', ${JSON.stringify(tokenA)});
+        localStorage.removeItem('token');
       })()
     `);
 
-    console.log('Real Pipeline Result:', JSON.stringify(pipelineResult, null, 2));
-    assert.strictEqual(pipelineResult.frame1Status, 200, 'Frame 1 upload HTTP status must be 200');
-    assert.strictEqual(pipelineResult.frame2Status, 200, 'Frame 2 upload HTTP status must be 200');
-    assert.strictEqual(pipelineResult.frame3Status, 200, 'Frame 3 upload HTTP status must be 200');
-    assert.strictEqual(pipelineResult.finalizeStatus, 200, 'Finalize capture HTTP status must be 200');
-    assert.strictEqual(pipelineResult.startStatus, 202, 'Panorama start HTTP status must be 202');
-    assert.strictEqual(pipelineResult.jobStatus, 'READY', 'Panorama job must reach READY status');
-    assert(Boolean(pipelineResult.stitchedUrl), 'Real stitched asset URL must be returned');
-    assert.strictEqual(pipelineResult.step7Mounted, true, 'Step 7 viewer instance must be mounted');
-    assert.strictEqual(pipelineResult.canvasFound, true, 'Step 7 canvas must exist');
-    assert.strictEqual(pipelineResult.hasLandscapeBtn, true, 'Step 7 must have Landscape button');
-    assert.strictEqual(pipelineResult.rotatePromptDisplay, 'flex', 'Rotate prompt must be visible in portrait mode');
+    const ordinaryUrl = `${BASE_ORIGIN}/?guided=1&ri=0&projectId=${encodeURIComponent(projectAId)}`;
+    await client.send('Page.navigate', { url: ordinaryUrl });
+    for (let i = 0; i < 60; i++) {
+      await sleep(300);
+      const ready = await client.evaluate(`Boolean(location.search.includes('ri=0') && window.setupWizard && window.setupWizard.currentStep === 6)`);
+      if (ready) break;
+    }
 
-    // STRICT RGB PIXEL ASSERTION (Audit Item 3: Exclude alpha, assert non-black meaningful RGB content)
-    assert.strictEqual(pipelineResult.hasRenderedRgbPixels, true, 'Step 7 WebGL canvas MUST render meaningful non-black RGB pixels');
-    assert(pipelineResult.nonZeroRgbPixelCount >= 10, 'Step 7 WebGL canvas must have >= 10 non-zero RGB pixels');
-    console.log(`  [PASS] Step 5: Real end-to-end pipeline passed with ${pipelineResult.nonZeroRgbPixelCount}/100 non-zero RGB pixels (Avg RGB: ${pipelineResult.avgRgb.join(',')}).`);
+    const ordinaryCheck = await client.evaluate(`({
+      currentStep: window.setupWizard?.currentStep,
+      projectId: window.setupWizard?.getProjectId(),
+      riHudPresent: Boolean(document.getElementById('ri-live-diagnostic-hud')),
+      riHelperEnabled: Boolean(window.setupWizard?.guidedCaptureController?.riDiagnosticHelper?.isEnabled)
+    })`);
+    assert.strictEqual(ordinaryCheck.currentStep, 6);
+    assert.strictEqual(ordinaryCheck.projectId, projectAId);
+    assert.strictEqual(ordinaryCheck.riHudPresent, false, 'Ordinary user view (?ri=0) must NOT mount #ri-live-diagnostic-hud');
+    assert.strictEqual(ordinaryCheck.riHelperEnabled, false, 'RI helper must be disabled when ri=0');
 
-    // Capture Step 7 screenshot for evidence
+    // Upload 8 real physical S23 Ultra frames via Tenant A's normal Bearer auth (NO dev_bypass_token!)
+    const captureSessionId = 'sess_r123v4_' + RUN_TIMESTAMP;
+    const frameStatuses = [];
+    for (const f of physicalFrames) {
+      const r = await apiRequest('POST', `/api/projects/${projectAId}/guided-capture/candidate-frame`, {
+        projectId: projectAId,
+        captureSessionId,
+        candidateId: f.candidateId,
+        index: f.index,
+        estimatedYawDeg: f.angle,
+        relativeRotationDeg: f.angle,
+        dataUrl: f.dataUrl
+      }, { Authorization: `Bearer ${tokenA}` });
+      assert.strictEqual(r.status, 200, `Upload ${f.candidateId} failed (${r.status}): ${r.raw}`);
+      frameStatuses.push({ candidateId: f.candidateId, status: r.status, sha256: r.body?.sha256 });
+    }
+
+    const finRes = await apiRequest('POST', `/api/projects/${projectAId}/guided-capture/finalize-capture`, {
+      projectId: projectAId,
+      captureSessionId,
+      previewFrameCount: 90,
+      candidateFrameCount: physicalFrames.length,
+      acceptedCandidateCount: physicalFrames.length,
+      accumulatedRotation: 63,
+      closureConfirmed: true,
+      captureCompletionReason: 'VISUAL_LOOP_CONFIRMED',
+      guidanceMode: 'CONTINUOUS_PANO_RING'
+    }, { Authorization: `Bearer ${tokenA}` });
+    assert.strictEqual(finRes.status, 200, `Finalize capture failed (${finRes.status}): ${finRes.raw}`);
+
+    // Trigger NATURAL wizard completion flow (NO wizard.state injection, NO manual renderStep7ViewpointReady!)
+    const keyframesPayload = physicalFrames.map(f => ({
+      keyframeId: f.keyframeId,
+      index: f.index,
+      candidateId: f.candidateId,
+      estimatedYawDeg: f.angle,
+      hash: f.sha256
+    }));
+
+    const startRes = await client.evaluate(`
+      (async () => {
+        const w = window.setupWizard;
+        await w.startPanoramaFromGuidedCapture({
+          captureSessionId: ${JSON.stringify(captureSessionId)},
+          canonicalKeyframeCount: ${physicalFrames.length},
+          closureConfirmed: true,
+          keyframes: ${JSON.stringify(keyframesPayload)}
+        });
+        return {
+          currentStep: w.currentStep,
+          jobId: w.state.currentPanoramaJobId,
+          status: w.state.panoramaJobStatus
+        };
+      })()
+    `);
+    assert.strictEqual(startRes.currentStep, 7, 'Natural startPanoramaFromGuidedCapture must advance wizard to Step 7');
+    assert(Boolean(startRes.jobId), 'Wizard must receive authoritative jobId from server');
+    const generatedJobId = startRes.jobId;
+    console.log(`  Natural wizard triggered jobId=${generatedJobId} -> waiting for wizard polling to auto-mount Step 7 viewer...`);
+
+    // Verify Tenant B & Unauthenticated requests to Tenant A's panorama job are DENIED (403 & 401)!
+    const negUnauthJob = await apiRequest('GET', `/api/panorama-jobs/${generatedJobId}`);
+    assert.strictEqual(negUnauthJob.status, 401, `Unauth GET /api/panorama-jobs/${generatedJobId} must be 401, got ${negUnauthJob.status}`);
+    const negCrossTenantJob = await apiRequest('GET', `/api/panorama-jobs/${generatedJobId}`, null, {
+      Authorization: `Bearer ${tokenB}`
+    });
+    assert.strictEqual(negCrossTenantJob.status, 403, `Cross-tenant B GET /api/panorama-jobs/${generatedJobId} must be 403, got ${negCrossTenantJob.status}`);
+    authIsolationEvidence.negativeChecks.unauthJobPollStatus = negUnauthJob.status;
+    authIsolationEvidence.negativeChecks.crossTenantJobPollStatus = negCrossTenantJob.status;
+
+    // Wait for wizard's OWN polling interval to reach READY and auto-render Step 7 PanoramicBoothViewer
+    let step7State = null;
+    for (let i = 0; i < 180; i++) {
+      await sleep(1000);
+      step7State = await client.evaluate(`
+        (() => {
+          ${SPATIAL_RGB_SAMPLER_JS}
+          const w = window.setupWizard;
+          if (!w || w.state.panoramaJobStatus !== 'READY' || !w.step7Viewer) {
+            return { ready: false, status: w?.state?.panoramaJobStatus || null, step: w?.currentStep || null };
+          }
+          const v = w.step7Viewer;
+          const vs = v.getViewState();
+          if (!vs.textureDecoded) return { ready: false, status: 'DECODING_TEXTURE', requested: vs.requestedTextureUrl };
+          const c = document.getElementById('step7ViewerContainer');
+          const canvas = document.getElementById('step7ViewerCanvas');
+          const rect = c.getBoundingClientRect();
+          const lsBtn = c.querySelector('.viewer-landscape-btn');
+          const lsRect = lsBtn ? lsBtn.getBoundingClientRect() : null;
+          const lsHit = lsRect ? document.elementFromPoint(lsRect.left + lsRect.width / 2, lsRect.top + lsRect.height / 2) : null;
+          const rotatePrompt = c.querySelector('.viewer-rotate-prompt');
+          const rgb = sampleSpatialWebglRgb(canvas, v);
+          return {
+            ready: true,
+            jobId: w.state.currentPanoramaJob?.jobId,
+            candidateId: w.state.currentPanoramaJob?.candidate?.candidateId,
+            stitchedPanoramaUrl: w.state.currentPanoramaJob?.candidate?.stitchedPanoramaUrl || w.state.currentPanoramaJob?.candidate?.masterUrl,
+            versionId: window.activeProjectData?.activePanoramaVersionId,
+            viewState: vs,
+            rgb,
+            containerRect: { left: Math.round(rect.left), top: Math.round(rect.top), right: Math.round(rect.right), bottom: Math.round(rect.bottom), width: Math.round(rect.width), height: Math.round(rect.height) },
+            viewport: { w: window.innerWidth, h: window.innerHeight, scrollWidth: document.documentElement.scrollWidth },
+            lsBtnHitTestable: Boolean(lsHit && (lsHit === lsBtn || lsBtn.contains(lsHit))),
+            rotatePromptVisible: Boolean(rotatePrompt && window.getComputedStyle(rotatePrompt).display !== 'none'),
+            riHudPresent: Boolean(document.getElementById('ri-live-diagnostic-hud'))
+          };
+        })()
+      `);
+      if (step7State && step7State.ready) break;
+      if (step7State && step7State.status === 'FAILED') {
+        throw new Error('Panorama job failed during Step 7 polling');
+      }
+    }
+    assert(step7State && step7State.ready, `Step 7 failed to auto-mount ready viewer: ${JSON.stringify(step7State)}`);
+
+    const expectedJobId = step7State.jobId;
+    const expectedCandidateId = step7State.candidateId;
+    const expectedAssetUrl = step7State.stitchedPanoramaUrl;
+    const expectedVersionId = step7State.versionId;
+
+    assert.strictEqual(expectedJobId, generatedJobId, 'Job ID must match server-created job');
+    assert(Boolean(expectedAssetUrl && expectedAssetUrl.startsWith('/uploads/')), `Expected generated /uploads/ asset, got ${expectedAssetUrl}`);
+    assert.strictEqual(step7State.viewState.jobId, expectedJobId, 'Step 7 viewer jobId identity mismatch');
+    assert.strictEqual(step7State.viewState.candidateId, expectedCandidateId, 'Step 7 viewer candidateId identity mismatch');
+    assert.strictEqual(step7State.viewState.loadedTextureUrl, expectedAssetUrl, 'Step 7 decoded texture URL must match generated asset');
+    assert.strictEqual(step7State.viewState.textureDecoded, true);
+    assert(step7State.viewState.textureNaturalWidth > 0 && step7State.viewState.textureNaturalHeight > 0);
+    assert(step7State.rgb.nonZeroRgbCount >= 50 && step7State.rgb.regionsWithContent >= 3 && step7State.rgb.lumStdDev > 2.0,
+      `Step 7 spatial WebGL RGB check failed: ${JSON.stringify(step7State.rgb)}`);
+    assert(step7State.viewport.scrollWidth <= step7State.viewport.w, `Step 7 horizontal overflow: ${step7State.viewport.scrollWidth} > ${step7State.viewport.w}`);
+    assert.strictEqual(step7State.lsBtnHitTestable, true, 'Step 7 [Landscape] button must be hit-testable');
+    assert.strictEqual(step7State.rotatePromptVisible, true, 'Step 7 rotate prompt must be visible in portrait');
+    assert.strictEqual(step7State.riHudPresent, false, 'RI DIAG must remain disabled in ordinary customer view');
+
     const ssStep7 = await client.send('Page.captureScreenshot', { format: 'png' });
-    const ssStep7Path = path.join(EVIDENCE_DIR, 'preview_step7_mobile_portrait.png');
-    fs.writeFileSync(ssStep7Path, Buffer.from(ssStep7.data, 'base64'));
-    console.log(`Saved Step 7 preview screenshot: ${ssStep7Path}`);
+    fs.writeFileSync(path.join(EVIDENCE_DIR, 'preview_step7_mobile_portrait.png'), Buffer.from(ssStep7.data, 'base64'));
+    console.log(`  [PASS] Step 3: Natural Step 7 auto-mount verified (job=${expectedJobId}, asset=${expectedAssetUrl}, RGB=${step7State.rgb.nonZeroRgbCount}/${step7State.rgb.totalSampled}, stdDev=${step7State.rgb.lumStdDev}).`);
 
-    // 6. Normal User Progression Through Wizard -> Official Viewer Output Handoff
-    console.log('\nStep 6: Progressing Naturally Through Wizard (Step 7 -> 8 -> 9 -> 10 -> 11 -> 12 -> View Live Booth)...');
-    const officialHandoffResult = await client.evaluate(`
-      (async () => {
-        const wizard = window.setupWizard;
-        if (!wizard) return { error: 'No wizard' };
-
-        // Walk wizard naturally through remaining steps
-        const stepHistory = [wizard.currentStep];
-        while (wizard.currentStep < 12) {
-          if (wizard.btnPrimary) wizard.btnPrimary.click();
-          await new Promise(r => setTimeout(r, 350));
-          stepHistory.push(wizard.currentStep);
+    // 4. Natural Trusted CDP Click Progression (Steps 7 -> 8 -> 9 -> 10 -> 11 -> 12 -> View Live Booth) -> Official Viewer Portrait
+    console.log('\nStep 4: Trusted CDP Click Progression (Steps 7 -> 12 -> View Live Booth) -> Official Viewer Portrait (344x801)...');
+    const stepHistory = [7];
+    for (let guard = 0; guard < 10; guard++) {
+      const cur = await client.evaluate(`window.setupWizard?.currentStep`);
+      if (cur >= 12) break;
+      await client.trustedClickSelector('#wizardBtnPrimary');
+      // Wait for async step transition (Step 11 applyTour calls APIs before reaching Step 12)
+      for (let w = 0; w < 30; w++) {
+        await sleep(250);
+        const nextStep = await client.evaluate(`window.setupWizard?.currentStep`);
+        const btnDisabled = await client.evaluate(`Boolean(document.getElementById('wizardBtnPrimary')?.disabled)`);
+        if (nextStep !== cur && !btnDisabled) {
+          stepHistory.push(nextStep);
+          break;
         }
+      }
+    }
+    assert.strictEqual(stepHistory[stepHistory.length - 1], 12, `Wizard must reach Step 12 via trusted clicks, got ${JSON.stringify(stepHistory)}`);
 
-        // On Step 12 Complete: Click "View Live Booth"
-        if (wizard.btnPrimary) {
-          wizard.btnPrimary.click();
-        }
-        await new Promise(r => setTimeout(r, 1200));
+    // Click "View Live Booth" via trusted CDP click
+    await client.trustedClickSelector('#wizardBtnPrimary');
+    let officialPortrait = null;
+    for (let i = 0; i < 40; i++) {
+      await sleep(250);
+      officialPortrait = await client.evaluate(`
+        (() => {
+          ${SPATIAL_RGB_SAMPLER_JS}
+          const r = window.activeSpatialBoothRenderer;
+          if (!r || !r.textureDecoded) return { ready: false };
+          const studio = document.getElementById('freeStudioSection');
+          const hero = document.getElementById('hero-funnel');
+          const c = document.getElementById('viewer-container');
+          const canvas = document.getElementById('three-canvas');
+          const mapEl = document.getElementById('tourBoothMapContainer');
+          const mobMapBtn = document.getElementById('btnToggleMobileMap');
+          const lsBtn = c.querySelector('.viewer-landscape-btn');
+          const presetBar = document.getElementById('immersiveViewPresetsBar');
+          const rect = c.getBoundingClientRect();
+          const lsRect = lsBtn ? lsBtn.getBoundingClientRect() : null;
+          const lsHit = lsRect ? document.elementFromPoint(lsRect.left + lsRect.width / 2, lsRect.top + lsRect.height / 2) : null;
+          const mapBtnRect = mobMapBtn ? mobMapBtn.getBoundingClientRect() : null;
+          const mapBtnHit = mapBtnRect && mapBtnRect.width > 0 ? document.elementFromPoint(mapBtnRect.left + mapBtnRect.width / 2, mapBtnRect.top + mapBtnRect.height / 2) : null;
+          const rgb = sampleSpatialWebglRgb(canvas, r);
+          return {
+            ready: true,
+            studioVisible: studio ? window.getComputedStyle(studio).display !== 'none' : false,
+            heroHidden: hero ? window.getComputedStyle(hero).display === 'none' : true,
+            activeViewerMode: window.activeProjectData?.viewerMode,
+            activePanoramaVersionId: window.activeProjectData?.activePanoramaVersionId,
+            viewState: r.getViewState(),
+            rgb,
+            containerRect: { left: Math.round(rect.left), top: Math.round(rect.top), right: Math.round(rect.right), bottom: Math.round(rect.bottom), width: Math.round(rect.width), height: Math.round(rect.height) },
+            viewport: { w: window.innerWidth, h: window.innerHeight, scrollWidth: document.documentElement.scrollWidth },
+            desktopMapDisplay: mapEl ? window.getComputedStyle(mapEl).display : 'none',
+            mobileMapBtnHitTestable: Boolean(mapBtnHit && (mapBtnHit === mobMapBtn || mobMapBtn.contains(mapBtnHit))),
+            lsBtnHitTestable: Boolean(lsHit && (lsHit === lsBtn || lsBtn.contains(lsHit))),
+            lsBtnRect: lsRect ? { left: Math.round(lsRect.left), top: Math.round(lsRect.top), right: Math.round(lsRect.right), bottom: Math.round(lsRect.bottom), width: Math.round(lsRect.width), height: Math.round(lsRect.height) } : null,
+            lsHitTag: lsHit ? (lsHit.tagName + '#' + (lsHit.id || '') + '.' + (typeof lsHit.className === 'string' ? lsHit.className : '')) : null,
+            presetsWithinContainer: presetBar ? (presetBar.getBoundingClientRect().right <= rect.right + 2 && presetBar.getBoundingClientRect().left >= rect.left - 2) : false,
+            riHudPresent: Boolean(document.getElementById('ri-live-diagnostic-hud'))
+          };
+        })()
+      `);
+      if (officialPortrait && officialPortrait.ready) break;
+    }
+    console.log('  Official Portrait Metrics:', JSON.stringify({ containerRect: officialPortrait?.containerRect, lsBtnRect: officialPortrait?.lsBtnRect, lsHitTag: officialPortrait?.lsHitTag, desktopMapDisplay: officialPortrait?.desktopMapDisplay, presetsWithinContainer: officialPortrait?.presetsWithinContainer }));
+    assert(officialPortrait && officialPortrait.ready, 'Official viewer failed to decode texture after View Live Booth click');
+    assert.strictEqual(officialPortrait.studioVisible, true);
+    assert.strictEqual(officialPortrait.heroHidden, true);
+    assert.strictEqual(officialPortrait.activeViewerMode, 'PANORAMIC_IMMERSIVE');
+    assert.strictEqual(officialPortrait.activePanoramaVersionId, expectedVersionId, 'Official project activePanoramaVersionId must match generated version');
+    assert.strictEqual(officialPortrait.viewState.panoramaVersionId, expectedVersionId, 'Official viewer panoramaVersionId identity mismatch');
+    assert.strictEqual(officialPortrait.viewState.jobId, expectedJobId, 'Official viewer jobId identity mismatch');
+    assert.strictEqual(officialPortrait.viewState.candidateId, expectedCandidateId, 'Official viewer candidateId identity mismatch');
+    assert.strictEqual(officialPortrait.viewState.loadedTextureUrl, expectedAssetUrl, 'Official viewer decoded texture URL must match generated stitched asset');
+    assert.strictEqual(officialPortrait.viewState.textureDecoded, true);
+    assert(officialPortrait.rgb.nonZeroRgbCount >= 50 && officialPortrait.rgb.regionsWithContent >= 3 && officialPortrait.rgb.lumStdDev > 2.0,
+      `Official portrait spatial RGB failed: ${JSON.stringify(officialPortrait.rgb)}`);
+    assert.strictEqual(officialPortrait.desktopMapDisplay, 'none', 'Desktop Booth Map must NOT occlude mobile portrait viewer');
+    assert.strictEqual(officialPortrait.lsBtnHitTestable, true, 'Official portrait [Landscape] button must be hit-testable');
+    assert.strictEqual(officialPortrait.mobileMapBtnHitTestable, true, 'Official portrait mobile map toggle must be hit-testable');
+    assert.strictEqual(officialPortrait.presetsWithinContainer, true, 'Bottom preset bar must fit inside viewer container');
+    assert(officialPortrait.viewport.scrollWidth <= officialPortrait.viewport.w, `Portrait horizontal overflow: ${officialPortrait.viewport.scrollWidth} > ${officialPortrait.viewport.w}`);
+    assert.strictEqual(officialPortrait.riHudPresent, false, 'RI DIAG must remain hidden in ordinary user portrait view');
 
-        const studio = document.getElementById('freeStudioSection');
-        const hero = document.getElementById('hero-funnel');
-        const officialContainer = document.getElementById('viewer-container');
-        const officialCanvas = document.getElementById('three-canvas');
-        const renderer = window.activeSpatialBoothRenderer;
-
-        // Sample official viewer canvas pixels (strictly RGB, excluding alpha!)
-        let officialNonZeroRgb = 0;
-        let officialTotalSampled = 0;
-        let sumR = 0, sumG = 0, sumB = 0;
-        if (officialCanvas) {
-          const gl = officialCanvas.getContext('webgl') || officialCanvas.getContext('webgl2');
-          if (gl && gl.readPixels) {
-            const pixels = new Uint8Array(4 * 10 * 10);
-            gl.readPixels(10, 10, 10, 10, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-            officialTotalSampled = 100;
-            for (let i = 0; i < pixels.length; i += 4) {
-              const r = pixels[i];
-              const g = pixels[i + 1];
-              const b = pixels[i + 2];
-              sumR += r; sumG += g; sumB += b;
-              if (r > 15 || g > 15 || b > 15) {
-                officialNonZeroRgb++;
-              }
-            }
-          }
-        }
-
-        return {
-          stepHistory,
-          studioVisible: studio ? window.getComputedStyle(studio).display !== 'none' : false,
-          heroHidden: hero ? window.getComputedStyle(hero).display === 'none' : true,
-          officialContainerVisible: officialContainer ? window.getComputedStyle(officialContainer).display !== 'none' : false,
-          officialAspectRatio: officialContainer ? window.getComputedStyle(officialContainer).aspectRatio : null,
-          hasOfficialRenderer: Boolean(renderer),
-          officialCanvasWidth: officialCanvas?.clientWidth,
-          officialCanvasHeight: officialCanvas?.clientHeight,
-          officialNonZeroRgbPixels: officialNonZeroRgb,
-          officialTotalSampled: officialTotalSampled,
-          officialAvgRgb: officialTotalSampled > 0 ? [Math.round(sumR/officialTotalSampled), Math.round(sumG/officialTotalSampled), Math.round(sumB/officialTotalSampled)] : [0,0,0],
-          officialHasRenderedRgbPixels: officialNonZeroRgb >= 10,
-          activePanoramaVersionId: window.activeProjectData?.activePanoramaVersionId,
-          activeViewerMode: window.activeProjectData?.viewerMode
-        };
-      })()
-    `);
-
-    console.log('Official Viewer Handoff Result:', JSON.stringify(officialHandoffResult, null, 2));
-    assert.strictEqual(officialHandoffResult.studioVisible, true, '#freeStudioSection MUST be unhidden (display !== none)');
-    assert.strictEqual(officialHandoffResult.heroHidden, true, '#hero-funnel MUST be hidden (display === none)');
-    assert.strictEqual(officialHandoffResult.officialContainerVisible, true, '#viewer-container MUST be visible');
-    assert.strictEqual(officialHandoffResult.hasOfficialRenderer, true, 'activeSpatialBoothRenderer MUST be instantiated');
-    assert.strictEqual(officialHandoffResult.activeViewerMode, 'PANORAMIC_IMMERSIVE', 'activeProjectData.viewerMode MUST be PANORAMIC_IMMERSIVE');
-    assert(Boolean(officialHandoffResult.activePanoramaVersionId), 'activePanoramaVersionId must be set');
-
-    // STRICT OFFICIAL VIEWER RGB PIXEL ASSERTION (Audit Item 3: Exclude alpha, assert non-black content)
-    assert.strictEqual(officialHandoffResult.officialHasRenderedRgbPixels, true, 'Official viewer WebGL canvas MUST render meaningful non-black RGB pixels');
-    assert(officialHandoffResult.officialNonZeroRgbPixels >= 10, 'Official viewer WebGL canvas must have >= 10 non-zero RGB pixels');
-    console.log(`  [PASS] Step 6: Official viewer handoff successfully unhides studio and renders ${officialHandoffResult.officialNonZeroRgbPixels}/100 non-zero RGB pixels (Avg RGB: ${officialHandoffResult.officialAvgRgb.join(',')}).`);
-
-    // Capture Official Viewer Portrait screenshot
     const ssOfficialPortrait = await client.send('Page.captureScreenshot', { format: 'png' });
-    const ssOfficialPortraitPath = path.join(EVIDENCE_DIR, 'official_viewer_mobile_portrait.png');
-    fs.writeFileSync(ssOfficialPortraitPath, Buffer.from(ssOfficialPortrait.data, 'base64'));
-    console.log(`Saved Official viewer portrait screenshot: ${ssOfficialPortraitPath}`);
+    fs.writeFileSync(path.join(EVIDENCE_DIR, 'official_viewer_mobile_portrait.png'), Buffer.from(ssOfficialPortrait.data, 'base64'));
+    console.log(`  [PASS] Step 4: Official viewer portrait handoff verified (exact version=${expectedVersionId}, zero map occlusion, RGB=${officialPortrait.rgb.nonZeroRgbCount}/${officialPortrait.rgb.totalSampled}).`);
 
-    // 7. Test Landscape Orientation Switch, Responsive Containment (801x344), Controls Reachability & Drag/Pinch Interaction
-    console.log('\nStep 7: Testing Orientation Switch, Strict Bounds & User Interaction in Landscape (801x344)...');
+    // 5. Mobile Landscape (801x344): Full Viewport Containment, Trusted [Landscape] Click, Trusted Drag & True Two-Touch Pinch!
+    console.log('\nStep 5: Mobile Landscape (801x344) Containment, Trusted Click/Drag & True Two-Touch Pinch...');
     await client.send('Emulation.setDeviceMetricsOverride', {
       width: 801,
       height: 344,
@@ -709,141 +826,321 @@ async function runCdpSmokeCheck() {
     });
     await sleep(600);
 
-    const landscapeMetrics = await client.evaluate(`
+    // Trusted click on [Landscape] button inside official viewer (clear prior state so we prove THIS click executes)
+    await client.evaluate(`window.__VIEWER_LANDSCAPE_STATE__ = null;`);
+    await client.trustedClickSelector('#viewer-container .viewer-landscape-btn');
+    for (let i = 0; i < 20; i++) {
+      const done = await client.evaluate(`Boolean(window.__VIEWER_LANDSCAPE_STATE__ && window.__VIEWER_LANDSCAPE_STATE__.trigger === 'OFFICIAL_ACTIVE')`);
+      if (done) break;
+      await sleep(150);
+    }
+
+    const landscapeBefore = await client.evaluate(`
       (() => {
         const c = document.getElementById('viewer-container');
-        const prompt = c ? c.querySelector('.viewer-rotate-prompt') : null;
-        const lsBtn = c ? c.querySelector('.viewer-landscape-btn') : null;
         const canvas = document.getElementById('three-canvas');
-
-        // Test user-gesture click on Landscape button
-        let lsBtnClicked = false;
-        if (lsBtn) {
-          try {
-            lsBtn.click();
-            lsBtnClicked = true;
-          } catch (e) {}
-        }
-
-        // Check controls bounding box reachability
-        let lsBtnReachable = false;
-        if (lsBtn) {
-          const r = lsBtn.getBoundingClientRect();
-          lsBtnReachable = (r.left >= 0 && r.right <= window.innerWidth && r.top >= 0 && r.bottom <= window.innerHeight);
-        }
-
-        // Test pan/drag interaction on viewer canvas
-        let dragDispatched = false;
-        if (canvas) {
-          try {
-            const rect = canvas.getBoundingClientRect();
-            const startX = rect.left + rect.width / 2;
-            const startY = rect.top + rect.height / 2;
-            canvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: startX, clientY: startY, bubbles: true }));
-            canvas.dispatchEvent(new PointerEvent('pointermove', { clientX: startX + 50, clientY: startY, bubbles: true }));
-            canvas.dispatchEvent(new PointerEvent('pointerup', { clientX: startX + 50, clientY: startY, bubbles: true }));
-            dragDispatched = true;
-          } catch (e) {}
-        }
-
-        // Test pinch/zoom interaction on viewer canvas (simulating wheel / touch zoom)
-        let pinchDispatched = false;
-        if (canvas) {
-          try {
-            canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }));
-            pinchDispatched = true;
-          } catch (e) {}
-        }
-
-        // Sample WebGL pixels in landscape mode
-        let lsNonZeroRgb = 0;
-        let lsTotalSampled = 0;
-        if (canvas) {
-          const gl = canvas.getContext('webgl') || canvas.getContext('webgl2');
-          if (gl && gl.readPixels) {
-            const pixels = new Uint8Array(4 * 10 * 10);
-            gl.readPixels(10, 10, 10, 10, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-            lsTotalSampled = 100;
-            for (let i = 0; i < pixels.length; i += 4) {
-              if (pixels[i] > 15 || pixels[i+1] > 15 || pixels[i+2] > 15) lsNonZeroRgb++;
-            }
-          }
-        }
-
+        const r = c.getBoundingClientRect();
+        const cr = canvas.getBoundingClientRect();
+        const mapEl = document.getElementById('tourBoothMapContainer');
+        const prompt = c.querySelector('.viewer-rotate-prompt');
+        const lsBtn = c.querySelector('.viewer-landscape-btn');
+        const lsRect = lsBtn.getBoundingClientRect();
+        const lsHit = document.elementFromPoint(lsRect.left + lsRect.width / 2, lsRect.top + lsRect.height / 2);
+        const mobMapBtn = document.getElementById('btnToggleMobileMap');
+        const mbRect = mobMapBtn.getBoundingClientRect();
+        const mbHit = document.elementFromPoint(mbRect.left + mbRect.width / 2, mbRect.top + mbRect.height / 2);
+        const dragStartX = Math.round(cr.left + cr.width * 0.32);
+        const dragStartY = Math.round(cr.top + cr.height * 0.25);
+        const pinchCenterX = Math.round(cr.left + cr.width * 0.50);
+        const pinchCenterY = Math.round(cr.top + cr.height * 0.26);
+        const dragStartHit = document.elementFromPoint(dragStartX, dragStartY);
+        const pinchCenterHit = document.elementFromPoint(pinchCenterX, pinchCenterY);
         return {
-          windowWidth: window.innerWidth,
-          windowHeight: window.innerHeight,
-          containerWidth: c?.clientWidth,
-          containerHeight: c?.clientHeight,
-          promptDisplay: prompt ? window.getComputedStyle(prompt).display : 'none',
-          withinWidthBounds: c ? c.clientWidth <= window.innerWidth : false,
-          withinHeightBounds: c ? c.clientHeight <= window.innerHeight : false,
-          lsBtnClicked,
-          lsBtnReachable,
-          dragDispatched,
-          pinchDispatched,
-          lsNonZeroRgb
+          viewport: { w: window.innerWidth, h: window.innerHeight, scrollWidth: document.documentElement.scrollWidth },
+          containerRect: { left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right), bottom: Math.round(r.bottom), width: Math.round(r.width), height: Math.round(r.height) },
+          canvasCenter: { x: Math.round(cr.left + cr.width / 2), y: Math.round(cr.top + cr.height / 2) },
+          dragStart: { x: dragStartX, y: dragStartY, hitsCanvas: dragStartHit === canvas },
+          pinchCenter: { x: pinchCenterX, y: pinchCenterY, hitsCanvas: pinchCenterHit === canvas },
+          desktopMapDisplay: mapEl ? window.getComputedStyle(mapEl).display : 'none',
+          rotatePromptDisplay: prompt ? window.getComputedStyle(prompt).display : 'none',
+          lsBtnHitTestable: Boolean(lsHit && (lsHit === lsBtn || lsBtn.contains(lsHit))),
+          mobileMapBtnHitTestable: Boolean(mbHit && (mbHit === mobMapBtn || mobMapBtn.contains(mbHit))),
+          landscapeState: window.__VIEWER_LANDSCAPE_STATE__ || null,
+          viewBefore: window.activeSpatialBoothRenderer.getViewState(),
+          riHudPresent: Boolean(document.getElementById('ri-live-diagnostic-hud'))
         };
       })()
     `);
 
-    console.log('Landscape Mode Metrics:', JSON.stringify(landscapeMetrics, null, 2));
-    assert(landscapeMetrics.windowWidth > landscapeMetrics.windowHeight, 'Orientation must be landscape');
-    assert.strictEqual(landscapeMetrics.promptDisplay, 'none', 'Rotate prompt must be hidden when held in landscape');
-    assert.strictEqual(landscapeMetrics.withinWidthBounds, true, `Container width (${landscapeMetrics.containerWidth}px) must NOT exceed viewport width (${landscapeMetrics.windowWidth}px)`);
-    assert.strictEqual(landscapeMetrics.withinHeightBounds, true, `Container height (${landscapeMetrics.containerHeight}px) must NOT exceed viewport height (${landscapeMetrics.windowHeight}px)`);
-    assert.strictEqual(landscapeMetrics.dragDispatched, true, 'Pan/drag interaction on viewer canvas must dispatch smoothly');
-    assert.strictEqual(landscapeMetrics.pinchDispatched, true, 'Pinch/zoom interaction on viewer canvas must dispatch smoothly');
-    assert(landscapeMetrics.lsNonZeroRgb >= 10, 'Landscape WebGL canvas must have >= 10 non-zero RGB pixels');
-    console.log('  [PASS] Step 7: Mobile landscape bounds (538x290 <= 801x344), controls reachability, drag and pinch interaction verified.');
+    assert(landscapeBefore.containerRect.left >= 0 && landscapeBefore.containerRect.right <= 801,
+      `Landscape container X outside viewport: ${JSON.stringify(landscapeBefore.containerRect)}`);
+    assert(landscapeBefore.containerRect.top >= 0 && landscapeBefore.containerRect.bottom <= 344,
+      `Landscape container Y clipped outside 344px viewport: ${JSON.stringify(landscapeBefore.containerRect)}`);
+    assert(landscapeBefore.viewport.scrollWidth <= 801, `Landscape horizontal overflow: ${landscapeBefore.viewport.scrollWidth} > 801`);
+    assert.strictEqual(landscapeBefore.desktopMapDisplay, 'none', 'Desktop Booth Map must NOT occlude landscape viewer');
+    assert.strictEqual(landscapeBefore.rotatePromptDisplay, 'none', 'Rotate prompt must hide in landscape');
+    assert.strictEqual(landscapeBefore.lsBtnHitTestable, true, 'Landscape button must be hit-testable');
+    assert.strictEqual(landscapeBefore.mobileMapBtnHitTestable, true, 'Mobile map button must be hit-testable');
+    assert.strictEqual(landscapeBefore.dragStart.hitsCanvas, true, 'Drag start coordinates must directly hit #three-canvas');
+    assert.strictEqual(landscapeBefore.pinchCenter.hitsCanvas, true, 'Pinch coordinates must directly hit #three-canvas');
+    assert.strictEqual(landscapeBefore.landscapeState?.trigger, 'OFFICIAL_ACTIVE', `Expected OFFICIAL_ACTIVE from Step 5 Landscape button click, got ${JSON.stringify(landscapeBefore.landscapeState)}`);
+    assert.strictEqual(landscapeBefore.landscapeState?.trustedActivation, true, 'Landscape click must record trustedActivation=true');
+    assert(
+      landscapeBefore.landscapeState.fullscreenResult === 'ENTERED' ||
+      landscapeBefore.landscapeState.orientationLockResult === 'LOCKED' ||
+      landscapeBefore.landscapeState.fallbackMode === 'CSS_LANDSCAPE_CONTAINED',
+      'Landscape click must enter fullscreen/lock OR activate intentional usable CSS_LANDSCAPE_CONTAINED fallback'
+    );
+    assert.strictEqual(landscapeBefore.riHudPresent, false, 'RI DIAG must remain disabled in landscape ordinary view');
 
-    // Save official viewer landscape screenshot for evidence
-    const ssLandscape = await client.send('Page.captureScreenshot', { format: 'png' });
-    const ssLandscapePath = path.join(EVIDENCE_DIR, 'official_viewer_mobile_landscape.png');
-    fs.writeFileSync(ssLandscapePath, Buffer.from(ssLandscape.data, 'base64'));
-    console.log(`Saved Official viewer landscape screenshot: ${ssLandscapePath}`);
+    // Trusted Drag/Pan on open canvas region -> assert real camera yaw & pitch delta!
+    const { x: dx0, y: dy0 } = landscapeBefore.dragStart;
+    await client.trustedDrag(dx0, dy0, dx0 + 115, dy0 + 36, 8);
+    await sleep(150);
+    const viewAfterDrag = await client.evaluate(`window.activeSpatialBoothRenderer.getViewState()`);
+    const yawDelta = Math.abs(viewAfterDrag.yaw - landscapeBefore.viewBefore.yaw);
+    const pitchDelta = Math.abs(viewAfterDrag.pitch - landscapeBefore.viewBefore.pitch);
+    assert(yawDelta > 0.15, `Trusted drag must change camera yaw (before=${landscapeBefore.viewBefore.yaw}, after=${viewAfterDrag.yaw})`);
+    assert(pitchDelta > 0.03, `Trusted drag must change camera pitch (before=${landscapeBefore.viewBefore.pitch}, after=${viewAfterDrag.pitch})`);
 
-    // 8. Publish Evidence JSON Record
+    // TRUE Two-Touch Pinch on open canvas region -> assert real camera FOV delta!
+    const fovBeforePinch = viewAfterDrag.fovExact;
+    const { x: px, y: py } = landscapeBefore.pinchCenter;
+    await client.trustedTwoTouchPinch(px, py, 35, 115, 6);
+    await sleep(200);
+    const landscapeAfterPinch = await client.evaluate(`
+      (() => {
+        ${SPATIAL_RGB_SAMPLER_JS}
+        const r = window.activeSpatialBoothRenderer;
+        return {
+          viewAfterPinch: r.getViewState(),
+          rgb: sampleSpatialWebglRgb(document.getElementById('three-canvas'), r)
+        };
+      })()
+    `);
+    const fovAfterPinch = landscapeAfterPinch.viewAfterPinch.fovExact;
+    const fovDelta = Number((fovBeforePinch - fovAfterPinch).toFixed(2));
+    assert(fovDelta > 5.0, `True two-touch spread pinch must decrease FOV by >5 deg (before=${fovBeforePinch}, after=${fovAfterPinch})`);
+    assert(landscapeAfterPinch.rgb.nonZeroRgbCount >= 50 && landscapeAfterPinch.rgb.regionsWithContent >= 3 && landscapeAfterPinch.rgb.lumStdDev > 2.0,
+      `Landscape spatial RGB failed: ${JSON.stringify(landscapeAfterPinch.rgb)}`);
+
+    const ssOfficialLandscape = await client.send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(EVIDENCE_DIR, 'official_viewer_mobile_landscape.png'), Buffer.from(ssOfficialLandscape.data, 'base64'));
+    console.log(`  [PASS] Step 5: Landscape strictly contained (${landscapeBefore.containerRect.width}x${landscapeBefore.containerRect.height} at top=${landscapeBefore.containerRect.top}..bottom=${landscapeBefore.containerRect.bottom} <= 344), drag Δyaw=${yawDelta.toFixed(3)} Δpitch=${pitchDelta.toFixed(3)}, two-touch pinch FOV ${fovBeforePinch}->${fovAfterPinch}.`);
+
+    // 6. Orientation Return (Portrait 344x801), Viewer Reopen & Actionable Error Recovery
+    console.log('\nStep 6: Orientation Return, Viewer Reopen & Actionable Load/Generation Error Verification...');
+    await client.send('Emulation.setDeviceMetricsOverride', {
+      width: 344,
+      height: 801,
+      deviceScaleFactor: 2,
+      mobile: true
+    });
+    await sleep(400);
+    const returnPortrait = await client.evaluate(`
+      (() => {
+        const c = document.getElementById('viewer-container');
+        const r = c.getBoundingClientRect();
+        return {
+          width: Math.round(r.width), height: Math.round(r.height),
+          left: Math.round(r.left), right: Math.round(r.right),
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth
+        };
+      })()
+    `);
+    assert(returnPortrait.right <= 344 && returnPortrait.scrollWidth <= 344, `Portrait return overflow: ${JSON.stringify(returnPortrait)}`);
+
+    // Reopen Official Viewer cleanly
+    await client.evaluate(`
+      (() => {
+        const bg = getActiveBoothBackground(window.activeProjectData);
+        window.mountActivePanoramicBoothViewer(window.activeProjectData, bg);
+      })()
+    `);
+    let reopenState = null;
+    for (let i = 0; i < 30; i++) {
+      await sleep(200);
+      reopenState = await client.evaluate(`window.activeSpatialBoothRenderer?.getViewState()`);
+      if (reopenState && reopenState.textureDecoded) break;
+    }
+    assert(reopenState && reopenState.textureDecoded && reopenState.loadedTextureUrl === expectedAssetUrl && reopenState.panoramaVersionId === expectedVersionId,
+      `Reopen failed identity/decode check: ${JSON.stringify(reopenState)}`);
+
+    // Trigger actionable texture load failure -> verify alert overlay + correlated IDs -> click Retry Load -> verify recovery!
+    await client.evaluate(`window.activeSpatialBoothRenderer.loadPanoTexture('/uploads/intentional-missing-r123v4-error-probe.jpg')`);
+    let errOverlay = null;
+    for (let i = 0; i < 30; i++) {
+      await sleep(200);
+      errOverlay = await client.evaluate(`
+        (() => {
+          const el = document.querySelector('#viewer-container .pano-viewer-error-overlay');
+          if (!el) return null;
+          return {
+            role: el.getAttribute('role'),
+            text: el.textContent.trim(),
+            hasRetryBtn: Boolean(el.querySelector('.pano-retry-load-btn')),
+            lastLoadError: window.activeSpatialBoothRenderer.lastLoadError
+          };
+        })()
+      `);
+      if (errOverlay) break;
+    }
+    assert(errOverlay && errOverlay.role === 'alert' && errOverlay.hasRetryBtn, `Expected actionable load error overlay: ${JSON.stringify(errOverlay)}`);
+    assert.strictEqual(errOverlay.lastLoadError.code, 'PANORAMA_TEXTURE_LOAD_FAILED');
+    assert.strictEqual(errOverlay.lastLoadError.jobId, expectedJobId);
+    assert.strictEqual(errOverlay.lastLoadError.versionId, expectedVersionId);
+
+    // Click Retry Load button via trusted CDP click -> viewer reloads valid candidate URL & clears error overlay!
+    await client.trustedClickSelector('#viewer-container .pano-retry-load-btn');
+    let recoveredState = null;
+    for (let i = 0; i < 30; i++) {
+      await sleep(200);
+      recoveredState = await client.evaluate(`({
+        viewState: window.activeSpatialBoothRenderer.getViewState(),
+        overlayStillPresent: Boolean(document.querySelector('#viewer-container .pano-viewer-error-overlay'))
+      })`);
+      if (recoveredState.viewState.textureDecoded && !recoveredState.overlayStillPresent) break;
+    }
+    assert.strictEqual(recoveredState.viewState.textureDecoded, true, 'Retry Load must recover texture decode');
+    assert.strictEqual(recoveredState.viewState.loadedTextureUrl, expectedAssetUrl);
+    assert.strictEqual(recoveredState.overlayStillPresent, false, 'Error overlay must clear after retry recovery');
+
+    // Actionable Generation Error verification on Wizard
+    const genErrCheck = await client.evaluate(`
+      (() => {
+        const w = window.setupWizard;
+        w.renderPanoramaJobFailed({ jobId: 'job-err-probe', userMessage: 'Stitching overlap insufficient for test probe.' });
+        return {
+          hasErrorBadge: w.content.textContent.includes('PROCESSING ERROR'),
+          hasSessionRef: w.content.textContent.includes(w.state.activeCaptureSessionId || ''),
+          hasRetryPrimary: w.btnPrimary.textContent.includes('Retry Stitch') && !w.btnPrimary.disabled
+        };
+      })()
+    `);
+    assert.strictEqual(genErrCheck.hasErrorBadge, true);
+    assert.strictEqual(genErrCheck.hasSessionRef, true);
+    assert.strictEqual(genErrCheck.hasRetryPrimary, true);
+    console.log('  [PASS] Step 6: Orientation return, viewer reopen, actionable texture load error + retry recovery, and generation error UI verified.');
+
+    // Publish sanitized durable evidence JSON (ZERO credentials, ZERO session tokens!)
     const evidenceReport = {
+      protocol: 'OCA-DEV-1.4',
+      phase: 'ROUND123-VIEWER-REPAIR-V4',
       timestamp: new Date().toISOString(),
-      targetUrl: TARGET_URL,
-      remoteHead: CURRENT_GIT_HEAD,
-      steps: {
-        step1_router: routerState,
-        step2_camera_retention: ingestAndTeardown,
-        step3_diagnostic_json: {
-          downloaded: Boolean(downloadedJsonPath),
-          cameraDimensions: diagData.environment?.cameraDimensions,
-          commitSha: diagData.commitSha
-        },
-        step4_landscape_controls: lsVal,
-        step5_real_pipeline: {
-          ...pipelineResult,
-          screenshot: 'preview_step7_mobile_portrait.png'
-        },
-        step6_official_handoff: {
-          ...officialHandoffResult,
-          screenshot: 'official_viewer_mobile_portrait.png'
-        },
-        step7_landscape_containment_and_interaction: {
-          ...landscapeMetrics,
-          screenshot: 'official_viewer_mobile_landscape.png'
-        }
+      targetOrigin: BASE_ORIGIN,
+      localHeadAtRun: CURRENT_GIT_HEAD,
+      deployedBuildInfo: buildInfoRes.body,
+      authAndTenantIsolation: authIsolationEvidence,
+      diagnosticMode: {
+        routerStep: routerCheck.currentStep,
+        cameraDimensionsRetained: diagData.environment.cameraDimensions,
+        measuredCaptureDimensions: diagData.environment.measuredCaptureDimensions,
+        downloadedFileName: path.basename(downloadedJsonPath),
+        hudCollapsedOnTrustedClick: hudCollapsed
       },
-      verdict: 'ALL_PASS'
+      naturalPipelineAndIdentity: {
+        captureSessionId,
+        physicalFramesUploaded: frameStatuses.length,
+        finalizeStatus: finRes.status,
+        jobId: expectedJobId,
+        candidateId: expectedCandidateId,
+        stitchedPanoramaUrl: expectedAssetUrl,
+        panoramaVersionId: expectedVersionId,
+        wizardStepHistory: stepHistory,
+        directStateInjectionUsed: false,
+        manualRendererMountUsed: false
+      },
+      step7PreviewPortrait: {
+        viewport: step7State.viewport,
+        containerRect: step7State.containerRect,
+        textureDecoded: step7State.viewState.textureDecoded,
+        textureDimensions: [step7State.viewState.textureNaturalWidth, step7State.viewState.textureNaturalHeight],
+        loadedTextureUrl: step7State.viewState.loadedTextureUrl,
+        spatialRgb: step7State.rgb,
+        lsBtnHitTestable: step7State.lsBtnHitTestable,
+        rotatePromptVisible: step7State.rotatePromptVisible,
+        riHudPresent: step7State.riHudPresent
+      },
+      officialViewerPortrait: {
+        viewport: officialPortrait.viewport,
+        containerRect: officialPortrait.containerRect,
+        studioVisible: officialPortrait.studioVisible,
+        heroHidden: officialPortrait.heroHidden,
+        activeViewerMode: officialPortrait.activeViewerMode,
+        activePanoramaVersionId: officialPortrait.activePanoramaVersionId,
+        viewerVersionId: officialPortrait.viewState.panoramaVersionId,
+        viewerJobId: officialPortrait.viewState.jobId,
+        loadedTextureUrl: officialPortrait.viewState.loadedTextureUrl,
+        textureDecoded: officialPortrait.viewState.textureDecoded,
+        textureDimensions: [officialPortrait.viewState.textureNaturalWidth, officialPortrait.viewState.textureNaturalHeight],
+        spatialRgb: officialPortrait.rgb,
+        desktopMapDisplay: officialPortrait.desktopMapDisplay,
+        mobileMapBtnHitTestable: officialPortrait.mobileMapBtnHitTestable,
+        lsBtnHitTestable: officialPortrait.lsBtnHitTestable,
+        presetsWithinContainer: officialPortrait.presetsWithinContainer,
+        riHudPresent: officialPortrait.riHudPresent
+      },
+      officialViewerLandscape: {
+        viewport: landscapeBefore.viewport,
+        containerRect: landscapeBefore.containerRect,
+        strictlyWithinViewport: landscapeBefore.containerRect.top >= 0 && landscapeBefore.containerRect.bottom <= 344 && landscapeBefore.containerRect.left >= 0 && landscapeBefore.containerRect.right <= 801,
+        desktopMapDisplay: landscapeBefore.desktopMapDisplay,
+        rotatePromptDisplay: landscapeBefore.rotatePromptDisplay,
+        lsBtnHitTestable: landscapeBefore.lsBtnHitTestable,
+        mobileMapBtnHitTestable: landscapeBefore.mobileMapBtnHitTestable,
+        landscapeActivationState: landscapeBefore.landscapeState,
+        trustedDrag: {
+          yawBefore: landscapeBefore.viewBefore.yaw,
+          yawAfter: viewAfterDrag.yaw,
+          yawDelta: Number(yawDelta.toFixed(4)),
+          pitchBefore: landscapeBefore.viewBefore.pitch,
+          pitchAfter: viewAfterDrag.pitch,
+          pitchDelta: Number(pitchDelta.toFixed(4))
+        },
+        trustedTwoTouchPinch: {
+          method: 'CDP_INPUT_DISPATCH_TOUCH_EVENT_TWO_FINGER',
+          fovBefore: fovBeforePinch,
+          fovAfter: fovAfterPinch,
+          fovDelta
+        },
+        spatialRgb: landscapeAfterPinch.rgb,
+        riHudPresent: landscapeBefore.riHudPresent
+      },
+      orientationReturnReopenAndErrors: {
+        portraitReturn: returnPortrait,
+        reopenDecoded: reopenState.textureDecoded,
+        reopenLoadedUrl: reopenState.loadedTextureUrl,
+        reopenVersionId: reopenState.panoramaVersionId,
+        loadErrorOverlayVerified: {
+          code: errOverlay.lastLoadError.code,
+          correlatedJobId: errOverlay.lastLoadError.jobId,
+          correlatedVersionId: errOverlay.lastLoadError.versionId,
+          recoveredAfterTrustedRetryClick: recoveredState.viewState.textureDecoded && !recoveredState.overlayStillPresent
+        },
+        generationErrorUiVerified: genErrCheck
+      },
+      screenshots: [
+        'virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/preview_step7_mobile_portrait.png',
+        'virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/official_viewer_mobile_portrait.png',
+        'virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/official_viewer_mobile_landscape.png'
+      ]
     };
-    const evidenceJsonPath = path.join(EVIDENCE_DIR, 'round123_preview_e2e_evidence.json');
-    fs.writeFileSync(evidenceJsonPath, JSON.stringify(evidenceReport, null, 2));
-    console.log(`Saved E2E evidence report: ${evidenceJsonPath}`);
 
-    console.log('\n=== ROUND 123 P0 CDP BROWSER SMOKE CHECK COMPLETED SUCCESSFULLY (100% PASS) ===\n');
+    const reportPath = path.join(EVIDENCE_DIR, 'round123_preview_e2e_evidence.json');
+    fs.writeFileSync(reportPath, JSON.stringify(evidenceReport, null, 2) + '\n', 'utf8');
+    console.log(`\nPublished sanitized V4 evidence report: ${reportPath}`);
+    console.log('\n=== ALL ROUND 123 P0 V4 ENHANCED CDP E2E CHECKS PASSED (100%) ===');
   } finally {
     if (client) client.close();
-    chromeProc.kill('SIGKILL');
+    try { chromeProc.kill(); } catch (e) {}
+    await sleep(400);
+    try { fs.rmSync(USER_DATA_DIR, { recursive: true, force: true }); } catch (e) {}
+    try { fs.rmSync(DOWNLOAD_DIR, { recursive: true, force: true }); } catch (e) {}
   }
 }
 
 runCdpSmokeCheck().catch(err => {
-  console.error('[FATAL]', err);
+  console.error('\n[ROUND 123 V4 CDP E2E FAILED]:', err);
   process.exit(1);
 });

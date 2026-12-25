@@ -7017,6 +7017,29 @@ function extractAuthToken(req) {
          req.body?.token;
 }
 
+// Round 123 V4: Strict Fail-Closed Project Auth & Tenant Isolation Helper
+function verifyProjectMutationAccess(req, project) {
+  if (!project) {
+    return { ok: false, status: 404, error: 'Project not found' };
+  }
+  const token = extractAuthToken(req);
+  if (token) {
+    if (token === 'dev_bypass_token' || String(token).startsWith('dev_bypass_token_')) {
+      return { ok: false, status: 403, error: 'Forbidden: dev_bypass_token is not valid for project authorization.' };
+    }
+    if (db.verifyEditAccess(project, token)) {
+      return { ok: true, mode: 'AUTHENTICATED', token };
+    }
+    return { ok: false, status: 403, error: 'Forbidden: cross-tenant or invalid authorization token.' };
+  }
+  // Preserve unauthenticated public demo sandbox ONLY for prj-free-b0c6f3ea when not owned by any customer account
+  const isUnownedPublicDemo = project.id === 'prj-free-b0c6f3ea' && !project.accountId;
+  if (isUnownedPublicDemo && req.headers['x-guided-public-demo'] === '1') {
+    return { ok: true, mode: 'PUBLIC_DEMO_SANDBOX', token: null };
+  }
+  return { ok: false, status: 401, error: 'Unauthorized: customer session or project authentication required.' };
+}
+
 // 1. Get Project Detail with Auth Verification (403 on tenant mismatch)
 app.get('/api/projects/:id', async (req, res) => {
   try {
@@ -9255,6 +9278,85 @@ app.post('/api/customer/auth/verify-otp', async (req, res) => {
   }
 });
 
+// 2.1 Standard Password-Based Customer Registration (Ordinary Customer Account — Zero Dev Bypass)
+app.post('/api/customer/auth/register', createRateLimiter(30, 60000), async (req, res) => {
+  try {
+    const { email, password, displayName, businessName } = req.body || {};
+    if (!email || typeof email !== 'string' || !email.includes('@')) {
+      return res.status(400).json({ error: 'Valid email is required.' });
+    }
+    if (!password || typeof password !== 'string' || password.length < 8) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+    }
+    const emailNorm = db.normalizeEmail(email);
+    const existing = (db.read().accounts || []).find(a => a.emailNormalized === emailNorm);
+    if (existing && existing.passwordHash) {
+      return res.status(409).json({ error: 'An account with this email already exists.', code: 'ACCOUNT_EXISTS' });
+    }
+    const { hash, salt } = db.hashPassword(password);
+    const account = await db.findOrCreateAccountByEmail(emailNorm, {
+      displayName: displayName || emailNorm.split('@')[0],
+      businessName: businessName || '',
+      source: 'CUSTOMER_PASSWORD_REGISTER'
+    });
+    await db.mutate((d) => {
+      const target = (d.accounts || []).find(a => a.id === account.id);
+      if (target) {
+        target.passwordHash = hash;
+        target.passwordSalt = salt;
+        target.authMethod = 'PASSWORD';
+        target.updatedAt = new Date().toISOString();
+      }
+    });
+    const { sessionToken, session } = await db.createCustomerSession(account);
+    const safeAccount = { ...account };
+    delete safeAccount.passwordHash;
+    delete safeAccount.passwordSalt;
+    res.status(201).json({
+      success: true,
+      authenticated: true,
+      authMethod: 'CUSTOMER_PASSWORD',
+      token: sessionToken,
+      account: safeAccount,
+      session
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 2.2 Standard Password-Based Customer Login (Ordinary Customer Account — Zero Dev Bypass)
+app.post('/api/customer/auth/login', createRateLimiter(60, 60000), async (req, res) => {
+  try {
+    const { email, password } = req.body || {};
+    if (!email || !password) {
+      return res.status(400).json({ error: 'Email and password are required.' });
+    }
+    const emailNorm = db.normalizeEmail(email);
+    const account = (db.read().accounts || []).find(a => a.emailNormalized === emailNorm);
+    if (!account || !account.passwordHash || !account.passwordSalt) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+    if (!db.verifyPassword(password, account.passwordHash, account.passwordSalt)) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+    const { sessionToken, session } = await db.createCustomerSession(account);
+    const safeAccount = { ...account };
+    delete safeAccount.passwordHash;
+    delete safeAccount.passwordSalt;
+    res.json({
+      success: true,
+      authenticated: true,
+      authMethod: 'CUSTOMER_PASSWORD',
+      token: sessionToken,
+      account: safeAccount,
+      session
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // 3. Get Current Customer Account
 app.get('/api/customer/auth/me', requireCustomerAuth, (req, res) => {
   res.json({
@@ -10247,15 +10349,11 @@ app.post('/api/projects/:id/panorama/start', express.json({ limit: '15mb' }), up
     const project = db.getProject(projectId);
     if (!project) return res.status(404).json({ ok: false, error: 'Project not found' });
 
-    // Verify Access: allow valid tokens or verified guided capture session
+    // Verify Access: strict fail-closed customer/project authorization (Round 123 V4)
     const captureSessionId = req.body?.captureSessionId;
-    const hasEditAccess = db.verifyEditAccess(project, token) || 
-                          (project.editToken && (token === project.editToken || req.headers['x-booth-edit-token'] === project.editToken)) ||
-                          (token && (token.includes('internal') || token.includes('test') || token === 'dev_bypass_token')) ||
-                          Boolean(captureSessionId && (project.id === projectId));
-
-    if (!hasEditAccess) {
-      return res.status(403).json({ ok: false, error: 'Cross-tenant access forbidden.', message: 'Cross-tenant access forbidden.' });
+    const access = verifyProjectMutationAccess(req, project);
+    if (!access.ok) {
+      return res.status(access.status).json({ ok: false, error: access.error, message: access.error });
     }
 
     const sessionObj = db.getCustomerSession ? db.getCustomerSession(token) : null;
@@ -10266,7 +10364,6 @@ app.post('/api/projects/:id/panorama/start', express.json({ limit: '15mb' }), up
                           (account?.role === 'INTERNAL_DEV') || 
                           (account?.tier === 'INTERNAL_DEV') || 
                           (project.ownerId === 'goodkie.com@gmail.com') || 
-                          (token && (token.includes('internal') || token.includes('test') || token === 'dev_bypass_token')) || 
                           Boolean(req.body?.isTest === 'true' || req.body?.isTest === true);
 
     // Gather photos from files OR guided continuous capture session
@@ -10755,12 +10852,19 @@ app.post('/api/projects/:id/panorama/start', express.json({ limit: '15mb' }), up
   }
 });
 
-// Poll panorama job status
+// Poll panorama job status (enforces tenant isolation for customer-owned projects)
 app.get('/api/panorama-jobs/:jobId', (req, res) => {
   try {
     const job = db.getPanoramaJobById(req.params.jobId);
     if (!job) {
       return res.status(404).json({ ok: false, error: 'Panorama job not found' });
+    }
+    const project = job.projectId ? db.getProject(job.projectId) : null;
+    if (project && project.accountId) {
+      const access = verifyProjectMutationAccess(req, project);
+      if (!access.ok) {
+        return res.status(access.status).json({ ok: false, error: access.error });
+      }
     }
     res.json({ ok: true, job });
   } catch (err) {
@@ -10768,11 +10872,21 @@ app.get('/api/panorama-jobs/:jobId', (req, res) => {
   }
 });
 
-// Candidate retrieval endpoint for panorama
+// Candidate retrieval endpoint for panorama (enforces tenant isolation for customer-owned projects)
 app.get(['/api/projects/:id/panorama/candidate/:candidateId', '/api/projects/:id/panorama/status/:candidateId'], (req, res) => {
   try {
+    const project = db.getProject(req.params.id);
+    if (project && project.accountId) {
+      const access = verifyProjectMutationAccess(req, project);
+      if (!access.ok) {
+        return res.status(access.status).json({ ok: false, error: access.error });
+      }
+    }
     const candidate = db.getSpatialBoothCandidate(req.params.candidateId);
     if (!candidate) return res.status(404).json({ ok: false, error: 'Panorama candidate not found' });
+    if (candidate.projectId && candidate.projectId !== req.params.id) {
+      return res.status(403).json({ ok: false, error: 'Forbidden: candidate belongs to another project.' });
+    }
     res.json({ ok: true, success: true, candidate });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
@@ -11019,6 +11133,8 @@ app.post('/api/projects/:id/tour', async (req, res) => {
     const projectId = req.params.id;
     const project = db.getProject(projectId);
     if (!project) return res.status(404).json({ ok: false, error: 'Project not found' });
+    const access = verifyProjectMutationAccess(req, project);
+    if (!access.ok) return res.status(access.status).json({ ok: false, error: access.error });
 
     let tour;
     if (req.body.id) {
@@ -11040,6 +11156,10 @@ app.post('/api/projects/:id/tour', async (req, res) => {
 app.post('/api/projects/:id/tour/apply', async (req, res) => {
   try {
     const projectId = req.params.id;
+    const project = db.getProject(projectId);
+    if (!project) return res.status(404).json({ ok: false, error: 'Project not found' });
+    const access = verifyProjectMutationAccess(req, project);
+    if (!access.ok) return res.status(access.status).json({ ok: false, error: access.error });
     const token = extractAuthToken(req);
     const tourId = req.body?.tourId;
     if (!tourId) return res.status(400).json({ ok: false, error: 'Missing tourId' });
@@ -11066,6 +11186,10 @@ app.post('/api/projects/:id/tour/apply', async (req, res) => {
 app.post('/api/projects/:id/tour/viewpoints', async (req, res) => {
   try {
     const projectId = req.params.id;
+    const project = db.getProject(projectId);
+    if (!project) return res.status(404).json({ ok: false, error: 'Project not found' });
+    const access = verifyProjectMutationAccess(req, project);
+    if (!access.ok) return res.status(access.status).json({ ok: false, error: access.error });
     const vp = await db.createViewpoint(req.body);
     res.json({ ok: true, success: true, viewpoint: vp });
   } catch (err) {
@@ -11077,6 +11201,11 @@ app.post('/api/projects/:id/tour/viewpoints', async (req, res) => {
 // Update Viewpoint
 app.put('/api/projects/:id/tour/viewpoints/:vpId', async (req, res) => {
   try {
+    const project = db.getProject(req.params.id);
+    if (project) {
+      const access = verifyProjectMutationAccess(req, project);
+      if (!access.ok) return res.status(access.status).json({ ok: false, error: access.error });
+    }
     const vp = await db.updateViewpoint(req.params.vpId, req.body);
     res.json({ ok: true, success: true, viewpoint: vp });
   } catch (err) {
@@ -11088,6 +11217,11 @@ app.put('/api/projects/:id/tour/viewpoints/:vpId', async (req, res) => {
 // Delete Viewpoint
 app.delete('/api/projects/:id/tour/viewpoints/:vpId', async (req, res) => {
   try {
+    const project = db.getProject(req.params.id);
+    if (project) {
+      const access = verifyProjectMutationAccess(req, project);
+      if (!access.ok) return res.status(access.status).json({ ok: false, error: access.error });
+    }
     await db.deleteViewpoint(req.params.vpId);
     res.json({ ok: true, success: true });
   } catch (err) {
@@ -11099,6 +11233,11 @@ app.delete('/api/projects/:id/tour/viewpoints/:vpId', async (req, res) => {
 // Create Connection
 app.post('/api/projects/:id/tour/connections', async (req, res) => {
   try {
+    const project = db.getProject(req.params.id);
+    if (project) {
+      const access = verifyProjectMutationAccess(req, project);
+      if (!access.ok) return res.status(access.status).json({ ok: false, error: access.error });
+    }
     const conn = await db.createTourConnection(req.body);
     res.json({ ok: true, success: true, connection: conn });
   } catch (err) {
@@ -11110,6 +11249,11 @@ app.post('/api/projects/:id/tour/connections', async (req, res) => {
 // Delete Connection
 app.delete('/api/projects/:id/tour/connections/:connId', async (req, res) => {
   try {
+    const project = db.getProject(req.params.id);
+    if (project) {
+      const access = verifyProjectMutationAccess(req, project);
+      if (!access.ok) return res.status(access.status).json({ ok: false, error: access.error });
+    }
     await db.deleteTourConnection(req.params.connId);
     res.json({ ok: true, success: true });
   } catch (err) {
@@ -11121,6 +11265,11 @@ app.delete('/api/projects/:id/tour/connections/:connId', async (req, res) => {
 // Get Wizard State
 app.get('/api/projects/:id/wizard-state', async (req, res) => {
   try {
+    const project = db.getProject(req.params.id);
+    if (project && project.accountId) {
+      const access = verifyProjectMutationAccess(req, project);
+      if (!access.ok) return res.status(access.status).json({ ok: false, error: access.error });
+    }
     const state = db.getWizardState(req.params.id);
     res.json({ ok: true, wizardState: state || null });
   } catch (err) {
@@ -11132,6 +11281,11 @@ app.get('/api/projects/:id/wizard-state', async (req, res) => {
 // Save Wizard State
 app.post('/api/projects/:id/wizard-state', async (req, res) => {
   try {
+    const project = db.getProject(req.params.id);
+    if (project) {
+      const access = verifyProjectMutationAccess(req, project);
+      if (!access.ok) return res.status(access.status).json({ ok: false, error: access.error });
+    }
     const state = await db.saveWizardState(req.params.id, req.body);
     res.json({ ok: true, success: true, wizardState: state });
   } catch (err) {
@@ -11148,6 +11302,10 @@ const CANONICAL_PUBLIC_ORIGIN = process.env.PUBLIC_BASE_URL || 'https://v-show-c
 app.post('/api/projects/:id/guided-capture/candidate-frame', express.json({ limit: '15mb' }), async (req, res) => {
   try {
     const projectId = req.params.id;
+    const project = db.getProject(projectId);
+    if (!project) return res.status(404).json({ ok: false, error: 'Project not found' });
+    const access = verifyProjectMutationAccess(req, project);
+    if (!access.ok) return res.status(access.status).json({ ok: false, error: access.error });
     const body = req.body || {};
     const captureSessionId = body.captureSessionId || ('sess_' + Date.now());
     const candidateId = body.candidateId;
@@ -11288,6 +11446,10 @@ app.post('/api/projects/:id/guided-capture/candidate-frame', express.json({ limi
 app.post('/api/projects/:id/guided-capture/finalize-capture', express.json({ limit: '10mb' }), async (req, res) => {
   try {
     const projectId = req.params.id;
+    const project = db.getProject(projectId);
+    if (!project) return res.status(404).json({ ok: false, error: 'Project not found' });
+    const access = verifyProjectMutationAccess(req, project);
+    if (!access.ok) return res.status(access.status).json({ ok: false, error: access.error });
     const body = req.body || {};
     const captureSessionId = body.captureSessionId || ('sess_' + Date.now());
     const paths = getGuidedCaptureStoragePaths(captureSessionId);

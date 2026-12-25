@@ -2,7 +2,7 @@
 
 PROJECT_ID: goodkie/v-show:issue4
 PROJECT_NAME: 3D2 Panorama Fast Track
-WORKSPACE_ROOT: c:\Users\server4\ai\v-show-stage2-fast-track
+WORKSPACE_ROOT: E:\vivpr\show\v-show-stage2-fast-track
 AUTHORITY_SOURCE: https://github.com/goodkie/v-show/issues/4
 ACTIVE_BRANCH: fix/panorama-capture-rotation-repair-round119
 PROTOCOL: OCA-DEV-1.4

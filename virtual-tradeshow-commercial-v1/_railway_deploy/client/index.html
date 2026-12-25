@@ -267,6 +267,25 @@
       return activeEditToken || activeProjectData?.editToken || verifiedEmailToken || 'dev_bypass_token';
     }
 
+    // Round 123 V4: Strict non-bypass auth header builder for guided capture, panorama & tour APIs
+    window.getGuidedAuthHeaders = function(projectId) {
+      const headers = { 'Content-Type': 'application/json' };
+      try {
+        const custToken = (typeof localStorage !== 'undefined') && (localStorage.getItem('3d2_customer_token') || localStorage.getItem('customerToken'));
+        if (custToken && !String(custToken).startsWith('dev_bypass_token')) {
+          headers['Authorization'] = 'Bearer ' + custToken;
+        }
+        const editTok = activeEditToken || (window.activeProjectData && window.activeProjectData.editToken);
+        if (editTok && !String(editTok).startsWith('dev_bypass_token')) {
+          headers['x-booth-edit-token'] = editTok;
+        }
+        if (!headers['Authorization'] && !headers['x-booth-edit-token'] && (!projectId || projectId === 'prj-free-b0c6f3ea')) {
+          headers['x-guided-public-demo'] = '1';
+        }
+      } catch (e) {}
+      return headers;
+    };
+
     function openBoothEditor(defaultTab = 'company') {
       const isPilot = currentViewerAccount?.isPilot || currentViewerAccount?.billingState === 'PILOT_NOT_BILLED' || activeProjectData?.isPilot;
       const ent = (currentViewerAccount?.entitlement || activeProjectData?.entitlement || 'FREE_BOOTH').toUpperCase();
@@ -962,7 +981,7 @@
 
     /* ── Interactive Free Booth Studio (Photo Immersive State) ── */
     .free-studio-section {
-      display: none; max-width: 1360px; margin: 0 auto 60px; padding: 0 20px;
+      display: none; width: 100%; max-width: 1360px; margin: 0 auto 60px; padding: 0 20px; box-sizing: border-box; overflow-x: hidden;
     }
     .studio-banner {
       background: linear-gradient(135deg, rgba(2, 132, 199, 0.2), rgba(16, 185, 129, 0.15));
@@ -1004,33 +1023,36 @@
     /* ── 3D Photo Immersive Studio Layout (Matterport-Engine Baseline) ── */
     #studio-workspace {
       display: grid;
-      grid-template-columns: 1fr 340px;
+      grid-template-columns: minmax(0, 1fr) 340px;
       gap: 14px;
       margin-bottom: 24px;
       min-height: 560px;
+      width: 100%;
+      max-width: 100%;
+      box-sizing: border-box;
       align-items: stretch;
       position: relative;
     }
     @media (max-width: 1024px) {
-      #studio-workspace { grid-template-columns: 1fr; }
+      #studio-workspace { grid-template-columns: minmax(0, 1fr); width: 100%; max-width: 100%; }
       .unified-sidebar { display: none; }
     }
 
     #player-workspace {
       display: flex; flex-direction: column;
-      gap: 12px; min-height: 0; position: relative;
+      gap: 12px; min-height: 0; min-width: 0; width: 100%; max-width: 100%; box-sizing: border-box; position: relative;
     }
 
     /* 3D WebGL Player Viewport - R114 Fix C: 16:9 responsive */
     #viewer-container {
-      position: relative; width: 100%; aspect-ratio: 16 / 9; height: auto; max-height: 80vh; min-height: 0;
-      border-radius: 16px; overflow: hidden;
+      position: relative; width: 100%; max-width: 100%; min-width: 0; aspect-ratio: 16 / 9; height: auto; max-height: 80vh; min-height: 0;
+      border-radius: 16px; overflow: hidden; overflow: clip; box-sizing: border-box;
       border: 1px solid rgba(0, 194, 255, 0.4);
       box-shadow: 0 20px 50px rgba(0, 0, 0, 0.9), 0 0 30px rgba(0, 194, 255, 0.2);
       cursor: grab; background: #000;
     }
     #viewer-container:active { cursor: grabbing; }
-    #three-canvas { width: 100%; height: 100%; display: block; touch-action: none; }
+    #three-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
 
     .player-tag {
       position: absolute; top: 12px; left: 12px; z-index: 10;
@@ -2399,23 +2421,127 @@
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3"></script>
 
 <style id="spatial-booth-c11-17-p1-styles">
-  /* Round 123 P0 Responsive Viewer Container Bounds */
+  /* Round 123 V4 Responsive Viewer Container Bounds & Anti-Occlusion */
+  html, body {
+    overflow-x: hidden;
+  }
   #viewer-container {
     position: relative;
     width: 100%;
     aspect-ratio: 16 / 9;
     box-sizing: border-box;
     overflow: hidden;
+    overflow: clip;
     background: #000;
     border-radius: 12px;
   }
   @media (max-width: 900px), (orientation: landscape) and (max-height: 600px) {
     #viewer-container {
       min-height: unset !important;
-      max-height: min(85vh, calc(100vh - 40px)) !important;
+      max-height: min(85vh, calc(100vh - 54px)) !important;
       max-width: 100% !important;
-      width: min(100%, calc((100vh - 40px) * 16 / 9)) !important;
+      width: min(100%, calc((100vh - 54px) * 16 / 9)) !important;
       margin: 0 auto !important;
+    }
+    /* Keep desktop Booth Map hidden on mobile/compact screens so it never occludes viewer or controls */
+    #tourBoothMapContainer {
+      display: none !important;
+    }
+    /* Position mobile Booth Map toggle cleanly at top-left away from [Landscape] and bottom presets */
+    #btnToggleMobileMap {
+      top: 10px !important;
+      left: 10px !important;
+      bottom: auto !important;
+      right: auto !important;
+      width: 36px !important;
+      height: 36px !important;
+      z-index: 46 !important;
+    }
+    /* Prevent bottom presets bar from overflowing or colliding on narrow screens */
+    #immersiveViewPresetsBar {
+      bottom: 8px !important;
+      max-width: calc(100% - 16px) !important;
+      overflow-x: auto !important;
+      white-space: nowrap !important;
+      padding: 3px 6px !important;
+      gap: 4px !important;
+      scrollbar-width: none;
+    }
+    #immersiveViewPresetsBar::-webkit-scrollbar {
+      display: none;
+    }
+    #immersiveViewPresetsBar .btn-preset {
+      flex-shrink: 0 !important;
+      padding: 3px 8px !important;
+      font-size: 10px !important;
+    }
+    #res-indicator {
+      display: none !important;
+    }
+    #viewer-container > .viewer-controls-bar,
+    #viewer-container > div[style*="bottom: 14px"][style*="left: 14px"] {
+      display: none !important;
+    }
+    #viewer-container .viewer-landscape-btn {
+      z-index: 55 !important;
+    }
+    .pano-floating-arrow {
+      width: 40px !important;
+      height: 40px !important;
+    }
+    .pano-arrow-left { left: 8px !important; }
+    .pano-arrow-right { right: 8px !important; }
+  }
+  /* Compact header in mobile landscape so entire #viewer-container fits strictly inside viewport */
+  @media (orientation: landscape) and (max-height: 520px) {
+    .nav-bar {
+      padding: 4px 12px !important;
+      min-height: 0 !important;
+    }
+    .nav-bar img {
+      max-height: 22px !important;
+      width: auto !important;
+    }
+    .btn-nav-signin {
+      padding: 3px 10px !important;
+      font-size: 11px !important;
+    }
+    .free-studio-section {
+      padding: 4px 8px !important;
+      margin: 0 auto !important;
+      overflow-x: hidden !important;
+    }
+    .studio-banner {
+      padding: 3px 10px !important;
+      margin-bottom: 4px !important;
+      border-radius: 8px !important;
+      gap: 6px !important;
+      flex-wrap: nowrap !important;
+    }
+    .studio-banner-title {
+      font-size: 12px !important;
+      white-space: nowrap !important;
+    }
+    .studio-banner-desc {
+      display: none !important;
+    }
+    .studio-banner .btn-hero {
+      padding: 3px 8px !important;
+      font-size: 10.5px !important;
+      white-space: nowrap !important;
+    }
+    #studio-workspace {
+      min-height: 0 !important;
+      gap: 4px !important;
+      margin-bottom: 4px !important;
+    }
+    #player-workspace {
+      gap: 4px !important;
+    }
+    #viewer-container {
+      max-height: calc(100vh - 82px) !important;
+      width: min(100%, calc((100vh - 82px) * 16 / 9)) !important;
+      border-radius: 8px !important;
     }
   }
   .pro-spatial-slots-grid {
@@ -3094,9 +3220,9 @@
           </div>
         </div>
 
-        <div id="viewer-container" style="position: relative; width: 100%; height: auto; aspect-ratio: 16 / 9; max-width: 100%; max-height: 80vh; overflow: hidden; background: #000; border-radius: 12px; box-sizing: border-box;">
-          <canvas id="three-canvas" style="width: 100%; height: 100%; display: block; touch-action: none;"></canvas>
-          <div id="hotspot-layer" style="position: absolute; inset: 0; pointer-events: none; z-index: 20;"></div>
+        <div id="viewer-container" style="position: relative; width: 100%; height: auto; aspect-ratio: 16 / 9; max-width: 100%; max-height: 80vh; overflow: hidden; overflow: clip; background: #000; border-radius: 12px; box-sizing: border-box;">
+          <canvas id="three-canvas" style="position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none;"></canvas>
+          <div id="hotspot-layer" style="position: absolute; inset: 0; pointer-events: none; z-index: 20; overflow: hidden;"></div>
 
           <!-- C12.0-P0: MULTI-POINT 360 BOOTH TOUR UI -->
           <!-- Floor Navigation Hotspots Container -->
@@ -15749,8 +15875,10 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
       init() {
         if (!this.canvas || !this.container) return;
 
-        const w = this.container.clientWidth || 920;
-        const h = this.container.clientHeight || 520;
+        const rect = this.container.getBoundingClientRect ? this.container.getBoundingClientRect() : null;
+        const fallbackW = Math.min(window.innerWidth || 360, 920);
+        const w = Math.max(1, Math.round((rect && rect.width) || this.container.clientWidth || fallbackW));
+        const h = Math.max(1, Math.round((rect && rect.height) || this.container.clientHeight || Math.round(w * 9 / 16)));
         const aspect = w / h;
 
         // 1. Renderer
@@ -16631,14 +16759,28 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
         this.photoMaterial = null;
         this.panoTexture = null;
 
+        // Round 123 V4: Authoritative texture & version provenance tracking
+        this.jobId = options.jobId || this.candidate.jobId || this.projectData?.activePanoramaJobId || null;
+        this.candidateId = options.candidateId || this.candidate.candidateId || this.projectData?.activePanoramaCandidateId || null;
+        this.panoramaVersionId = options.versionId || this.candidate.versionId || this.projectData?.activePanoramaVersionId || null;
+        this.requestedTextureUrl = null;
+        this.loadedTextureUrl = null;
+        this.textureNaturalWidth = 0;
+        this.textureNaturalHeight = 0;
+        this.textureDecoded = false;
+        this.lastLoadError = null;
+        this.loadAttemptCount = 0;
+
         this.init();
       }
 
       init() {
         if (!this.canvas || !this.container) return;
 
-        const w = this.container.clientWidth || 920;
-        const h = this.container.clientHeight || 520;
+        const rect = this.container.getBoundingClientRect ? this.container.getBoundingClientRect() : null;
+        const fallbackW = Math.min(window.innerWidth || 360, 920);
+        const w = Math.max(1, Math.round((rect && rect.width) || this.container.clientWidth || fallbackW));
+        const h = Math.max(1, Math.round((rect && rect.height) || this.container.clientHeight || Math.round(w * 9 / 16)));
         const aspect = w / h;
 
         if (typeof emitSpatialTextureLifecycle === 'function') {
@@ -16700,20 +16842,40 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
         if (window.ActiveBoothViewerController) {
           window.ActiveBoothViewerController.setRenderer(this, 'PANORAMIC_IMMERSIVE');
         }
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => this.handleResize());
+        }
       }
 
-      loadPanoTexture() {
-        const textureUrl = this.candidate.stitchedPanoramaUrl || 
+      loadPanoTexture(overrideUrl = null) {
+        const textureUrl = overrideUrl ||
+                           this.candidate.stitchedPanoramaUrl || 
                            this.candidate.textureUrl || 
                            this.candidate.activeBackgroundUrl || 
                            (this.candidate.viewpoints && this.candidate.viewpoints[0]?.textureUrl) ||
                            (this.candidate.derivatives && (this.candidate.derivatives.standard4k?.url || this.candidate.derivatives.desktop8k?.url)) ||
                            '/assets/spatial-booth/12-shot-360-capture-guide.svg';
 
+        this.requestedTextureUrl = textureUrl;
+        this.textureDecoded = false;
+        this.lastLoadError = null;
+        this.loadAttemptCount = (this.loadAttemptCount || 0) + 1;
+
+        // Clear any prior error banner before loading
+        if (this.container) {
+          const oldErr = this.container.querySelector('.pano-viewer-error-overlay');
+          if (oldErr) oldErr.remove();
+        }
+
+        const helper = window.setupWizard?.guidedCaptureController?.riDiagnosticHelper || window.riDiagnosticHelper;
         const img = new Image();
         img.crossOrigin = 'anonymous';
         img.onload = () => {
           if (this.isDestroyed) return;
+          if (!img.naturalWidth || !img.naturalHeight) {
+            this.handleTextureLoadFailure(textureUrl, new Error('Decoded image has zero dimensions'));
+            return;
+          }
           const tex = new THREE.Texture(img);
           tex.encoding = THREE.sRGBEncoding;
           tex.generateMipmaps = true;
@@ -16721,6 +16883,11 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
           tex.magFilter = THREE.LinearFilter;
           tex.needsUpdate = true;
           this.panoTexture = tex;
+          this.loadedTextureUrl = textureUrl;
+          this.textureNaturalWidth = img.naturalWidth;
+          this.textureNaturalHeight = img.naturalHeight;
+          this.textureDecoded = true;
+          this.lastLoadError = null;
 
           if (this.photoMaterial) {
             this.photoMaterial.map = tex;
@@ -16728,12 +16895,18 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
           }
           this.render();
 
+          if (helper && typeof helper.recordViewerOutcome === 'function') {
+            helper.recordViewerOutcome(this.hostMode, 'TEXTURE_LOADED', textureUrl, null);
+          }
+
           if (typeof emitSpatialTextureLifecycle === 'function') {
             emitSpatialTextureLifecycle('PANORAMA_TEXTURE_READY', {
               url: textureUrl,
               width: img.naturalWidth,
               height: img.naturalHeight,
-              hostMode: this.hostMode
+              hostMode: this.hostMode,
+              versionId: this.panoramaVersionId,
+              jobId: this.jobId
             });
             emitSpatialTextureLifecycle('PANORAMA_FIRST_FRAME', {
               hostMode: this.hostMode,
@@ -16748,14 +16921,77 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
           }
         };
         img.onerror = () => {
-          console.warn('[Panoramic Texture Load Error]', textureUrl);
-          const fallbackUrl = '/assets/spatial-booth/12-shot-360-capture-guide.svg';
-          if (img.src && !img.src.includes('12-shot-360-capture-guide.svg')) {
-            console.log('[Panoramic Fallback to Bundled Asset]', fallbackUrl);
-            img.src = fallbackUrl;
-          }
+          if (this.isDestroyed) return;
+          this.handleTextureLoadFailure(textureUrl, new Error('Failed to load panorama texture: ' + textureUrl));
         };
         img.src = textureUrl;
+      }
+
+      handleTextureLoadFailure(textureUrl, err) {
+        const errMsg = err?.message || 'Unable to load 360° panorama asset.';
+        const helper = window.setupWizard?.guidedCaptureController?.riDiagnosticHelper || window.riDiagnosticHelper;
+        const diagSessionId = helper?.sessionId || window.setupWizard?.state?.activeCaptureSessionId || 'N/A';
+        this.textureDecoded = false;
+        this.lastLoadError = {
+          code: 'PANORAMA_TEXTURE_LOAD_FAILED',
+          url: textureUrl,
+          message: errMsg,
+          jobId: this.jobId || window.setupWizard?.state?.currentPanoramaJobId || null,
+          versionId: this.panoramaVersionId || window.activeProjectData?.activePanoramaVersionId || null,
+          diagnosticSessionId: diagSessionId,
+          attempt: this.loadAttemptCount,
+          timestamp: Date.now()
+        };
+        console.warn('[Panoramic Texture Load Error]', this.lastLoadError);
+        if (helper && typeof helper.recordViewerOutcome === 'function') {
+          helper.recordViewerOutcome(this.hostMode, 'TEXTURE_LOAD_ERROR', textureUrl, errMsg);
+        }
+        if (this.container) {
+          const oldErr = this.container.querySelector('.pano-viewer-error-overlay');
+          if (oldErr) oldErr.remove();
+          const overlay = document.createElement('div');
+          overlay.className = 'pano-viewer-error-overlay';
+          overlay.setAttribute('role', 'alert');
+          overlay.style.cssText = [
+            'position: absolute', 'inset: 0', 'z-index: 65',
+            'background: rgba(2, 6, 23, 0.92)', 'backdrop-filter: blur(8px)',
+            'display: flex', 'flex-direction: column', 'align-items: center', 'justify-content: center',
+            'padding: 16px', 'text-align: center', 'color: #f8fafc', 'gap: 8px'
+          ].join(';');
+          overlay.innerHTML = `
+            <div style="color:#f87171;font-size:12px;font-weight:800;letter-spacing:0.5px;">
+              <i class="fa-solid fa-triangle-exclamation"></i> PANORAMA LOAD FAILED
+            </div>
+            <div style="font-size:12px;color:#cbd5e1;max-width:360px;">We could not load the 360° booth texture. Check your connection and retry.</div>
+            <div class="pano-error-diag-meta" style="font-size:10px;color:#94a3b8;font-family:monospace;">
+              Job: ${this.lastLoadError.jobId || 'N/A'} | Ver: ${this.lastLoadError.versionId || 'N/A'} | Ref: ${diagSessionId}
+            </div>
+            <button type="button" class="pano-retry-load-btn" style="margin-top:4px;background:#0284c7;color:#fff;border:1px solid #38bdf8;border-radius:8px;padding:6px 14px;font-size:12px;font-weight:700;cursor:pointer;">
+              <i class="fa-solid fa-rotate-right"></i> Retry Load
+            </button>
+          `;
+          const retryBtn = overlay.querySelector('.pano-retry-load-btn');
+          if (retryBtn) {
+            retryBtn.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              this.loadPanoTexture();
+            });
+          }
+          this.container.appendChild(overlay);
+        }
+      }
+
+      handleResize() {
+        if (this.isDestroyed || !this.renderer || !this.camera || !this.container) return;
+        this.container.scrollLeft = 0;
+        this.container.scrollTop = 0;
+        const w = this.container.clientWidth || 320;
+        const h = this.container.clientHeight || 180;
+        if (w <= 0 || h <= 0) return;
+        this.renderer.setSize(w, h, false);
+        this.camera.aspect = w / h;
+        this.camera.updateProjectionMatrix();
+        this.render();
       }
 
       updateCamera() {
@@ -16921,6 +17157,47 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
         canvas.addEventListener('pointermove', this._r114PointerMoveHandler);
         canvas.addEventListener('pointerup', this._r114PointerEndHandler);
         canvas.addEventListener('pointercancel', this._r114PointerEndHandler);
+
+        // Round 123 V4: Dedicated two-touch pinch zoom handler for mobile & trusted CDP touch events
+        let touchPinchStartDist = null;
+        let touchPinchStartFov = null;
+        this._r123TouchStartHandler = (e) => {
+          if (e.touches && e.touches.length === 2) {
+            e.preventDefault();
+            this.cancelMotion();
+            this.continuousPointerDown = false;
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            touchPinchStartDist = Math.hypot(dx, dy);
+            touchPinchStartFov = this.currentFov;
+          }
+        };
+        this._r123TouchMoveHandler = (e) => {
+          if (e.touches && e.touches.length === 2 && touchPinchStartDist && touchPinchStartDist > 5) {
+            e.preventDefault();
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            const currDist = Math.hypot(dx, dy);
+            if (currDist > 5) {
+              const scale = touchPinchStartDist / currDist;
+              const nextFov = Math.max(this.MIN_FOV, Math.min(this.MAX_FOV, touchPinchStartFov * scale));
+              this.targetFov = nextFov;
+              this.currentFov = nextFov;
+              this.updateCamera();
+              this.render();
+            }
+          }
+        };
+        this._r123TouchEndHandler = (e) => {
+          if (!e.touches || e.touches.length < 2) {
+            touchPinchStartDist = null;
+            touchPinchStartFov = null;
+          }
+        };
+        canvas.addEventListener('touchstart', this._r123TouchStartHandler, { passive: false });
+        canvas.addEventListener('touchmove', this._r123TouchMoveHandler, { passive: false });
+        canvas.addEventListener('touchend', this._r123TouchEndHandler, { passive: true });
+        canvas.addEventListener('touchcancel', this._r123TouchEndHandler, { passive: true });
 
         // Keyboard left/right arrow navigation
         canvas.onkeydown = (e) => {
@@ -17220,8 +17497,18 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
           yaw: Number(this.yaw.toFixed(4)),
           pitch: Number(this.pitch.toFixed(4)),
           fov: Math.round(this.currentFov),
+          fovExact: Number(this.currentFov.toFixed(2)),
           zoom: Number(this.zoom.toFixed(2)),
-          isTransitioning: this.animating
+          isTransitioning: this.animating,
+          jobId: this.jobId || null,
+          candidateId: this.candidateId || null,
+          panoramaVersionId: this.panoramaVersionId || null,
+          requestedTextureUrl: this.requestedTextureUrl || null,
+          loadedTextureUrl: this.loadedTextureUrl || null,
+          textureDecoded: Boolean(this.textureDecoded),
+          textureNaturalWidth: this.textureNaturalWidth || 0,
+          textureNaturalHeight: this.textureNaturalHeight || 0,
+          lastLoadError: this.lastLoadError || null
         };
       }
 
@@ -17229,7 +17516,7 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
         this.isDestroyed = true;
         this.cancelMotion();
 
-        // R114 Fix C2: Remove stored pointer/gesture event listeners to prevent leaks on reopen
+        // R114 Fix C2 + R123 V4: Remove stored pointer/touch event listeners to prevent leaks on reopen
         if (this.canvas) {
           if (this._r114PointerDownHandler) {
             this.canvas.removeEventListener('pointerdown', this._r114PointerDownHandler);
@@ -17241,7 +17528,21 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
             this.canvas.removeEventListener('pointerup', this._r114PointerEndHandler);
             this.canvas.removeEventListener('pointercancel', this._r114PointerEndHandler);
           }
+          if (this._r123TouchStartHandler) {
+            this.canvas.removeEventListener('touchstart', this._r123TouchStartHandler);
+          }
+          if (this._r123TouchMoveHandler) {
+            this.canvas.removeEventListener('touchmove', this._r123TouchMoveHandler);
+          }
+          if (this._r123TouchEndHandler) {
+            this.canvas.removeEventListener('touchend', this._r123TouchEndHandler);
+            this.canvas.removeEventListener('touchcancel', this._r123TouchEndHandler);
+          }
           this.canvas._r114GesturesAttached = false;
+        }
+        if (this.container) {
+          const errEl = this.container.querySelector('.pano-viewer-error-overlay');
+          if (errEl) errEl.remove();
         }
 
         if (this.container && this.wheelHandler) {
@@ -17340,30 +17641,66 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
     window.onSpatialRailSliderChange = onSpatialRailSliderInput;
 
     
-    window.requestViewerLandscape = async function(containerElement, triggerLabel = 'VIEWER') {
+    window.requestViewerLandscape = async function(containerElement, triggerLabel = 'VIEWER', triggerEvent = null) {
       const helper = window.setupWizard?.guidedCaptureController?.riDiagnosticHelper || window.riDiagnosticHelper;
+      const trustedActivation = Boolean(triggerEvent && triggerEvent.isTrusted);
+      const outcome = {
+        trigger: triggerLabel,
+        trustedActivation,
+        viewportBefore: { w: window.innerWidth, h: window.innerHeight },
+        fullscreenResult: 'UNSUPPORTED',
+        fullscreenError: null,
+        orientationLockResult: 'UNSUPPORTED',
+        orientationLockError: null,
+        fallbackMode: 'NONE',
+        timestamp: Date.now()
+      };
       if (helper && typeof helper.recordMilestone === 'function') {
-        helper.recordMilestone('LANDSCAPE_REQUESTED', { trigger: triggerLabel, w: window.innerWidth, h: window.innerHeight });
+        helper.recordMilestone('LANDSCAPE_REQUESTED', { trigger: triggerLabel, trustedActivation, w: window.innerWidth, h: window.innerHeight });
       }
       const target = containerElement || document.getElementById('viewer-container') || document.documentElement;
       if (!document.fullscreenElement && target.requestFullscreen) {
-        try { await target.requestFullscreen(); } catch (fsErr) {
-          console.warn('[Landscape] Fullscreen request note:', fsErr.message);
+        try {
+          await target.requestFullscreen();
+          outcome.fullscreenResult = 'ENTERED';
+        } catch (fsErr) {
+          outcome.fullscreenResult = 'REJECTED_FALLBACK';
+          outcome.fullscreenError = fsErr?.message || String(fsErr);
+          console.warn('[Landscape] Fullscreen request note:', outcome.fullscreenError);
         }
+      } else if (document.fullscreenElement) {
+        outcome.fullscreenResult = 'ALREADY_FULLSCREEN';
       }
       if (screen && screen.orientation && typeof screen.orientation.lock === 'function') {
         try {
           await screen.orientation.lock('landscape');
+          outcome.orientationLockResult = 'LOCKED';
           if (helper && typeof helper.recordMilestone === 'function') {
             helper.recordMilestone('LANDSCAPE_LOCK_SUCCESS', { trigger: triggerLabel });
           }
         } catch (lockErr) {
-          console.warn('[Landscape] Orientation lock note:', lockErr.message);
+          outcome.orientationLockResult = 'REJECTED_FALLBACK';
+          outcome.orientationLockError = lockErr?.message || String(lockErr);
+          console.warn('[Landscape] Orientation lock note:', outcome.orientationLockError);
           if (helper && typeof helper.recordMilestone === 'function') {
-            helper.recordMilestone('LANDSCAPE_LOCK_REJECTED', { trigger: triggerLabel, error: lockErr.message });
+            helper.recordMilestone('LANDSCAPE_LOCK_REJECTED', { trigger: triggerLabel, error: outcome.orientationLockError });
           }
         }
       }
+      // Always apply intentional usable CSS contained landscape fallback when lock/fullscreen is unavailable or rejected
+      if (outcome.fullscreenResult !== 'ENTERED' || outcome.orientationLockResult !== 'LOCKED') {
+        outcome.fallbackMode = 'CSS_LANDSCAPE_CONTAINED';
+        if (target && target.dataset) {
+          target.dataset.landscapeFallback = 'CSS_LANDSCAPE_CONTAINED';
+        }
+        try { window.scrollTo(0, 0); } catch (e) {}
+      }
+      const activeViewer = window.activeSpatialBoothRenderer || window.setupWizard?.step7Viewer;
+      if (activeViewer && typeof activeViewer.handleResize === 'function') {
+        activeViewer.handleResize();
+      }
+      window.__VIEWER_LANDSCAPE_STATE__ = outcome;
+      return outcome;
     };
 
     window.setupViewerLandscapeSupport = function(container, canvas, viewerInstance, surfaceName = 'VIEWER') {
@@ -17384,8 +17721,8 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
         lsBtn.className = 'viewer-landscape-btn';
         lsBtn.type = 'button';
         lsBtn.style.cssText = [
-          'position: absolute', 'top: 10px', 'right: 10px', 'z-index: 25',
-          'background: rgba(10, 18, 30, 0.85)', 'border: 1px solid #38bdf8',
+          'position: absolute', 'top: 10px', 'right: 10px', 'z-index: 48',
+          'background: rgba(10, 18, 30, 0.88)', 'border: 1px solid #38bdf8',
           'color: #38bdf8', 'border-radius: 6px', 'padding: 4px 8px',
           'font-size: 11px', 'font-weight: 700', 'cursor: pointer',
           'display: flex', 'align-items: center', 'gap: 5px',
@@ -17396,21 +17733,22 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
       }
       lsBtn.onclick = (e) => {
         e.stopPropagation();
-        window.requestViewerLandscape(container, surfaceName);
+        window.requestViewerLandscape(container, surfaceName, e);
       };
 
       let promptEl = container.querySelector('.viewer-rotate-prompt');
       if (!promptEl && isMobile && window.innerHeight > window.innerWidth) {
         promptEl = document.createElement('div');
         promptEl.className = 'viewer-rotate-prompt';
+        const promptBottom = container.id === 'viewer-container' ? 'bottom: 42px' : 'bottom: 10px';
         promptEl.style.cssText = [
-          'position: absolute', 'bottom: 12px', 'left: 50%',
+          'position: absolute', promptBottom, 'left: 50%',
           'transform: translateX(-50%)', 'z-index: 30',
           'background: rgba(15, 23, 42, 0.94)', 'border: 1px solid #38bdf8',
-          'border-radius: 20px', 'padding: 6px 12px', 'font-size: 11px',
-          'color: #e2e8f0', 'display: flex', 'align-items: center', 'gap: 8px',
+          'border-radius: 20px', 'padding: 5px 10px', 'font-size: 10.5px',
+          'color: #e2e8f0', 'display: flex', 'align-items: center', 'gap: 6px',
           'box-shadow: 0 4px 14px rgba(0,0,0,0.5)', 'pointer-events: auto',
-          'max-width: 90%'
+          'max-width: 92%'
         ].join(';');
         promptEl.innerHTML = `
           <i class="fa-solid fa-mobile-screen-button" style="color: #38bdf8; transform: rotate(90deg);"></i>
@@ -17424,7 +17762,7 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
         if (lockBtn) {
           lockBtn.onclick = (e) => {
             e.stopPropagation();
-            window.requestViewerLandscape(container, surfaceName);
+            window.requestViewerLandscape(container, surfaceName, e);
           };
         }
         const dismissBtn = promptEl.querySelector('.btn-dismiss-ls');
@@ -17436,15 +17774,24 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
         }
       }
 
+      if (container._r123OrientationHandler) {
+        window.removeEventListener('resize', container._r123OrientationHandler);
+        window.removeEventListener('orientationchange', container._r123OrientationHandler);
+      }
+
       const checkOrientation = () => {
         const isLandscape = window.innerWidth > window.innerHeight;
         if (promptEl) promptEl.style.display = isLandscape ? 'none' : 'flex';
-        if (isLandscape && (isMobile || window.innerHeight < 600)) {
+        if (isLandscape && (isMobile || window.innerHeight <= 520)) {
           container.style.minHeight = 'unset';
-          container.style.maxHeight = 'min(85vh, calc(100vh - 40px))';
+          container.style.maxHeight = 'calc(100vh - 82px)';
           container.style.height = 'auto';
-          container.style.width = 'min(100%, calc((100vh - 40px) * 16 / 9))';
+          container.style.width = 'min(100%, calc((100vh - 82px) * 16 / 9))';
           container.style.margin = '0 auto';
+          const studioEl = document.getElementById('freeStudioSection');
+          if (studioEl && window.getComputedStyle(studioEl).display !== 'none') {
+            try { window.scrollTo(0, 0); } catch (e) {}
+          }
         } else {
           container.style.minHeight = 'unset';
           container.style.maxHeight = '80vh';
@@ -17452,10 +17799,12 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
           container.style.width = '100%';
           container.style.margin = '0 auto';
         }
-        if (viewerInstance && typeof viewerInstance.handleResize === 'function') {
-          viewerInstance.handleResize();
+        const activeV = viewerInstance || (container.id === 'viewer-container' ? window.activeSpatialBoothRenderer : window.setupWizard?.step7Viewer);
+        if (activeV && typeof activeV.handleResize === 'function') {
+          activeV.handleResize();
         }
       };
+      container._r123OrientationHandler = checkOrientation;
       checkOrientation();
 
       window.addEventListener('resize', checkOrientation, { passive: true });
@@ -17484,19 +17833,24 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
         if (heroEl) heroEl.style.display = 'none';
       }
       const previewCand = window.currentSpatialCandidate || window.previewCandidateSnapshot;
-      const wizardJobCand = window.setupWizard?.state?.currentPanoramaJob?.candidate;
+      const wizardJob = window.setupWizard?.state?.currentPanoramaJob;
+      const wizardJobCand = wizardJob?.candidate;
       const wizardVp = window.setupWizard?.state?.viewpoints?.[0];
 
       if (!activeBg.stitchedPanoramaUrl) {
         if (wizardJobCand && (wizardJobCand.stitchedPanoramaUrl || wizardJobCand.masterUrl)) {
           activeBg.stitchedPanoramaUrl = wizardJobCand.stitchedPanoramaUrl || wizardJobCand.masterUrl;
           activeBg.candidateId = wizardJobCand.candidateId || 'cand-wizard-stitched';
+          activeBg.jobId = wizardJob?.jobId || activeBg.jobId || null;
+          activeBg.versionId = projectData?.activePanoramaVersionId || wizardJobCand.versionId || ('pano-ver-' + activeBg.candidateId);
           activeBg.viewerMode = 'PANORAMIC_IMMERSIVE';
           activeBg.sourceType = 'PANORAMIC_IMMERSIVE';
           activeBg.horizontalCoverageDeg = wizardJobCand.horizontalCoverageDeg || 360;
         } else if (wizardVp && wizardVp.panoramaUrl) {
           activeBg.stitchedPanoramaUrl = wizardVp.panoramaUrl;
-          activeBg.candidateId = 'cand-wizard-vp1';
+          activeBg.candidateId = wizardVp.candidate?.candidateId || 'cand-wizard-vp1';
+          activeBg.jobId = wizardJob?.jobId || activeBg.jobId || null;
+          activeBg.versionId = projectData?.activePanoramaVersionId || ('pano-ver-' + activeBg.candidateId);
           activeBg.viewerMode = 'PANORAMIC_IMMERSIVE';
           activeBg.sourceType = 'PANORAMIC_IMMERSIVE';
         } else if (previewCand && previewCand.stitchedPanoramaUrl) {
@@ -17504,11 +17858,21 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
           activeBg.angularAnchors = previewCand.angularAnchors;
         }
       }
+      const resolvedVersionId = activeBg.versionId || projectData?.activePanoramaVersionId || (activeBg.candidateId ? ('pano-ver-' + activeBg.candidateId) : null);
+      const resolvedJobId = activeBg.jobId || wizardJob?.jobId || projectData?.activePanoramaJobId || null;
+      const resolvedCandidateId = activeBg.candidateId || wizardJobCand?.candidateId || projectData?.activePanoramaCandidateId || null;
+      if (projectData && resolvedVersionId) {
+        projectData.activePanoramaVersionId = resolvedVersionId;
+        projectData.activePanoramaJobId = resolvedJobId;
+        projectData.activePanoramaCandidateId = resolvedCandidateId;
+        projectData.activePanoramaAssetUrl = activeBg.stitchedPanoramaUrl || activeBg.url || null;
+        projectData.viewerMode = 'PANORAMIC_IMMERSIVE';
+      }
 
       if (typeof emitSpatialTextureLifecycle === 'function') {
         emitSpatialTextureLifecycle('PANORAMA_ACTIVE_RENDERER_CREATE', {
           projectId: projectData?.id,
-          activePanoramaVersionId: projectData?.activePanoramaVersionId || projectData?.activeSpatialVersionId
+          activePanoramaVersionId: resolvedVersionId || projectData?.activeSpatialVersionId
         });
       }
 
@@ -17527,6 +17891,9 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
         canvas,
         candidate: activeBg,
         projectData,
+        jobId: resolvedJobId,
+        candidateId: resolvedCandidateId,
+        versionId: resolvedVersionId,
         onFirstFrame: () => {
           console.log('[Active Panoramic Viewer] First frame rendered!');
           if (typeof closeSpatialBoothPreviewModal === 'function') {
@@ -17534,7 +17901,7 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
           }
           if (typeof emitSpatialTextureLifecycle === 'function') {
             emitSpatialTextureLifecycle('SPATIAL_APPLY_UI_COMMIT_COMPLETE', {
-              activePanoramaVersionId: projectData?.activePanoramaVersionId || projectData?.activeSpatialVersionId,
+              activePanoramaVersionId: resolvedVersionId || projectData?.activeSpatialVersionId,
               timestamp: Date.now()
             });
           }
@@ -19680,9 +20047,26 @@ class MultiPointTourController {
   }
 
   showUI(show = true) {
-    if (this.mapContainer) this.mapContainer.style.display = show ? 'block' : 'none';
-    const mobileBtn = document.getElementById('btnToggleMobileMap');
-    if (mobileBtn) mobileBtn.style.display = show ? 'flex' : 'none';
+    this._uiShown = Boolean(show);
+    const applyResponsiveMapLayout = () => {
+      const isCompact = (typeof window !== 'undefined') && (window.innerWidth < 900 || window.innerHeight < 520);
+      if (this.mapContainer) {
+        // Keep desktop Booth Map hidden on mobile/compact screens so it never occludes viewer or controls
+        this.mapContainer.style.display = (this._uiShown && !isCompact) ? 'block' : 'none';
+        if (!isCompact) {
+          this.mapContainer.style.top = '52px';
+          this.mapContainer.style.right = '14px';
+        }
+      }
+      const mobileBtn = document.getElementById('btnToggleMobileMap');
+      if (mobileBtn) mobileBtn.style.display = this._uiShown ? 'flex' : 'none';
+    };
+    applyResponsiveMapLayout();
+    if (!this._r123MapResizeBound && typeof window !== 'undefined') {
+      this._r123MapResizeBound = true;
+      window.addEventListener('resize', applyResponsiveMapLayout, { passive: true });
+      window.addEventListener('orientationchange', applyResponsiveMapLayout, { passive: true });
+    }
   }
 
   getActiveViewpoint() {
@@ -20715,14 +21099,15 @@ class RILiveDiagnosticHelper {
     if (typeof window !== 'undefined') {
       try {
         const params = new URLSearchParams(window.location.search);
-        // Round 120: RI Helper enabled by default on isolated Preview URL
+        // Round 120 + Round 123 V4: Support explicit ordinary-user opt-out (?ri=0 / ?riDebug=0)
+        const riExplicitOff = params.get('ri') === '0' || params.get('riDebug') === '0' || window.__RI_DEBUG_ENABLED__ === false;
         const isIsolatedPreview = (typeof window !== 'undefined' && window.location && typeof window.location.hostname === 'string' && (
           window.location.hostname.includes('3d2r-dark-minimal-flow-preview') ||
           window.location.hostname.includes('-preview-') ||
           window.location.hostname === 'localhost' ||
           window.location.hostname === '127.0.0.1'
         ));
-        this.isEnabled = params.get('riDebug') === '1' || window.__RI_DEBUG_ENABLED__ === true || isIsolatedPreview;
+        this.isEnabled = !riExplicitOff && (params.get('riDebug') === '1' || params.get('ri') === '1' || window.__RI_DEBUG_ENABLED__ === true || isIsolatedPreview);
       } catch (e) {
         this.isEnabled = false;
       }
@@ -20845,7 +21230,7 @@ class RILiveDiagnosticHelper {
     ].join(';');
 
     hud.innerHTML = `
-      <div style="display:flex; justify-content:space-between; align-items:center; border-bottom: 1px solid rgba(0,255,204,0.3); padding-bottom: 4px; margin-bottom: 4px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; border-bottom: 1px solid rgba(0,255,204,0.3); padding-bottom: 4px; margin-bottom: 4px; pointer-events: auto;">
         <span style="font-weight: bold; color: #fff; cursor: pointer;" id="ri-toggle-btn"><span style="color:#00ffcc;">●</span> RI DIAG <span id="ri-collapse-icon" style="font-size:9px; color:#aaa;">[−]</span></span>
         <span id="ri-hud-status" style="font-size: 10px; color: #00ffcc; background: rgba(0,255,204,0.18); padding: 1px 5px; border-radius: 3px;">ACTIVE</span>
       </div>
@@ -20894,7 +21279,7 @@ class RILiveDiagnosticHelper {
         e.stopPropagation();
         isCollapsed = !isCollapsed;
         const icon = hud.querySelector('#ri-collapse-icon');
-        const bodyEls = hud.querySelectorAll('#ri-hud-events, #ri-hud-sensor, #ri-hud-delta, #ri-copy-btn, #ri-dl-btn');
+        const bodyEls = hud.querySelectorAll('#ri-hud-session, #ri-hud-events, #ri-hud-rot, #ri-hud-sensor, #ri-hud-delta, #ri-hud-closure, #ri-copy-btn, #ri-dl-btn, #ri-retry-btn, #ri-frames-btn');
         bodyEls.forEach(el => { el.style.display = isCollapsed ? 'none' : (el.tagName === 'BUTTON' ? 'inline-block' : 'block'); });
         if (icon) icon.textContent = isCollapsed ? '[+]' : '[−]';
       });
@@ -23009,7 +23394,7 @@ class GuidedCaptureController {
 
       const res = await fetch('/api/projects/' + projectId + '/guided-capture/candidate-frame', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: (typeof window.getGuidedAuthHeaders === 'function' ? window.getGuidedAuthHeaders(projectId) : { 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload)
       });
 
@@ -23060,8 +23445,8 @@ class GuidedCaptureController {
           canonicalCount: this.canonicalKeyframes ? this.canonicalKeyframes.length : 0
         });
       }
-      const projectId = (window.activeProjectData && window.activeProjectData.id) ||
-                        new URLSearchParams(window.location.search).get('projectId') ||
+      const projectId = (new URLSearchParams(window.location.search)).get('projectId') ||
+                        (window.activeProjectData && window.activeProjectData.id) ||
                         'prj-free-b0c6f3ea';
       const tourId = window.setupWizard?.state?.tourId || 'tour_default';
       const viewpointId = window.setupWizard?.state?.viewpoints?.[0]?.id || 'vp_entrance';
@@ -23073,7 +23458,7 @@ class GuidedCaptureController {
       // 2. Finalize candidate pool on server
       await fetch('/api/projects/' + projectId + '/guided-capture/finalize-capture', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: (typeof window.getGuidedAuthHeaders === 'function' ? window.getGuidedAuthHeaders(projectId) : { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           projectId,
           tourId,
@@ -23712,9 +24097,10 @@ class SetupWizardController {
   }
 
   getProjectId() {
-    return (window.activeProjectData && window.activeProjectData.id) ||
+    const urlProjectId = (new URLSearchParams(window.location.search)).get('projectId');
+    return urlProjectId ||
+           (window.activeProjectData && window.activeProjectData.id) ||
            window.activeProjectId ||
-           (new URLSearchParams(window.location.search)).get('projectId') ||
            'prj-free-b0c6f3ea';
   }
 
@@ -23735,7 +24121,9 @@ class SetupWizardController {
     const projectId = this.getProjectId();
     if (projectId) {
       try {
-        const res = await fetch('/api/projects/' + projectId + '/wizard-state');
+        const res = await fetch('/api/projects/' + projectId + '/wizard-state', {
+          headers: (typeof window.getGuidedAuthHeaders === 'function' ? window.getGuidedAuthHeaders(projectId) : {})
+        });
         if (res.ok) {
           const data = await res.json();
           const ws = data.wizardState && (data.wizardState.state || data.wizardState);
@@ -23765,7 +24153,7 @@ class SetupWizardController {
     this.renderStep();
   }
 
-  close() {
+  close(opts = {}) {
     document.body.style.overflow = '';
     if (this.modal) this.modal.style.display = 'none';
 
@@ -23780,24 +24168,29 @@ class SetupWizardController {
         studio.style.display = 'block';
         const hero = document.getElementById('hero-funnel');
         if (hero) hero.style.display = 'none';
-        studio.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        try { window.scrollTo(0, 0); } catch (err) {}
       }
 
-      if (!window.activeProjectData) {
+      if (!window.activeProjectData || (this.getProjectId() && window.activeProjectData.id !== this.getProjectId())) {
         window.activeProjectData = { id: this.getProjectId() || 'default-project' };
       }
       window.activeProjectData.viewerMode = 'PANORAMIC_IMMERSIVE';
-      if (!window.activeProjectData.activePanoramaVersionId) {
-        window.activeProjectData.activePanoramaVersionId = 'pano-ver-' + (panoCand?.candidateId || Date.now());
+      const targetVersionId = panoCand?.versionId || ('pano-ver-' + (panoCand?.candidateId || this.state.currentPanoramaJobId || Date.now()));
+      if (!window.activeProjectData.activePanoramaVersionId || (panoCand && window.activeProjectData.activePanoramaCandidateId !== panoCand.candidateId)) {
+        window.activeProjectData.activePanoramaVersionId = targetVersionId;
       }
+      if (this.state.currentPanoramaJobId) window.activeProjectData.activePanoramaJobId = this.state.currentPanoramaJobId;
+      if (panoCand?.candidateId) window.activeProjectData.activePanoramaCandidateId = panoCand.candidateId;
+      if (panoUrl) window.activeProjectData.activePanoramaAssetUrl = panoUrl;
       if (!Array.isArray(window.activeProjectData.panoramaVersions)) {
         window.activeProjectData.panoramaVersions = [];
       }
-      const existingVer = window.activeProjectData.panoramaVersions.find(v => v.stitchedPanoramaUrl === panoUrl);
+      const existingVer = window.activeProjectData.panoramaVersions.find(v => v.id === window.activeProjectData.activePanoramaVersionId || v.stitchedPanoramaUrl === panoUrl);
       if (!existingVer && panoUrl) {
         window.activeProjectData.panoramaVersions.unshift({
           id: window.activeProjectData.activePanoramaVersionId,
           versionId: window.activeProjectData.activePanoramaVersionId,
+          jobId: this.state.currentPanoramaJobId || null,
           candidateId: panoCand?.candidateId || 'cand-stitched',
           stitchedPanoramaUrl: panoUrl,
           activeBackgroundUrl: panoUrl,
@@ -23809,7 +24202,7 @@ class SetupWizardController {
         });
       }
 
-      if (typeof window.mountActivePanoramicBoothViewer === 'function') {
+      if (!opts.skipMount && typeof window.mountActivePanoramicBoothViewer === 'function') {
         const bg = (typeof getActiveBoothBackground === 'function') ? getActiveBoothBackground(window.activeProjectData) : null;
         window.mountActivePanoramicBoothViewer(window.activeProjectData, bg);
       }
@@ -23824,7 +24217,7 @@ class SetupWizardController {
     try {
       await fetch('/api/projects/' + projectId + '/wizard-state', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: (typeof window.getGuidedAuthHeaders === 'function' ? window.getGuidedAuthHeaders(projectId) : { 'Content-Type': 'application/json' }),
         body: JSON.stringify({ ...this.state, step: this.currentStep })
       });
     } catch (e) {
@@ -24548,9 +24941,7 @@ class SetupWizardController {
 
     const res = await fetch('/api/projects/' + projectId + '/panorama/start', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
+      headers: (typeof window.getGuidedAuthHeaders === 'function' ? window.getGuidedAuthHeaders(projectId) : { 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload)
     });
 
@@ -24575,7 +24966,10 @@ class SetupWizardController {
 
     this._panoPollInterval = setInterval(async () => {
       try {
-        const res = await fetch('/api/panorama-jobs/' + jobId);
+        const pollProjectId = this.getProjectId();
+        const res = await fetch('/api/panorama-jobs/' + jobId, {
+          headers: (typeof window.getGuidedAuthHeaders === 'function' ? window.getGuidedAuthHeaders(pollProjectId) : {})
+        });
         if (!res.ok) return;
         const data = await res.json();
         const job = data.job;
@@ -24596,33 +24990,42 @@ class SetupWizardController {
           this.state.panoramaJobStatus = 'READY';
           this.state.currentPanoramaJob = job;
           const panoUrl = job.candidate?.stitchedPanoramaUrl || job.candidate?.masterUrl;
+          const versionId = job.candidate?.versionId || ('pano-ver-' + (job.candidate?.candidateId || jobId));
           const vp = this.state.viewpoints[0];
           if (vp) {
             vp.status = 'STITCHED';
             if (panoUrl) vp.panoramaUrl = panoUrl;
+            vp.candidate = Object.assign({}, job.candidate || {}, { jobId, versionId });
           }
-          if (window.activeProjectData) {
-            window.activeProjectData.viewerMode = 'PANORAMIC_IMMERSIVE';
-            const versionId = 'pano-ver-' + (job.candidate?.candidateId || Date.now());
-            window.activeProjectData.activePanoramaVersionId = versionId;
-            if (!Array.isArray(window.activeProjectData.panoramaVersions)) {
-              window.activeProjectData.panoramaVersions = [];
-            }
-            const panoVersionObj = {
-              id: versionId,
-              versionId: versionId,
-              candidateId: job.candidate?.candidateId || 'cand-stitched',
-              stitchedPanoramaUrl: panoUrl,
-              activeBackgroundUrl: panoUrl,
-              textureUrl: panoUrl,
-              sourceType: 'PANORAMIC_IMMERSIVE',
-              viewerMode: 'PANORAMIC_IMMERSIVE',
-              horizontalCoverageDeg: job.candidate?.horizontalCoverageDeg || 360,
-              full360Qualified: true,
-              angularAnchors: job.candidate?.angularAnchors || []
-            };
-            window.activeProjectData.panoramaVersions.unshift(panoVersionObj);
+          if (!window.activeProjectData || (pollProjectId && window.activeProjectData.id !== pollProjectId)) {
+            window.activeProjectData = { id: pollProjectId || 'default-project' };
           }
+          window.activeProjectData.viewerMode = 'PANORAMIC_IMMERSIVE';
+          window.activeProjectData.activePanoramaVersionId = versionId;
+          window.activeProjectData.activePanoramaJobId = jobId;
+          window.activeProjectData.activePanoramaCandidateId = job.candidate?.candidateId || null;
+          window.activeProjectData.activePanoramaAssetUrl = panoUrl || null;
+          if (!Array.isArray(window.activeProjectData.panoramaVersions)) {
+            window.activeProjectData.panoramaVersions = [];
+          }
+          const panoVersionObj = {
+            id: versionId,
+            versionId: versionId,
+            jobId: jobId,
+            candidateId: job.candidate?.candidateId || 'cand-stitched',
+            stitchedPanoramaUrl: panoUrl,
+            activeBackgroundUrl: panoUrl,
+            textureUrl: panoUrl,
+            sourceType: 'PANORAMIC_IMMERSIVE',
+            viewerMode: 'PANORAMIC_IMMERSIVE',
+            horizontalCoverageDeg: job.candidate?.horizontalCoverageDeg || 360,
+            full360Qualified: true,
+            angularAnchors: job.candidate?.angularAnchors || []
+          };
+          window.activeProjectData.panoramaVersions = [
+            panoVersionObj,
+            ...window.activeProjectData.panoramaVersions.filter(v => v.id !== versionId)
+          ];
           const helper = this.guidedCaptureController?.riDiagnosticHelper || window.riDiagnosticHelper;
           if (helper && typeof helper.recordPanoramaJob === 'function') {
             helper.recordPanoramaJob(jobId, 'READY', 100, panoUrl, null);
@@ -24735,12 +25138,9 @@ class SetupWizardController {
         <p style="font-size: 13px; color: #94a3b8; margin-bottom: 18px;">Interactive 360° panorama created from continuous capture.</p>
 
         <div id="step7ViewerContainer" style="width: 100%; aspect-ratio: 16 / 9; max-height: 80vh; height: auto; background: #020617; border-radius: 10px; border: 1.5px solid #38bdf8; overflow: hidden; position: relative; margin-bottom: 16px;">
-          <canvas id="step7ViewerCanvas" style="width: 100%; height: 100%; display: block;"></canvas>
-          <div style="position: absolute; bottom: 10px; left: 10px; background: rgba(9,16,29,0.85); backdrop-filter: blur(6px); border: 1px solid #38bdf8; border-radius: 4px; padding: 3px 8px; font-size: 10px; font-weight: 800; color: #38bdf8; pointer-events: none;">
-            <i class="fa-solid fa-arrows-spin"></i> INTERACTIVE 360° PANORAMA
-          </div>
-          <div style="position: absolute; top: 10px; right: 10px; background: rgba(9,16,29,0.75); border: 1px solid rgba(255,255,255,0.2); border-radius: 20px; padding: 2px 8px; font-size: 10px; color: #cbd5e1; pointer-events: none;">
-            <i class="fa-solid fa-hand"></i> Drag to look around · Pinch to zoom
+          <canvas id="step7ViewerCanvas" style="width: 100%; height: 100%; display: block; touch-action: none;"></canvas>
+          <div style="position: absolute; top: 10px; left: 10px; background: rgba(9,16,29,0.82); border: 1px solid rgba(56,189,248,0.45); border-radius: 20px; padding: 3px 9px; font-size: 9.5px; font-weight: 700; color: #e2e8f0; pointer-events: none; max-width: calc(100% - 120px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+            <i class="fa-solid fa-hand" style="color:#38bdf8;"></i> Drag · Pinch to zoom
           </div>
         </div>
       </div>
@@ -24754,8 +25154,18 @@ class SetupWizardController {
     const container = document.getElementById('step7ViewerContainer');
     const canvas = document.getElementById('step7ViewerCanvas');
     if (container && canvas && window.PanoramicBoothViewer) {
-      const candObj = candidate || {
-        candidateId: 'cand-step7-preview',
+      const resolvedJobId = this.state.currentPanoramaJobId || this.state.currentPanoramaJob?.jobId || null;
+      const resolvedCandId = candidate?.candidateId || 'cand-step7-preview';
+      const resolvedVerId = candidate?.versionId || window.activeProjectData?.activePanoramaVersionId || ('pano-ver-' + resolvedCandId);
+      const candObj = candidate ? Object.assign({}, candidate, {
+        jobId: resolvedJobId,
+        versionId: resolvedVerId,
+        stitchedPanoramaUrl: panoImgUrl,
+        textureUrl: panoImgUrl
+      }) : {
+        candidateId: resolvedCandId,
+        jobId: resolvedJobId,
+        versionId: resolvedVerId,
         stitchedPanoramaUrl: panoImgUrl,
         textureUrl: panoImgUrl,
         projection: 'SPHERICAL_BAND',
@@ -24766,6 +25176,9 @@ class SetupWizardController {
         container,
         canvas,
         candidate: candObj,
+        jobId: resolvedJobId,
+        candidateId: resolvedCandId,
+        versionId: resolvedVerId,
         hostMode: 'PREVIEW'
       });
       if (typeof window.setupViewerLandscapeSupport === 'function') {
@@ -24936,9 +25349,30 @@ class SetupWizardController {
     }
 
     try {
+      const authHeaders = (typeof window.getGuidedAuthHeaders === 'function' ? window.getGuidedAuthHeaders(projectId) : { 'Content-Type': 'application/json' });
+      // Persist authoritative panorama candidate to server project when eligible
+      const activeCand = this.state.currentPanoramaJob?.candidate;
+      if (activeCand && activeCand.candidateId && activeCand.applyEnabled === true && activeCand.status === 'READY') {
+        try {
+          const pApplyRes = await fetch('/api/projects/' + projectId + '/panorama/apply', {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({ candidateId: activeCand.candidateId })
+          });
+          if (pApplyRes.ok) {
+            const pApplyData = await pApplyRes.json();
+            if (pApplyData.activePanoramaVersionId && window.activeProjectData) {
+              window.activeProjectData.activePanoramaVersionId = pApplyData.activePanoramaVersionId;
+            }
+          }
+        } catch (pErr) {
+          console.warn('[Wizard] Panorama apply note:', pErr);
+        }
+      }
+
       const tourRes = await fetch('/api/projects/' + projectId + '/tour', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({
           name: 'Multi-Point Booth Tour',
           boothSize: this.state.boothSize
@@ -24951,7 +25385,7 @@ class SetupWizardController {
       for (const vp of this.state.viewpoints) {
         const vpRes = await fetch('/api/projects/' + projectId + '/tour/viewpoints', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({
             tourId: tourId,
             name: vp.name,
@@ -24971,7 +25405,7 @@ class SetupWizardController {
       if (vp1 && vp2) {
         await fetch('/api/projects/' + projectId + '/tour/connections', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({
             tourId: tourId,
             fromViewpointId: vp1.id,
@@ -24983,7 +25417,7 @@ class SetupWizardController {
       if (vp2 && vp3) {
         await fetch('/api/projects/' + projectId + '/tour/connections', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({
             tourId: tourId,
             fromViewpointId: vp2.id,
@@ -24995,7 +25429,7 @@ class SetupWizardController {
 
       const applyRes = await fetch('/api/projects/' + projectId + '/tour/apply', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({ tourId })
       });
       const applied = await applyRes.json();
@@ -25024,9 +25458,10 @@ class SetupWizardController {
 
   renderStep12Complete() {
     if (this.btnBack) this.btnBack.style.display = 'none';
+    if (this.btnPrimary) this.btnPrimary.disabled = false;
     this.btnPrimary.innerHTML = '<span>View Live Booth</span> <i class="fa-solid fa-arrow-right"></i>';
-    this.btnPrimary.onclick = () => {
-      this.close();
+    this.btnPrimary.onclick = (e) => {
+      this.close({ skipMount: true });
       if (typeof window.togglePreviewMode === 'function') {
         window.togglePreviewMode(true);
       }
@@ -25035,7 +25470,7 @@ class SetupWizardController {
         studio.style.display = 'block';
         const hero = document.getElementById('hero-funnel');
         if (hero) hero.style.display = 'none';
-        studio.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        try { window.scrollTo(0, 0); } catch (err) {}
       }
       if (typeof window.mountActivePanoramicBoothViewer === 'function') {
         const bg = (typeof getActiveBoothBackground === 'function') ? getActiveBoothBackground(window.activeProjectData) : null;
@@ -25044,7 +25479,7 @@ class SetupWizardController {
       const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (window.innerWidth < 850);
       if (isMobile && typeof window.requestViewerLandscape === 'function') {
         const officialContainer = document.getElementById('viewer-container');
-        window.requestViewerLandscape(officialContainer, 'OFFICIAL_VIEW_LIVE_CLICK');
+        window.requestViewerLandscape(officialContainer, 'OFFICIAL_VIEW_LIVE_CLICK', e);
       }
     };
     this.content.innerHTML = `
