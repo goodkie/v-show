@@ -435,6 +435,7 @@ async function run() {
     fs.writeFileSync(path.join(uploadsDir, demoFile), TINY_JPEG_BUF);
 
     await db.registerUploadAsset(privFile, { projectId: projectAId, accountId: loginA.body.account.id, kind: 'PANORAMA_OUTPUT' });
+    await db.registerUploadAsset(demoFile, { projectId: 'prj-free-b0c6f3ea', accountId: null, isPublicDemo: true, kind: 'DEMO_SANDBOX' });
     await db.mutate((d) => {
       const pA = d.projects.find(p => p.id === projectAId);
       pA.activePanoramaAssetUrl = `/uploads/${privFile}`;

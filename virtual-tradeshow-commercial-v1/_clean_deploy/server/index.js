@@ -1023,28 +1023,31 @@ function collectProjectPublicUploadUrls(project, dataSnapshot) {
   return urls;
 }
 
-function resolveUploadAssetOwnershipAndPolicy(normRelPath) {
+// Round 123 V7: Sole-Authority Immutable Server-Issued Upload Asset Provenance
+// Writable metadata references (viewpoints, products, project photoUrl, tours) NEVER establish ownership or expand access.
+function getAuthoritativeUploadProvenance(normRelPath) {
   const uploadUrl = '/uploads/' + normRelPath;
   const data = db.read();
-  const assetMeta = (data.uploadAssets && data.uploadAssets[normRelPath]) || null;
-  const owningProjectIds = new Set();
-  if (assetMeta && assetMeta.projectId) {
-    owningProjectIds.add(assetMeta.projectId);
+
+  // 1. Primary authoritative source: immutable server-issued uploadAssets ledger
+  const meta = (data.uploadAssets && data.uploadAssets[normRelPath]) || null;
+  if (meta) {
+    return {
+      source: 'UPLOAD_ASSETS_LEDGER',
+      assetId: meta.assetId || null,
+      relPath: normRelPath,
+      projectId: meta.projectId || null,
+      accountId: meta.accountId || null,
+      isPublicDemo: Boolean(meta.isPublicDemo === true && meta.projectId === 'prj-free-b0c6f3ea' && !meta.accountId),
+      revoked: Boolean(meta.revoked),
+      kind: meta.kind || 'UPLOAD'
+    };
   }
 
+  // 2. Narrow server-generated fallback ONLY for pre-V7 server-minted spatialCandidates / panoramaJobs
+  // Clients cannot directly create or reassign candidate/job records; reject ambiguous/conflicting owners fail-closed.
   const checkUrlMatch = (u) => typeof u === 'string' && u.split('?')[0].split('#')[0].trim() === uploadUrl;
-
-  for (const proj of (data.projects || [])) {
-    const pubUrls = collectProjectPublicUploadUrls(proj, data);
-    if (pubUrls.has(uploadUrl)) {
-      owningProjectIds.add(proj.id);
-      continue;
-    }
-    const inVersions =
-      (proj.panoramaVersions || []).some(v => checkUrlMatch(v?.stitchedPanoramaUrl) || checkUrlMatch(v?.activeBackgroundUrl) || checkUrlMatch(v?.textureUrl)) ||
-      (proj.spatialBoothVersions || []).some(v => checkUrlMatch(v?.stitchedPanoramaUrl) || checkUrlMatch(v?.masterUrl) || checkUrlMatch(v?.activeBackgroundUrl) || checkUrlMatch(v?.textureUrl));
-    if (inVersions) owningProjectIds.add(proj.id);
-  }
+  const candidateProjectIds = new Set();
 
   for (const cand of (data.spatialCandidates || [])) {
     const candUrls = [
@@ -1058,46 +1061,127 @@ function resolveUploadAssetOwnershipAndPolicy(normRelPath) {
       cand?.derivatives?.mobile2k?.url
     ];
     if (candUrls.some(checkUrlMatch) && cand.projectId) {
-      owningProjectIds.add(cand.projectId);
+      candidateProjectIds.add(cand.projectId);
     }
   }
-
   for (const job of (data.panoramaJobs || [])) {
     const c = job?.candidate;
     if (c && [c.stitchedPanoramaUrl, c.masterUrl, c.previewUrl, c.provenancePanoramaUrl].some(checkUrlMatch) && job.projectId) {
-      owningProjectIds.add(job.projectId);
+      candidateProjectIds.add(job.projectId);
     }
   }
 
-  for (const vp of (data.viewpoints || [])) {
-    if ([vp?.panoramaUrl, vp?.panorama?.url, vp?.panorama?.previewUrl].some(checkUrlMatch)) {
-      const tour = (data.tours || []).find(t => t.id === vp.tourId);
-      if (tour && tour.projectId) owningProjectIds.add(tour.projectId);
-    }
+  if (candidateProjectIds.size === 1) {
+    const onlyProjectId = Array.from(candidateProjectIds)[0];
+    const ownerProj = (data.projects || []).find(p => p.id === onlyProjectId) || null;
+    return {
+      source: 'SERVER_PIPELINE_CANDIDATE',
+      assetId: null,
+      relPath: normRelPath,
+      projectId: onlyProjectId,
+      accountId: ownerProj?.accountId || null,
+      isPublicDemo: Boolean(ownerProj && isUnownedPublicDemoProject(ownerProj)),
+      revoked: false,
+      kind: 'PANORAMA_OUTPUT'
+    };
   }
 
-  const owningProjects = (data.projects || []).filter(p => owningProjectIds.has(p.id));
+  // Unknown, unmigrated, or conflicting provenance -> fail closed (no owner granted)
+  return null;
+}
+
+// Round 123 V7: Shared mutation validator — rejects conflicting, foreign, revoked, or unknown /uploads/* references
+function assertReferencedUploadAssetOwnedByProject(rawUrl, project) {
+  if (rawUrl === undefined || rawUrl === null || rawUrl === '') return { ok: true };
+  if (typeof rawUrl !== 'string') {
+    return { ok: false, status: 400, code: 'INVALID_ASSET_URL', error: 'Invalid asset URL format.' };
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return { ok: true };
+  const cleanPath = trimmed.split('?')[0].split('#')[0];
+  if (!cleanPath.startsWith('/uploads/')) return { ok: true };
+
+  const rel = cleanPath.replace(/^\/+uploads\/+/i, '');
+  const pathCheck = resolveContainedChildPath(UPLOADS_DIR, rel, { allowNested: true });
+  if (!pathCheck.ok) return pathCheck;
+
+  const prov = getAuthoritativeUploadProvenance(pathCheck.relPath);
+  if (!prov || !prov.projectId) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'UNOWNED_OR_UNKNOWN_PRIVATE_ASSET_REFERENCE',
+      error: 'Forbidden: referenced upload asset does not have verified ownership provenance for this project.'
+    };
+  }
+  if (prov.revoked) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'REVOKED_ASSET_REFERENCE',
+      error: 'Forbidden: referenced upload asset has been revoked.'
+    };
+  }
+  if (prov.projectId !== project.id) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'FOREIGN_ASSET_REFERENCE_FORBIDDEN',
+      error: 'Forbidden: cannot reference an upload asset owned by another project or tenant.'
+    };
+  }
+  if (prov.accountId && project.accountId && prov.accountId !== project.accountId) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'FOREIGN_ASSET_REFERENCE_FORBIDDEN',
+      error: 'Forbidden: cannot reference an upload asset owned by another account.'
+    };
+  }
+  if (!prov.isPublicDemo && isUnownedPublicDemoProject(project)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'FOREIGN_ASSET_REFERENCE_FORBIDDEN',
+      error: 'Forbidden: public demo sandbox cannot reference private customer upload assets.'
+    };
+  }
+  return { ok: true, provenance: prov };
+}
+
+function resolveUploadAssetOwnershipAndPolicy(normRelPath) {
+  const uploadUrl = '/uploads/' + normRelPath;
+  const data = db.read();
+  const provenance = getAuthoritativeUploadProvenance(normRelPath);
+
+  if (!provenance || !provenance.projectId) {
+    return {
+      uploadUrl,
+      provenance: provenance || null,
+      ownerProject: null,
+      isPubliclyReadable: false
+    };
+  }
+
+  const ownerProject = (data.projects || []).find(p => p.id === provenance.projectId) || null;
   let isPubliclyReadable = false;
-  if (!assetMeta?.revoked) {
-    for (const proj of owningProjects) {
-      if (isUnownedPublicDemoProject(proj)) {
+
+  if (!provenance.revoked && ownerProject) {
+    if (provenance.isPublicDemo === true && isUnownedPublicDemoProject(ownerProject)) {
+      isPubliclyReadable = true;
+    } else if (isProjectPubliclyPublished(ownerProject)) {
+      // Public read allowed ONLY if affirmatively published by its ACTUAL authoritative owner project
+      const ownerPublishedUrls = collectProjectPublicUploadUrls(ownerProject, data);
+      if (ownerPublishedUrls.has(uploadUrl)) {
         isPubliclyReadable = true;
-        break;
-      }
-      if (isProjectPubliclyPublished(proj)) {
-        const publishedUrls = collectProjectPublicUploadUrls(proj, data);
-        if (publishedUrls.has(uploadUrl)) {
-          isPubliclyReadable = true;
-          break;
-        }
       }
     }
   }
 
   return {
     uploadUrl,
-    assetMeta,
-    owningProjects,
+    provenance,
+    ownerProject,
     isPubliclyReadable
   };
 }
@@ -1140,7 +1224,7 @@ function serveGuardedUploadAsset(req, res) {
       return res.sendFile(resolvedFile);
     }
 
-    // Non-public asset: strictly enforce authenticated owner or verified internal QA (fail closed)
+    // Non-public asset: strictly enforce actual authoritative owner or verified internal QA (fail closed)
     res.removeHeader('Access-Control-Allow-Origin');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     res.setHeader('Cache-Control', 'private, no-store');
@@ -1150,25 +1234,24 @@ function serveGuardedUploadAsset(req, res) {
     const qaAuth = verifyInternalQaSecretOrSession(req);
     let authorized = qaAuth.ok;
 
-    if (!authorized && policy.owningProjects.length > 0) {
-      for (const proj of policy.owningProjects) {
-        const access = verifyProjectMutationAccess(req, proj);
-        if (access.ok) {
+    if (!authorized && policy.ownerProject) {
+      const access = verifyProjectMutationAccess(req, policy.ownerProject);
+      if (access.ok) {
+        // Also ensure account provenance matches if recorded
+        if (!policy.provenance?.accountId || !access.accountId || policy.provenance.accountId === access.accountId) {
           authorized = true;
-          break;
         }
       }
     }
 
     if (!authorized) {
-      // Distinguish missing credentials (401) vs foreign/invalid credentials (403)
       const hasAnyCreds = Boolean(
         extractAuthToken(req) ||
         req.headers['x-preview-qa-secret'] ||
         req.headers['x-worker-key'] ||
         optionalCustomerAuth(req)
       );
-      if (!resolvedFile && policy.owningProjects.length === 0 && !policy.assetMeta) {
+      if (!resolvedFile && !policy.ownerProject && !policy.provenance) {
         return res.status(hasAnyCreds ? 404 : 401).json({ error: hasAnyCreds ? 'Asset not found' : 'Unauthorized: authentication required for private assets.' });
       }
       if (!hasAnyCreds) {
@@ -3807,6 +3890,13 @@ app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) =>
     }
 
     const clientIp = getClientIp(req);
+    if (!req.file && typeof req.body.photoUrl === 'string' && req.body.photoUrl.trim().startsWith('/uploads/')) {
+      return res.status(403).json({
+        error: 'FOREIGN_ASSET_REFERENCE_FORBIDDEN',
+        code: 'FOREIGN_ASSET_REFERENCE_FORBIDDEN',
+        message: 'Forbidden: cannot initialize a booth by referencing an existing private /uploads/ asset.'
+      });
+    }
     const photoUrl = req.file ? `/uploads/${req.file.filename}` : req.body.photoUrl;
 
     const project = await db.createFreePreviewProject({
@@ -3819,6 +3909,17 @@ app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) =>
       bypass: isBypass,
       bypassType
     });
+
+    if (req.file && photoUrl && photoUrl.startsWith('/uploads/')) {
+      try {
+        await db.registerUploadAsset(photoUrl, {
+          projectId: project.id,
+          accountId: project.accountId || null,
+          isPublicDemo: false,
+          kind: 'FREE_FUNNEL_PHOTO'
+        });
+      } catch (regErr) {}
+    }
 
     // Real R2 Tier 0 Master Ingestion
     let r2BackupInfo = null;
@@ -3908,15 +4009,35 @@ app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) =>
   }
 });
 
-// 2. Add / Update Product Slot & Pinpoint (Normalized 2D coordinates)
+// 2. Add / Update Product Slot & Pinpoint (Round 123 V7: enforces project ownership & upload provenance)
 app.post('/api/free-funnel/projects/:id/pinpoints', upload.single('productImage'), async (req, res) => {
   try {
+    const project = db.getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    const access = verifyProjectMutationAccess(req, project);
+    if (!access.ok) return res.status(access.status).json({ error: access.error });
+
     const { slotIndex, productName, description, u, v } = req.body;
     if (!productName) {
       return res.status(400).json({ error: 'PRODUCT_NAME_REQUIRED', message: 'Product name is required.' });
     }
 
+    if (!req.file && req.body.imageUrl) {
+      const refCheck = assertReferencedUploadAssetOwnedByProject(req.body.imageUrl, project);
+      if (!refCheck.ok) {
+        return res.status(refCheck.status).json({ error: refCheck.error, code: refCheck.code });
+      }
+    }
+
     const imageUrl = req.file ? `/uploads/${req.file.filename}` : req.body.imageUrl;
+    if (req.file && imageUrl) {
+      await db.registerUploadAsset(imageUrl, {
+        projectId: project.id,
+        accountId: project.accountId || access.accountId || null,
+        isPublicDemo: Boolean(access.isPublicDemo && isUnownedPublicDemoProject(project)),
+        kind: 'PRODUCT_IMAGE'
+      });
+    }
     const result = await db.addFreePreviewProductAndPinpoint(req.params.id, {
       slotIndex: slotIndex || req.body.slot || 1,
       productName,
@@ -3935,7 +4056,7 @@ app.post('/api/free-funnel/projects/:id/pinpoints', upload.single('productImage'
       project: result.project
     });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(err.status || 400).json({ error: err.message, code: err.code });
   }
 });
 
@@ -4103,12 +4224,21 @@ app.post('/api/projects/:id/publish', async (req, res) => {
   }
 });
 
-// C05.2 Experience Upgrade Endpoint
+// C05.2 Experience Upgrade Endpoint (Round 123 V7: enforces project ownership & upload provenance)
 app.post('/api/projects/:id/upgrade-experience', async (req, res) => {
   try {
-    const { targetExperience, panoramaUrl } = req.body;
-    const project = await db.getProjectManifest(req.params.id);
+    const { targetExperience, panoramaUrl } = req.body || {};
+    const project = db.getProject(req.params.id);
     if (!project) return res.status(404).json({ error: 'Project not found' });
+    const access = verifyProjectMutationAccess(req, project);
+    if (!access.ok) return res.status(access.status).json({ error: access.error });
+
+    if (panoramaUrl) {
+      const refCheck = assertReferencedUploadAssetOwnedByProject(panoramaUrl, project);
+      if (!refCheck.ok) {
+        return res.status(refCheck.status).json({ error: refCheck.error, code: refCheck.code });
+      }
+    }
 
     project.experienceType = targetExperience || 'PHOTO_IMMERSIVE';
     if (panoramaUrl) {
@@ -4123,7 +4253,7 @@ app.post('/api/projects/:id/upgrade-experience', async (req, res) => {
     }
     res.json({ success: true, message: 'Project successfully upgraded to 360° Photo Immersive Booth.', project });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(err.status || 400).json({ error: err.message, code: err.code });
   }
 });
 
@@ -7900,6 +8030,13 @@ app.post('/api/projects/:id/logo', upload.single('logo'), async (req, res) => {
       url: logoUrl,
       filename: req.file.originalname
     }, token);
+    const proj = db.getProject(req.params.id);
+    await db.registerUploadAsset(logoUrl, {
+      projectId: req.params.id,
+      accountId: proj?.accountId || null,
+      isPublicDemo: Boolean(proj && isUnownedPublicDemoProject(proj)),
+      kind: 'LOGO'
+    });
     res.json(result);
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message, code: err.code });
@@ -8019,6 +8156,13 @@ app.post(['/api/projects/:id/media', '/api/projects/:id/upload'], upload.single(
       return res.status(400).json({ error: 'No image file or dataUrl provided.' });
     }
 
+    await db.registerUploadAsset(finalUrl, {
+      projectId: project.id,
+      accountId: project.accountId || null,
+      isPublicDemo: Boolean(isUnownedPublicDemoProject(project)),
+      kind: 'PROJECT_MEDIA'
+    });
+
     res.json({
       success: true,
       mediaId: assetId,
@@ -8042,9 +8186,18 @@ app.post('/api/projects/:id/products', upload.single('productImage'), async (req
   let uploadedFilePath = null;
   try {
     const token = extractAuthToken(req);
+    const project = db.getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found.' });
+    const access = verifyProjectMutationAccess(req, project);
+    if (!access.ok) return res.status(access.status).json({ error: access.error });
+
     const prodData = { ...req.body };
-    // C11.16-P3.15-R4: Preserve pre-uploaded media reference if provided in body
+    // C11.16-P3.15-R4 + Round 123 V7: Validate pre-uploaded media reference belongs to THIS project
     if (req.body.imageUrl && !req.file) {
+      const refCheck = assertReferencedUploadAssetOwnedByProject(req.body.imageUrl, project);
+      if (!refCheck.ok) {
+        return res.status(refCheck.status).json({ error: refCheck.error, code: refCheck.code });
+      }
       prodData.imageUrl = req.body.imageUrl;
       prodData.assetId = req.body.assetId || `ast-prod-${uuidv4().substring(0, 8)}`;
       prodData.imageMeta = req.body.imageMeta || {
@@ -8052,6 +8205,12 @@ app.post('/api/projects/:id/products', upload.single('productImage'), async (req
         storageRef: req.body.imageUrl,
         createdAt: new Date().toISOString()
       };
+    }
+    if (req.body.modelUrl) {
+      const modelRefCheck = assertReferencedUploadAssetOwnedByProject(req.body.modelUrl, project);
+      if (!modelRefCheck.ok) {
+        return res.status(modelRefCheck.status).json({ error: modelRefCheck.error, code: modelRefCheck.code });
+      }
     }
     if (req.file) {
       uploadedFilePath = req.file.path;
@@ -8075,6 +8234,12 @@ app.post('/api/projects/:id/products', upload.single('productImage'), async (req
         storageRef: `/uploads/${req.file.filename}`,
         createdAt: new Date().toISOString()
       };
+      await db.registerUploadAsset(prodData.imageUrl, {
+        projectId: project.id,
+        accountId: project.accountId || access.accountId || null,
+        isPublicDemo: Boolean(access.isPublicDemo && isUnownedPublicDemoProject(project)),
+        kind: 'PRODUCT_IMAGE'
+      });
     }
 
     const slotIndex = prodData.slotIndex || 1;
@@ -8102,7 +8267,24 @@ app.put('/api/projects/:id/products/:slotIndex', upload.single('productImage'), 
   let uploadedFilePath = null;
   try {
     const token = extractAuthToken(req);
+    const project = db.getProject(req.params.id);
+    if (!project) return res.status(404).json({ error: 'Project not found.' });
+    const access = verifyProjectMutationAccess(req, project);
+    if (!access.ok) return res.status(access.status).json({ error: access.error });
+
     const prodData = { ...req.body };
+    if (req.body.imageUrl && !req.file) {
+      const refCheck = assertReferencedUploadAssetOwnedByProject(req.body.imageUrl, project);
+      if (!refCheck.ok) {
+        return res.status(refCheck.status).json({ error: refCheck.error, code: refCheck.code });
+      }
+    }
+    if (req.body.modelUrl) {
+      const modelRefCheck = assertReferencedUploadAssetOwnedByProject(req.body.modelUrl, project);
+      if (!modelRefCheck.ok) {
+        return res.status(modelRefCheck.status).json({ error: modelRefCheck.error, code: modelRefCheck.code });
+      }
+    }
     if (req.file) {
       uploadedFilePath = req.file.path;
       const magic = validateImageMagicBytes(req.file.path);
@@ -8125,6 +8307,12 @@ app.put('/api/projects/:id/products/:slotIndex', upload.single('productImage'), 
         storageRef: `/uploads/${req.file.filename}`,
         createdAt: new Date().toISOString()
       };
+      await db.registerUploadAsset(prodData.imageUrl, {
+        projectId: project.id,
+        accountId: project.accountId || access.accountId || null,
+        isPublicDemo: Boolean(access.isPublicDemo && isUnownedPublicDemoProject(project)),
+        kind: 'PRODUCT_IMAGE'
+      });
     }
 
     const result = await db.saveProductSlot(req.params.id, req.params.slotIndex, prodData, token);
@@ -11761,7 +11949,12 @@ app.post('/api/projects/:id/panorama/start', express.json({ limit: '15mb' }), up
         ].filter(u => typeof u === 'string' && u.startsWith('/uploads/'));
         for (const u of generatedUploadUrls) {
           try {
-            await db.registerUploadAsset(u, { projectId, accountId: project.accountId || account?.id || null, kind: 'PANORAMA_OUTPUT' });
+            await db.registerUploadAsset(u, {
+              projectId,
+              accountId: project.accountId || account?.id || null,
+              isPublicDemo: Boolean(access.isPublicDemo && isUnownedPublicDemoProject(project)),
+              kind: 'PANORAMA_OUTPUT'
+            });
           } catch (regErr) {}
         }
 
@@ -12353,7 +12546,7 @@ app.post('/api/projects/:id/tour/apply', async (req, res) => {
   }
 });
 
-// Create Viewpoint (Round 123 V5: enforces tour belongs to project)
+// Create Viewpoint (Round 123 V5/V7: enforces tour ownership + authoritative upload asset ownership)
 app.post('/api/projects/:id/tour/viewpoints', async (req, res) => {
   try {
     const projectId = req.params.id;
@@ -12361,20 +12554,29 @@ app.post('/api/projects/:id/tour/viewpoints', async (req, res) => {
     if (!project) return res.status(404).json({ ok: false, error: 'Project not found' });
     const access = verifyProjectMutationAccess(req, project);
     if (!access.ok) return res.status(access.status).json({ ok: false, error: access.error });
-    const tour = req.body?.tourId ? db.getTour(req.body.tourId) : null;
+    const body = req.body || {};
+    const tour = body.tourId ? db.getTour(body.tourId) : null;
     if (!tour) return res.status(404).json({ ok: false, error: 'Tour not found' });
     if (tour.projectId !== projectId) {
       return res.status(403).json({ ok: false, error: 'Forbidden: tour belongs to another project.' });
     }
-    const vp = await db.createViewpoint(req.body);
+    // Round 123 V7: Reject referencing foreign/unknown/revoked /uploads/* assets in viewpoint metadata
+    const candidateUrls = [body.panoramaUrl, body.panorama?.url, body.panorama?.previewUrl];
+    for (const u of candidateUrls) {
+      const refCheck = assertReferencedUploadAssetOwnedByProject(u, project);
+      if (!refCheck.ok) {
+        return res.status(refCheck.status).json({ ok: false, error: refCheck.error, code: refCheck.code });
+      }
+    }
+    const vp = await db.createViewpoint({ ...body, tourId: tour.id });
     res.json({ ok: true, success: true, viewpoint: vp });
   } catch (err) {
     console.error('[Create Viewpoint Error]', err);
-    res.status(500).json({ ok: false, error: err.message });
+    res.status(err.status || 500).json({ ok: false, error: err.message, code: err.code });
   }
 });
 
-// Update Viewpoint (Round 123 V5: fail-closed project & viewpoint-tour ownership)
+// Update Viewpoint (Round 123 V5/V7: fail-closed ownership, immutable id/tour/project & upload asset ownership validation)
 app.put('/api/projects/:id/tour/viewpoints/:vpId', async (req, res) => {
   try {
     const projectId = req.params.id;
@@ -12388,11 +12590,30 @@ app.put('/api/projects/:id/tour/viewpoints/:vpId', async (req, res) => {
     if (!tour || tour.projectId !== projectId) {
       return res.status(403).json({ ok: false, error: 'Forbidden: viewpoint belongs to another project.' });
     }
-    const vp = await db.updateViewpoint(req.params.vpId, req.body);
+    const body = req.body || {};
+    // Enforce immutable viewpoint identity & tour/project association
+    if (body.id !== undefined && body.id !== existingVp.id) {
+      return res.status(403).json({ ok: false, code: 'IMMUTABLE_VIEWPOINT_IDENTITY', error: 'Forbidden: viewpoint id is immutable.' });
+    }
+    if (body.tourId !== undefined && body.tourId !== existingVp.tourId) {
+      return res.status(403).json({ ok: false, code: 'IMMUTABLE_VIEWPOINT_TOUR_ASSOCIATION', error: 'Forbidden: viewpoint tourId association is immutable.' });
+    }
+    if (body.projectId !== undefined && body.projectId !== projectId) {
+      return res.status(403).json({ ok: false, code: 'IMMUTABLE_VIEWPOINT_PROJECT_ASSOCIATION', error: 'Forbidden: viewpoint project association is immutable.' });
+    }
+    // Validate referenced /uploads/* URLs belong exclusively to this project
+    const candidateUrls = [body.panoramaUrl, body.panorama?.url, body.panorama?.previewUrl];
+    for (const u of candidateUrls) {
+      const refCheck = assertReferencedUploadAssetOwnedByProject(u, project);
+      if (!refCheck.ok) {
+        return res.status(refCheck.status).json({ ok: false, error: refCheck.error, code: refCheck.code });
+      }
+    }
+    const vp = await db.updateViewpoint(req.params.vpId, body);
     res.json({ ok: true, success: true, viewpoint: vp });
   } catch (err) {
     console.error('[Update Viewpoint Error]', err);
-    res.status(500).json({ ok: false, error: err.message });
+    res.status(err.status || 500).json({ ok: false, error: err.message, code: err.code });
   }
 });
 

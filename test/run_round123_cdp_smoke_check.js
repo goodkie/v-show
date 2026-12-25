@@ -285,7 +285,7 @@ const SPATIAL_RGB_SAMPLER_JS = `
 `;
 
 async function runCdpSmokeCheck() {
-  console.log('=== RUNNING ROUND 123 P0 ENHANCED CDP BROWSER VERIFICATION (AUDIT V6) ===');
+  console.log('=== RUNNING ROUND 123 P0 ENHANCED CDP BROWSER VERIFICATION (AUDIT V7) ===');
   console.log('Target Origin:', BASE_ORIGIN);
   console.log('Local HEAD:   ', CURRENT_GIT_HEAD);
   console.log('Download Dir: ', DOWNLOAD_DIR);
@@ -901,15 +901,28 @@ async function runCdpSmokeCheck() {
     assert.strictEqual(expectedJobId, generatedJobId, 'Job ID must match server-created job');
     assert(Boolean(expectedAssetUrl && expectedAssetUrl.startsWith('/uploads/')), `Expected generated /uploads/ asset, got ${expectedAssetUrl}`);
 
-    // Round 123 V6 Finding C live verification: private draft panorama bytes MUST be 401 unauth, 403 foreign, 200 owner!
+    // Round 123 V6/V7 Finding C live verification: private draft panorama bytes MUST be 401 unauth, 403 foreign, 200 owner,
+    // AND foreign Tenant B attempting to reference Tenant A's private /uploads/ asset via viewpoint creation MUST fail 403!
     const privAssetUnauth = await apiRequest('GET', expectedAssetUrl);
     assert.strictEqual(privAssetUnauth.status, 401, `Unauth direct GET private draft asset ${expectedAssetUrl} must be 401, got ${privAssetUnauth.status}`);
     const privAssetForeign = await apiRequest('GET', expectedAssetUrl, null, { Authorization: `Bearer ${tokenB}` });
     assert.strictEqual(privAssetForeign.status, 403, `Foreign Tenant B GET private draft asset ${expectedAssetUrl} must be 403, got ${privAssetForeign.status}`);
+    const tourBCreate = await apiRequest('POST', `/api/projects/${projectBId}/tour`, { name: 'V7 Tenant B Probe Tour' }, { Authorization: `Bearer ${tokenB}` });
+    assert.strictEqual(tourBCreate.status, 200, `Tenant B tour create failed: ${tourBCreate.status}`);
+    const negForeignVpAssetRef = await apiRequest('POST', `/api/projects/${projectBId}/tour/viewpoints`, {
+      tourId: tourBCreate.body.tour.id,
+      name: 'Foreign Asset Ref Probe',
+      panoramaUrl: expectedAssetUrl
+    }, { Authorization: `Bearer ${tokenB}` });
+    assert.strictEqual(negForeignVpAssetRef.status, 403, `Foreign Tenant B referencing Tenant A asset in viewpoint must be 403, got ${negForeignVpAssetRef.status}`);
+    const privAssetForeignAfterRef = await apiRequest('GET', expectedAssetUrl, null, { Authorization: `Bearer ${tokenB}` });
+    assert.strictEqual(privAssetForeignAfterRef.status, 403, `Foreign Tenant B GET after rejected viewpoint ref must remain 403, got ${privAssetForeignAfterRef.status}`);
     const privAssetOwner = await apiRequest('GET', expectedAssetUrl, null, { Authorization: `Bearer ${tokenA}` });
     assert.strictEqual(privAssetOwner.status, 200, `Authorized Owner Tenant A GET private draft asset ${expectedAssetUrl} must be 200, got ${privAssetOwner.status}`);
     authIsolationEvidence.negativeChecks.unauthPrivateAssetReadStatus = privAssetUnauth.status;
     authIsolationEvidence.negativeChecks.foreignPrivateAssetReadStatus = privAssetForeign.status;
+    authIsolationEvidence.negativeChecks.foreignViewpointAssetRefStatus = negForeignVpAssetRef.status;
+    authIsolationEvidence.negativeChecks.foreignPrivateAssetAfterRefStatus = privAssetForeignAfterRef.status;
     authIsolationEvidence.positiveOwnerPrivateAssetReadStatus = privAssetOwner.status;
     assert.strictEqual(step7State.viewState.jobId, expectedJobId, 'Step 7 viewer jobId identity mismatch');
     assert.strictEqual(step7State.viewState.candidateId, expectedCandidateId, 'Step 7 viewer candidateId identity mismatch');
@@ -1292,7 +1305,7 @@ async function runCdpSmokeCheck() {
     // Publish sanitized durable evidence JSON (ZERO credentials, ZERO session tokens!)
     const evidenceReport = {
       protocol: 'OCA-DEV-1.4',
-      phase: 'ROUND123-VIEWER-REPAIR-V6',
+      phase: 'ROUND123-VIEWER-REPAIR-V7',
       timestamp: new Date().toISOString(),
       targetOrigin: BASE_ORIGIN,
       localHeadAtRun: CURRENT_GIT_HEAD,
@@ -1408,8 +1421,8 @@ async function runCdpSmokeCheck() {
 
     const reportPath = path.join(EVIDENCE_DIR, 'round123_preview_e2e_evidence.json');
     fs.writeFileSync(reportPath, JSON.stringify(evidenceReport, null, 2) + '\n', 'utf8');
-    console.log(`\nPublished sanitized V6 evidence report: ${reportPath}`);
-    console.log('\n=== ALL ROUND 123 P0 V6 ENHANCED CDP E2E CHECKS PASSED (100%) ===');
+    console.log(`\nPublished sanitized V7 evidence report: ${reportPath}`);
+    console.log('\n=== ALL ROUND 123 P0 V7 ENHANCED CDP E2E CHECKS PASSED (100%) ===');
   } finally {
     if (client) client.close();
     try { chromeProc.kill(); } catch (e) {}
@@ -1420,6 +1433,6 @@ async function runCdpSmokeCheck() {
 }
 
 runCdpSmokeCheck().catch(err => {
-  console.error('\n[ROUND 123 V6 CDP E2E FAILED]:', err);
+  console.error('\n[ROUND 123 V7 CDP E2E FAILED]:', err);
   process.exit(1);
 });

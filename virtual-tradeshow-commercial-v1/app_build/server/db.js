@@ -13991,20 +13991,72 @@ return event;
     return (data.spatialCandidates || []).find(c => c.candidateId === candidateId) || null;
   }
 
-  async registerUploadAsset(relPath, { projectId = null, accountId = null, kind = 'UPLOAD', revoked = false } = {}) {
+  // Round 123 V7: Immutable Server-Issued Upload Asset Ownership & Provenance Ledger
+  // Once an asset is registered to a project/account, ownership CANNOT be reassigned or promoted to public demo.
+  async registerUploadAsset(relPath, { projectId = null, accountId = null, isPublicDemo = false, kind = 'UPLOAD', revoked = undefined } = {}) {
     if (!relPath || typeof relPath !== 'string') return null;
     const normRel = relPath.replace(/^\/+uploads\/+/i, '').replace(/^\/+/, '').replace(/\\/g, '/');
+    if (!normRel || normRel.includes('..')) {
+      const err = new Error('Invalid upload asset relative path.');
+      err.status = 400;
+      err.code = 'INVALID_ASSET_PATH';
+      throw err;
+    }
     return this.mutate((db) => {
       db.uploadAssets = db.uploadAssets || {};
       const nowIso = new Date().toISOString();
+      const existing = db.uploadAssets[normRel];
+
+      if (existing) {
+        if (projectId && existing.projectId && projectId !== existing.projectId) {
+          const err = new Error(`Conflict: asset ${normRel} is immutably owned by project ${existing.projectId} and cannot be reassigned to ${projectId}.`);
+          err.status = 409;
+          err.code = 'ASSET_OWNERSHIP_IMMUTABLE';
+          throw err;
+        }
+        if (accountId && existing.accountId && accountId !== existing.accountId) {
+          const err = new Error(`Conflict: asset ${normRel} is immutably owned by account ${existing.accountId} and cannot be reassigned to ${accountId}.`);
+          err.status = 409;
+          err.code = 'ASSET_OWNERSHIP_IMMUTABLE';
+          throw err;
+        }
+        if (isPublicDemo === true && existing.isPublicDemo !== true) {
+          const err = new Error(`Conflict: private asset ${normRel} cannot be reassigned to public demo sandbox.`);
+          err.status = 409;
+          err.code = 'ASSET_OWNERSHIP_IMMUTABLE';
+          throw err;
+        }
+        db.uploadAssets[normRel] = {
+          assetId: existing.assetId || ('ast-' + crypto.randomBytes(12).toString('hex')),
+          relPath: normRel,
+          projectId: existing.projectId || projectId || null,
+          accountId: existing.accountId || accountId || null,
+          isPublicDemo: Boolean(existing.isPublicDemo),
+          kind: existing.kind || kind,
+          revoked: revoked !== undefined ? Boolean(revoked) : Boolean(existing.revoked),
+          createdAt: existing.createdAt || nowIso,
+          updatedAt: nowIso
+        };
+        return db.uploadAssets[normRel];
+      }
+
+      if (isPublicDemo && (projectId !== 'prj-free-b0c6f3ea' || accountId)) {
+        const err = new Error('Forbidden: public demo asset provenance is restricted exclusively to unowned demo sandbox prj-free-b0c6f3ea.');
+        err.status = 403;
+        err.code = 'INVALID_DEMO_ASSET_ASSIGNMENT';
+        throw err;
+      }
+
       db.uploadAssets[normRel] = {
+        assetId: 'ast-' + crypto.randomBytes(12).toString('hex'),
         relPath: normRel,
-        projectId: projectId || db.uploadAssets[normRel]?.projectId || null,
-        accountId: accountId || db.uploadAssets[normRel]?.accountId || null,
+        projectId: projectId || null,
+        accountId: accountId || null,
+        isPublicDemo: Boolean(isPublicDemo && projectId === 'prj-free-b0c6f3ea' && !accountId),
         kind,
-        revoked: Boolean(revoked),
-        updatedAt: nowIso,
-        createdAt: db.uploadAssets[normRel]?.createdAt || nowIso
+        revoked: Boolean(revoked === true),
+        createdAt: nowIso,
+        updatedAt: nowIso
       };
       return db.uploadAssets[normRel];
     });
@@ -14389,10 +14441,15 @@ return event;
       const idx = db.tours.findIndex(t => t.id === tourId);
       if (idx === -1) throw new Error(`Tour ${tourId} not found`);
       const tour = db.tours[idx];
+      const safeTourUpdates = { ...(updates || {}) };
+      delete safeTourUpdates.id;
+      delete safeTourUpdates.projectId;
       db.tours[idx] = {
         ...tour,
-        ...updates,
-        map: { ...tour.map, ...(updates.map || {}) },
+        ...safeTourUpdates,
+        id: tour.id,
+        projectId: tour.projectId,
+        map: { ...tour.map, ...(safeTourUpdates.map || {}) },
         updatedAt: new Date().toISOString()
       };
       return db.tours[idx];
@@ -14414,6 +14471,12 @@ return event;
       db.viewpoints = db.viewpoints || [];
       db.tours = db.tours || [];
       const id = vpData.id || ('vp-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7));
+      if (db.viewpoints.some(v => v.id === id)) {
+        const err = new Error(`Conflict: viewpoint id ${id} already exists.`);
+        err.status = 409;
+        err.code = 'VIEWPOINT_ID_CONFLICT';
+        throw err;
+      }
       const vp = {
         id,
         tourId: vpData.tourId,
@@ -14463,20 +14526,60 @@ return event;
     });
   }
 
-  async updateViewpoint(viewpointId, updates) {
+  async updateViewpoint(viewpointId, updates = {}) {
     return this.mutate((db) => {
       db.viewpoints = db.viewpoints || [];
       const idx = db.viewpoints.findIndex(v => v.id === viewpointId);
-      if (idx === -1) throw new Error(`Viewpoint ${viewpointId} not found`);
+      if (idx === -1) {
+        const err = new Error(`Viewpoint ${viewpointId} not found`);
+        err.status = 404;
+        throw err;
+      }
       const existing = db.viewpoints[idx];
-      db.viewpoints[idx] = {
+      // Round 123 V7: Explicitly allowlist mutable viewpoint fields; lock immutable id & tourId association
+      const next = {
         ...existing,
-        ...updates,
-        capture: { ...existing.capture, ...(updates.capture || {}) },
-        panorama: { ...existing.panorama, ...(updates.panorama || {}) },
-        panoramaUrl: updates.panoramaUrl || updates.panorama?.url || existing.panoramaUrl || existing.panorama?.url || null,
+        id: existing.id,
+        tourId: existing.tourId,
         updatedAt: new Date().toISOString()
       };
+      if (typeof updates.name === 'string') next.name = updates.name;
+      if (typeof updates.description === 'string') next.description = updates.description;
+      if (typeof updates.sortOrder === 'number') next.sortOrder = updates.sortOrder;
+      if (typeof updates.mapX === 'number') next.mapX = updates.mapX;
+      if (typeof updates.mapY === 'number') next.mapY = updates.mapY;
+      if (typeof updates.x === 'number') next.x = updates.x;
+      if (typeof updates.y === 'number') next.y = updates.y;
+      if (typeof updates.yaw === 'number') next.yaw = updates.yaw;
+      if (typeof updates.status === 'string') next.status = updates.status;
+      if (updates.capture && typeof updates.capture === 'object') {
+        next.capture = {
+          ...(existing.capture || {}),
+          ...(Array.isArray(updates.capture.sourcePhotoIds) ? { sourcePhotoIds: updates.capture.sourcePhotoIds } : {}),
+          ...(updates.capture.captureRingConnected !== undefined ? { captureRingConnected: Boolean(updates.capture.captureRingConnected) } : {}),
+          ...(typeof updates.capture.qualityGateStatus === 'string' ? { qualityGateStatus: updates.capture.qualityGateStatus } : {})
+        };
+      }
+      if (updates.panorama && typeof updates.panorama === 'object') {
+        next.panorama = {
+          ...(existing.panorama || {}),
+          ...(updates.panorama.candidatePanoramaVersionId !== undefined ? { candidatePanoramaVersionId: updates.panorama.candidatePanoramaVersionId } : {}),
+          ...(updates.panorama.activePanoramaVersionId !== undefined ? { activePanoramaVersionId: updates.panorama.activePanoramaVersionId } : {}),
+          ...(typeof updates.panorama.projectionType === 'string' ? { projectionType: updates.panorama.projectionType } : {}),
+          ...(typeof updates.panorama.horizontalCoverageDeg === 'number' ? { horizontalCoverageDeg: updates.panorama.horizontalCoverageDeg } : {}),
+          ...(typeof updates.panorama.verticalCoverageDeg === 'number' ? { verticalCoverageDeg: updates.panorama.verticalCoverageDeg } : {}),
+          ...(updates.panorama.full360Qualified !== undefined ? { full360Qualified: updates.panorama.full360Qualified === true } : {}),
+          ...(updates.panorama.url !== undefined ? { url: updates.panorama.url } : {}),
+          ...(updates.panorama.previewUrl !== undefined ? { previewUrl: updates.panorama.previewUrl } : {})
+        };
+      }
+      if (updates.panoramaUrl !== undefined) {
+        next.panoramaUrl = updates.panoramaUrl;
+        if (next.panorama) next.panorama.url = updates.panoramaUrl;
+      } else if (updates.panorama && updates.panorama.url !== undefined) {
+        next.panoramaUrl = updates.panorama.url;
+      }
+      db.viewpoints[idx] = next;
       return db.viewpoints[idx];
     });
   }
