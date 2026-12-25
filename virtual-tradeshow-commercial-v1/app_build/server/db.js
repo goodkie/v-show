@@ -6774,9 +6774,14 @@ return event;
       ];
 
       const editToken = 'tok-' + crypto.randomBytes(16).toString('hex');
+      const rawClaimToken = 'clm-' + crypto.randomBytes(24).toString('hex');
+      const claimProofHash = crypto.createHash('sha256').update(rawClaimToken).digest('hex');
       const project = {
         id: projectId,
         editToken,
+        claimProofHash,
+        claimProofExpiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        claimProofUsedAt: null,
         publishStatus: 'DRAFT',
         buyerActions: {
           enableRfq: true,
@@ -6859,6 +6864,11 @@ return event;
       };
       db.freePreviewUsages.push(usageRow);
 
+      Object.defineProperty(project, '_issuedClaimToken', {
+        value: rawClaimToken,
+        enumerable: false,
+        configurable: true
+      });
       return project;
     });
   }
@@ -7020,43 +7030,210 @@ return event;
     });
   }
 
-  async claimFreePreviewProject(projectId, { email, name, organizationId = null }) {
-    return this.mutate((db) => {
-      const d = db;
+  async issueFreePreviewClaimProof(projectId, ttlMs = 24 * 60 * 60 * 1000) {
+    const rawClaimToken = 'clm-' + crypto.randomBytes(24).toString('hex');
+    const claimProofHash = crypto.createHash('sha256').update(rawClaimToken).digest('hex');
+    const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+    await this.mutate((db) => {
       const project = (db.projects || []).find(p => p.id === projectId);
-      if (!project) throw new Error('Project not found.');
+      if (!project) {
+        const err = new Error('Project not found.');
+        err.status = 404;
+        err.code = 'PROJECT_NOT_FOUND';
+        throw err;
+      }
+      if (project.id === 'prj-free-b0c6f3ea') {
+        const err = new Error('Public demo sandbox cannot be claimed.');
+        err.status = 403;
+        err.code = 'PUBLIC_DEMO_NOT_CLAIMABLE';
+        throw err;
+      }
+      if (project.claimedAt || project.accountId) {
+        const err = new Error('Project is already owned or claimed.');
+        err.status = 409;
+        err.code = 'PROJECT_ALREADY_CLAIMED';
+        throw err;
+      }
+      project.claimProofHash = claimProofHash;
+      project.claimProofExpiresAt = expiresAt;
+      project.claimProofUsedAt = null;
+      project.updatedAt = new Date().toISOString();
+    });
+    return { claimToken: rawClaimToken, expiresAt };
+  }
+
+  async claimFreePreviewProject(projectId, { account = null, email = null, name = null, organizationId = null, claimToken = null, editToken = null } = {}) {
+    return this.mutate((db) => {
+      if (!account || !account.id || account.emailVerified !== true || account.status !== 'ACTIVE') {
+        const err = new Error('Unauthorized: verified customer identity is required to claim a booth.');
+        err.status = 401;
+        err.code = 'VERIFIED_IDENTITY_REQUIRED';
+        throw err;
+      }
+
+      const verifiedEmail = this.normalizeEmail(account.emailNormalized || account.email);
+      if (!verifiedEmail) {
+        const err = new Error('Verified account email is missing.');
+        err.status = 403;
+        err.code = 'EMAIL_NOT_VERIFIED';
+        throw err;
+      }
+      if (email && this.normalizeEmail(email) !== verifiedEmail) {
+        const err = new Error('Forbidden: claim email must match the authenticated verified account.');
+        err.status = 403;
+        err.code = 'CLAIM_EMAIL_MISMATCH';
+        throw err;
+      }
+
+      const project = (db.projects || []).find(p => p.id === projectId);
+      if (!project) {
+        const err = new Error('Project not found.');
+        err.status = 404;
+        err.code = 'PROJECT_NOT_FOUND';
+        throw err;
+      }
+      if (project.id === 'prj-free-b0c6f3ea') {
+        const err = new Error('Forbidden: public demo sandbox cannot be claimed.');
+        err.status = 403;
+        err.code = 'PUBLIC_DEMO_NOT_CLAIMABLE';
+        throw err;
+      }
+
+      // Reject foreign-owned or already-claimed projects (fail closed, zero mutation)
+      if (project.accountId && project.accountId !== account.id) {
+        const err = new Error('Forbidden: project is already owned by another account.');
+        err.status = 403;
+        err.code = 'FORBIDDEN_FOREIGN_PROJECT';
+        throw err;
+      }
+      if (project.claimedAt) {
+        const err = new Error('Conflict: project has already been claimed.');
+        err.status = 409;
+        err.code = 'PROJECT_ALREADY_CLAIMED';
+        throw err;
+      }
+
+      const safeEqualHex = (a, b) => {
+        if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length || a.length === 0) return false;
+        return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+      };
+
+      // Authorization check: already owned by this account OR valid single-use server-bound claim proof OR valid project editToken
+      const alreadyOwnedByCaller = Boolean(project.accountId && project.accountId === account.id);
+      let consumedClaimProof = false;
+
+      if (!alreadyOwnedByCaller) {
+        let authorizedViaProof = false;
+
+        if (claimToken && typeof claimToken === 'string' && project.claimProofHash && !project.claimProofUsedAt) {
+          const notExpired = !project.claimProofExpiresAt || (new Date(project.claimProofExpiresAt).getTime() > Date.now());
+          const suppliedHash = crypto.createHash('sha256').update(claimToken).digest('hex');
+          if (notExpired && safeEqualHex(suppliedHash, project.claimProofHash)) {
+            authorizedViaProof = true;
+            consumedClaimProof = true;
+          }
+        }
+
+        if (!authorizedViaProof && editToken && typeof editToken === 'string' && project.editToken) {
+          if (safeEqualHex(editToken, project.editToken)) {
+            authorizedViaProof = true;
+          }
+        }
+
+        if (!authorizedViaProof) {
+          const err = new Error('Forbidden: valid project ownership or single-use claim proof is required.');
+          err.status = 403;
+          err.code = 'INVALID_OR_MISSING_CLAIM_PROOF';
+          throw err;
+        }
+      }
 
       db.organizations = db.organizations || [];
       let org = null;
+
       if (organizationId) {
-        org = db.organizations.find(o => o.id === organizationId);
+        const requestedOrg = db.organizations.find(o => o.id === organizationId);
+        if (!requestedOrg) {
+          const err = new Error('Organization not found.');
+          err.status = 404;
+          err.code = 'ORGANIZATION_NOT_FOUND';
+          throw err;
+        }
+        // Strictly block arbitrary organization relinking to foreign or unowned organizations
+        const requestedOrgOwnedByCaller = Boolean(
+          (requestedOrg.accountId && requestedOrg.accountId === account.id) ||
+          (!requestedOrg.accountId && project.organizationId === requestedOrg.id && (!requestedOrg.contactEmail || this.normalizeEmail(requestedOrg.contactEmail) === verifiedEmail))
+        );
+        if (!requestedOrgOwnedByCaller) {
+          const err = new Error('Forbidden: cannot relink project to an organization you do not own.');
+          err.status = 403;
+          err.code = 'FORBIDDEN_ORGANIZATION_RELINK';
+          throw err;
+        }
+        org = requestedOrg;
+      } else if (project.organizationId) {
+        const existingProjectOrg = db.organizations.find(o => o.id === project.organizationId);
+        if (existingProjectOrg) {
+          if (existingProjectOrg.accountId && existingProjectOrg.accountId !== account.id) {
+            const err = new Error('Forbidden: project organization belongs to another account.');
+            err.status = 403;
+            err.code = 'FORBIDDEN_ORGANIZATION_RELINK';
+            throw err;
+          }
+          org = existingProjectOrg;
+        }
       }
-      if (!org && project.organizationId) {
-        org = db.organizations.find(o => o.id === project.organizationId);
-      }
+
+      const nowIso = new Date().toISOString();
       if (!org) {
         org = {
           id: `org-claimed-${uuidv4().substring(0, 8)}`,
           type: 'exhibitor',
-          name: name || project.businessName || 'Claimed Exhibitor Org',
-          contactEmail: email.toLowerCase().trim(),
+          accountId: account.id,
+          name: (typeof name === 'string' && name.trim()) ? name.trim().slice(0, 120) : (project.businessName || 'Claimed Exhibitor Org'),
+          contactEmail: verifiedEmail,
           status: 'active',
-          subscription: { plan: 'pro', status: 'free_preview', dataEnvironment: 'REAL' },
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
+          subscription: { plan: 'free', status: 'free_preview', dataEnvironment: 'REAL' },
+          createdAt: nowIso,
+          updatedAt: nowIso
         };
         db.organizations.push(org);
       } else {
-        org.contactEmail = email.toLowerCase().trim();
-        org.updatedAt = new Date().toISOString();
+        org.accountId = account.id;
+        org.contactEmail = verifiedEmail;
+        if (typeof name === 'string' && name.trim()) {
+          org.name = name.trim().slice(0, 120);
+        }
+        org.updatedAt = nowIso;
       }
 
+      project.accountId = account.id;
       project.organizationId = org.id;
-      project.contactEmail = email.toLowerCase().trim();
-      project.claimedAt = new Date().toISOString();
-      project.updatedAt = new Date().toISOString();
+      project.contactEmail = verifiedEmail;
+      project.customerEmail = verifiedEmail;
+      project.claimedAt = nowIso;
+      project.updatedAt = nowIso;
+      if (consumedClaimProof || project.claimProofHash) {
+        project.claimProofUsedAt = nowIso;
+        delete project.claimProofHash;
+      }
 
-      return { success: true, project, org };
+      return {
+        success: true,
+        project: {
+          id: project.id,
+          name: project.name,
+          businessName: project.businessName,
+          organizationId: project.organizationId,
+          claimedAt: project.claimedAt,
+          publishStatus: project.publishStatus || 'DRAFT'
+        },
+        org: {
+          id: org.id,
+          name: org.name,
+          status: org.status
+        }
+      };
     });
   }
 
@@ -10525,6 +10702,7 @@ return event;
       }
 
       project.publishStatus = 'UNPUBLISHED';
+      project.isPublished = false;
       project.updatedAt = new Date().toISOString();
       return { success: true, publishStatus: 'UNPUBLISHED', project };
     });
@@ -13787,7 +13965,7 @@ return event;
         const allowedUpdates = [
           'status', 'geometryValid', 'applyEnabled', 'stitchedPanoramaUrl',
           'activeBackgroundUrl', 'horizontalCoverageDeg', 'full360Qualified',
-          'masterSha256', 'updatedAt', 'provenance', 'error', 'warning'
+          'masterSha256', 'updatedAt', 'provenance', 'error', 'warning', 'jobId'
         ];
 
         for (const key of allowedUpdates) {
@@ -13811,6 +13989,32 @@ return event;
   getSpatialBoothCandidate(candidateId) {
     const data = this.read();
     return (data.spatialCandidates || []).find(c => c.candidateId === candidateId) || null;
+  }
+
+  async registerUploadAsset(relPath, { projectId = null, accountId = null, kind = 'UPLOAD', revoked = false } = {}) {
+    if (!relPath || typeof relPath !== 'string') return null;
+    const normRel = relPath.replace(/^\/+uploads\/+/i, '').replace(/^\/+/, '').replace(/\\/g, '/');
+    return this.mutate((db) => {
+      db.uploadAssets = db.uploadAssets || {};
+      const nowIso = new Date().toISOString();
+      db.uploadAssets[normRel] = {
+        relPath: normRel,
+        projectId: projectId || db.uploadAssets[normRel]?.projectId || null,
+        accountId: accountId || db.uploadAssets[normRel]?.accountId || null,
+        kind,
+        revoked: Boolean(revoked),
+        updatedAt: nowIso,
+        createdAt: db.uploadAssets[normRel]?.createdAt || nowIso
+      };
+      return db.uploadAssets[normRel];
+    });
+  }
+
+  getUploadAssetMeta(relPath) {
+    if (!relPath || typeof relPath !== 'string') return null;
+    const normRel = relPath.replace(/^\/+uploads\/+/i, '').replace(/^\/+/, '').replace(/\\/g, '/');
+    const data = this.read();
+    return (data.uploadAssets && data.uploadAssets[normRel]) || null;
   }
 
   async applySpatialBoothCandidate(projectId, candidateId, token) {

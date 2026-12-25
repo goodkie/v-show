@@ -16087,7 +16087,9 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
 
         vp.loadPromise = new Promise((resolve) => {
           const img = new Image();
-          img.crossOrigin = 'anonymous';
+          if (typeof targetUrl === 'string' && /^https?:\/\//i.test(targetUrl) && !targetUrl.startsWith(window.location.origin)) {
+            img.crossOrigin = 'anonymous';
+          }
           img.onload = () => {
             try {
               const reqDuration = Date.now() - reqStartTime;
@@ -16160,7 +16162,9 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
           if (!upgrade8kUrl) return;
 
           const img = new Image();
-          img.crossOrigin = 'anonymous';
+          if (typeof upgrade8kUrl === 'string' && /^https?:\/\//i.test(upgrade8kUrl) && !upgrade8kUrl.startsWith(window.location.origin)) {
+            img.crossOrigin = 'anonymous';
+          }
           img.onload = () => {
             if (this.isDestroyed) return;
             const tex8k = new THREE.Texture(img);
@@ -16871,7 +16875,9 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
 
         const helper = window.setupWizard?.guidedCaptureController?.riDiagnosticHelper || window.riDiagnosticHelper;
         const img = new Image();
-        img.crossOrigin = 'anonymous';
+        if (typeof textureUrl === 'string' && /^https?:\/\//i.test(textureUrl) && !textureUrl.startsWith(window.location.origin)) {
+          img.crossOrigin = 'anonymous';
+        }
         img.onload = () => {
           if (this.isDestroyed) return;
           if (!img.naturalWidth || !img.naturalHeight) {
@@ -17030,7 +17036,9 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
         const targetUrl = (enable && this.candidate.provenancePanoramaUrl) ? this.candidate.provenancePanoramaUrl : (this.candidate.stitchedPanoramaUrl || this.candidate.textureUrl);
         if (!targetUrl) return;
         const img = new Image();
-        img.crossOrigin = 'anonymous';
+        if (typeof targetUrl === 'string' && /^https?:\/\//i.test(targetUrl) && !targetUrl.startsWith(window.location.origin)) {
+          img.crossOrigin = 'anonymous';
+        }
         img.onload = () => {
           if (this.isDestroyed) return;
           const tex = new THREE.Texture(img);
@@ -20124,7 +20132,9 @@ class MultiPointTourController {
           viewer.loadPanoramaUrl(panoUrl, finish);
         } else {
           const img = new Image();
-          img.crossOrigin = 'anonymous';
+          if (typeof panoUrl === 'string' && /^https?:\/\//i.test(panoUrl) && !panoUrl.startsWith(window.location.origin)) {
+            img.crossOrigin = 'anonymous';
+          }
           img.onload = () => {
             if (viewer.photoMaterial) {
               const tex = new THREE.Texture(img);
@@ -25446,8 +25456,6 @@ class SetupWizardController {
 
       const panoJobId = this.state.currentPanoramaJobId || this.state.currentPanoramaJob?.jobId || null;
       const panoCandId = activeCand?.candidateId || this.state.currentPanoramaJob?.candidateId || null;
-      const panoAssetUrl = activeCand?.stitchedPanoramaUrl || activeCand?.masterUrl || this.state.viewpoints?.[0]?.panoramaUrl || null;
-      const panoVersionId = window.activeProjectData?.activePanoramaVersionId || (panoCandId ? ('pano-ver-' + panoCandId) : null);
 
       const applyRes = await fetch('/api/projects/' + projectId + '/tour/apply', {
         method: 'POST',
@@ -25455,12 +25463,19 @@ class SetupWizardController {
         body: JSON.stringify({
           tourId,
           panoramaJobId: panoJobId,
-          panoramaCandidateId: panoCandId,
-          panoramaVersionId: panoVersionId,
-          stitchedPanoramaUrl: panoAssetUrl
+          panoramaCandidateId: panoCandId
         })
       });
       const applied = await applyRes.json();
+      if (applied && applied.ok && applied.project && window.activeProjectData) {
+        Object.assign(window.activeProjectData, {
+          activePanoramaVersionId: applied.project.activePanoramaVersionId || window.activeProjectData.activePanoramaVersionId,
+          activePanoramaJobId: applied.project.activePanoramaJobId || window.activeProjectData.activePanoramaJobId,
+          activePanoramaCandidateId: applied.project.activePanoramaCandidateId || window.activeProjectData.activePanoramaCandidateId,
+          activePanoramaAssetUrl: applied.project.activePanoramaAssetUrl || window.activeProjectData.activePanoramaAssetUrl,
+          viewerMode: applied.project.viewerMode || window.activeProjectData.viewerMode
+        });
+      }
 
       const tourObj = Object.assign({}, applied.tour, {
         viewpoints: applied.viewpoints || createdVps,
@@ -26074,7 +26089,9 @@ PanoramicBoothViewer.prototype.updateCamera = function() {
 
 PanoramicBoothViewer.prototype.loadPanoramaUrl = function(url, onLoaded) {
   const img = new Image();
-  img.crossOrigin = 'anonymous';
+  if (typeof url === 'string' && /^https?:\/\//i.test(url) && !url.startsWith(window.location.origin)) {
+    img.crossOrigin = 'anonymous';
+  }
   img.onload = () => {
     if (this.isDestroyed) return;
     const tex = new THREE.Texture(img);

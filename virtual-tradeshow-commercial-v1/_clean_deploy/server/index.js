@@ -176,16 +176,226 @@ console.log(`[STORAGE_ASSERTION] STORAGE_ROOT_WRITABLE=${STORAGE_ROOT_WRITABLE}`
 console.log(`[STORAGE_ASSERTION] STORAGE_ROOT_IS_PERSISTENT_VOLUME=${STORAGE_ROOT_IS_PERSISTENT_VOLUME}`);
 console.log(`[STORAGE_ASSERTION] EPHEMERAL_STORAGE_FALLBACK_USED=${EPHEMERAL_STORAGE_FALLBACK_USED}`);
 
+// ── Round 123 V6: Shared Safe Resource ID, Canonical Path Containment & Symlink Guards ──
+const SAFE_RESOURCE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/;
+const SAFE_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,160}$/;
+const ALLOWED_PUBLIC_CLIENT_EXTENSIONS = new Set([
+  '.html', '.css', '.js', '.mjs', '.map',
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.ico',
+  '.woff', '.woff2', '.ttf', '.otf',
+  '.json', '.mp4', '.webm', '.glb', '.gltf', '.splat', '.spz', '.ply',
+  '.txt', '.xml', '.csv'
+]);
+
+function assertSafeResourceId(value, label = 'resourceId') {
+  if (typeof value !== 'string' || !SAFE_RESOURCE_ID_RE.test(value)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_RESOURCE_ID',
+      error: `Invalid ${label}: must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$ without path separators or traversal.`
+    };
+  }
+  return { ok: true, id: value };
+}
+
+function assertNoSymlinkInChain(rootDir, targetPath) {
+  const absRoot = path.resolve(rootDir);
+  const absTarget = path.resolve(targetPath);
+  const rel = path.relative(absRoot, absTarget);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'PATH_CONTAINMENT_VIOLATION',
+      error: 'Resolved path escapes authorized storage root.'
+    };
+  }
+  let rootReal = absRoot;
+  try {
+    const rootStat = fs.lstatSync(absRoot);
+    if (rootStat.isSymbolicLink()) {
+      return { ok: false, status: 403, code: 'SYMLINK_FORBIDDEN', error: 'Storage root symlink is not permitted.' };
+    }
+    rootReal = fs.realpathSync(absRoot);
+  } catch (e) {
+    if (e.code !== 'ENOENT') {
+      return { ok: false, status: 403, code: 'PATH_CONTAINMENT_VIOLATION', error: e.message };
+    }
+  }
+
+  if (!rel) return { ok: true, targetPath: rootReal };
+
+  const segments = rel.split(path.sep).filter(Boolean);
+  let cursor = absRoot;
+  for (const seg of segments) {
+    if (seg === '.' || seg === '..') {
+      return { ok: false, status: 400, code: 'PATH_CONTAINMENT_VIOLATION', error: 'Path traversal segment forbidden.' };
+    }
+    cursor = path.join(cursor, seg);
+    try {
+      const st = fs.lstatSync(cursor);
+      if (st.isSymbolicLink()) {
+        return { ok: false, status: 403, code: 'SYMLINK_FORBIDDEN', error: 'Symbolic links are forbidden inside storage boundaries.' };
+      }
+      const curReal = fs.realpathSync(cursor);
+      const realRel = path.relative(rootReal, curReal);
+      if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+        return { ok: false, status: 403, code: 'PATH_CONTAINMENT_VIOLATION', error: 'Canonical path escapes storage root.' };
+      }
+    } catch (e) {
+      if (e.code !== 'ENOENT') {
+        return { ok: false, status: 403, code: 'PATH_CONTAINMENT_VIOLATION', error: e.message };
+      }
+    }
+  }
+  return { ok: true, targetPath: absTarget };
+}
+
+function resolveContainedChildPath(baseDir, rawRelPath, { allowNested = true } = {}) {
+  if (typeof rawRelPath !== 'string' || !rawRelPath.trim() || rawRelPath.includes('\0')) {
+    return { ok: false, status: 400, code: 'INVALID_RESOURCE_PATH', error: 'Invalid resource path.' };
+  }
+  if (rawRelPath.includes('\\') || /^[a-zA-Z]:/.test(rawRelPath)) {
+    return { ok: false, status: 400, code: 'PATH_CONTAINMENT_VIOLATION', error: 'Absolute or backslash paths are forbidden.' };
+  }
+  const normalized = rawRelPath.replace(/^\/+/, '');
+  if (!normalized) {
+    return { ok: false, status: 400, code: 'INVALID_RESOURCE_PATH', error: 'Empty resource path.' };
+  }
+  const parts = normalized.split('/');
+  if (!allowNested && parts.length !== 1) {
+    return { ok: false, status: 400, code: 'PATH_CONTAINMENT_VIOLATION', error: 'Nested paths are forbidden.' };
+  }
+  for (const part of parts) {
+    if (!part || part === '.' || part === '..' || part.startsWith('.') || part.includes('..') || !SAFE_FILENAME_RE.test(part)) {
+      return { ok: false, status: 400, code: 'PATH_CONTAINMENT_VIOLATION', error: 'Unsafe path segment rejected.' };
+    }
+  }
+  const target = path.resolve(baseDir, ...parts);
+  const containment = assertNoSymlinkInChain(baseDir, target);
+  if (!containment.ok) return containment;
+  return { ok: true, targetPath: containment.targetPath, relPath: parts.join('/') };
+}
+
+function resolveContainedSessionFile(baseDir, filename) {
+  if (typeof filename !== 'string' || !SAFE_FILENAME_RE.test(filename) || filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
+    return { ok: false, status: 400, code: 'INVALID_RESOURCE_ID', error: 'Invalid filename for session storage.' };
+  }
+  return resolveContainedChildPath(baseDir, filename, { allowNested: false });
+}
+
+function writeFileSafelyNoSymlink(baseDir, filename, bufferOrString, { fsync = false } = {}) {
+  const check = resolveContainedSessionFile(baseDir, filename);
+  if (!check.ok) {
+    const err = new Error(check.error);
+    err.status = check.status;
+    err.code = check.code;
+    throw err;
+  }
+  const targetPath = check.targetPath;
+  // Double-check target itself is not a symlink (even dangling)
+  try {
+    const st = fs.lstatSync(targetPath);
+    if (st.isSymbolicLink() || st.isDirectory()) {
+      const err = new Error('Refusing to overwrite symlink or directory inside storage root.');
+      err.status = 403;
+      err.code = 'SYMLINK_FORBIDDEN';
+      throw err;
+    }
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+
+  const dataBuf = Buffer.isBuffer(bufferOrString) ? bufferOrString : Buffer.from(String(bufferOrString), 'utf8');
+  const openFlags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0);
+  const fd = fs.openSync(targetPath, openFlags, 0o600);
+  try {
+    fs.writeSync(fd, dataBuf, 0, dataBuf.length, 0);
+    if (fsync) fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return { targetPath, size: dataBuf.length };
+}
+
+function parseCookies(req) {
+  const out = {};
+  const raw = req?.headers?.cookie;
+  if (!raw || typeof raw !== 'string') return out;
+  raw.split(';').forEach(part => {
+    const idx = part.indexOf('=');
+    if (idx <= 0) return;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) {
+      try { out[k] = decodeURIComponent(v); } catch (e) { out[k] = v; }
+    }
+  });
+  return out;
+}
+
+function setCustomerSessionCookie(req, res, sessionToken) {
+  if (!sessionToken || !res) return;
+  const isHttps = Boolean(req?.secure || String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim() === 'https');
+  const attrs = [
+    `vshow_session=${encodeURIComponent(sessionToken)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${30 * 24 * 60 * 60}`
+  ];
+  if (isHttps) attrs.push('Secure');
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function clearCustomerSessionCookie(req, res) {
+  if (!res) return;
+  const isHttps = Boolean(req?.secure || String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim() === 'https');
+  const attrs = [
+    'vshow_session=',
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0'
+  ];
+  if (isHttps) attrs.push('Secure');
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function isProjectPubliclyPublished(project) {
+  if (!project) return false;
+  if (project.publishStatus === 'UNPUBLISHED' || project.publishStatus === 'REVOKED' || project.publishStatus === 'ARCHIVED') {
+    return false;
+  }
+  return Boolean(project.publishStatus === 'PUBLISHED' || project.isPublished === true);
+}
+
+function isUnownedPublicDemoProject(project) {
+  return Boolean(project && project.id === 'prj-free-b0c6f3ea' && !project.accountId);
+}
+
 /**
- * Centralized server-side path resolver for Guided Capture (C12.9-P2R5).
- * Resolves all session directories under the durable persistent volume.
+ * Centralized server-side path resolver for Guided Capture (C12.9-P2R5 + Round 123 V6 strict containment).
+ * Strictly rejects malformed session IDs or symlink escapes before any filesystem I/O.
  */
 function getGuidedCaptureStoragePaths(captureSessionId) {
-  if (!captureSessionId || typeof captureSessionId !== 'string') {
-    throw new Error('captureSessionId must be a non-empty string');
+  const idCheck = assertSafeResourceId(captureSessionId, 'captureSessionId');
+  if (!idCheck.ok) {
+    const err = new Error(idCheck.error);
+    err.status = 400;
+    err.code = 'INVALID_CAPTURE_SESSION_ID';
+    throw err;
   }
-  const cleanSessionId = captureSessionId.replace(/[^a-zA-Z0-9_-]/g, '');
-  const sessionRoot = path.join(GUIDED_CAPTURE_STORAGE_ROOT, cleanSessionId);
+  const cleanSessionId = idCheck.id;
+  const sessionCheck = resolveContainedChildPath(GUIDED_CAPTURE_STORAGE_ROOT, cleanSessionId, { allowNested: false });
+  if (!sessionCheck.ok) {
+    const err = new Error(sessionCheck.error);
+    err.status = sessionCheck.status;
+    err.code = sessionCheck.code;
+    throw err;
+  }
+  const sessionRoot = sessionCheck.targetPath;
   const candidateDir = path.join(sessionRoot, 'candidates');
   const canonicalDir = path.join(sessionRoot, 'canonical');
   const metadataFile = path.join(sessionRoot, 'metadata.json');
@@ -754,9 +964,230 @@ app.use((err, req, res, next) => {
   next(err);
 });
 
-// Static File Routes
-app.use('/uploads', express.static(UPLOADS_DIR));
-app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));
+// Round 123 V6: Authenticated & Policy-Enforcing /uploads Asset Delivery (Byte-Level Isolation)
+// Separates private/draft/capture/unpublished/revoked assets from intentionally published & public demo assets.
+function collectProjectPublicUploadUrls(project, dataSnapshot) {
+  const urls = new Set();
+  const addUrl = (u) => {
+    if (typeof u !== 'string') return;
+    const clean = u.split('?')[0].split('#')[0].trim();
+    if (clean.startsWith('/uploads/')) urls.add(clean);
+  };
+  if (!project) return urls;
+  addUrl(project.photoUrl);
+  addUrl(project.activePanoramaAssetUrl);
+  addUrl(project.logo?.url || (typeof project.logo === 'string' ? project.logo : null));
+  if (project.sourceAsset) {
+    addUrl(project.sourceAsset.originalUrl);
+    addUrl(project.sourceAsset.previewUrl);
+    addUrl(project.sourceAsset.processedUrl);
+  }
+  (project.views || []).forEach(v => {
+    addUrl(v?.previewUrl);
+    addUrl(v?.highResUrl);
+    addUrl(v?.url);
+  });
+  (project.products || []).forEach(p => {
+    if (p && p.status !== 'DELETED') {
+      addUrl(p.imageUrl);
+      addUrl(p.modelUrl);
+    }
+  });
+  (project.panoramaVersions || []).forEach(v => {
+    if (!project.activePanoramaVersionId || v?.id === project.activePanoramaVersionId || v?.versionId === project.activePanoramaVersionId) {
+      addUrl(v?.stitchedPanoramaUrl);
+      addUrl(v?.activeBackgroundUrl);
+      addUrl(v?.textureUrl);
+    }
+  });
+  (project.spatialBoothVersions || []).forEach(v => {
+    if (!project.activeSpatialVersionId || v?.id === project.activeSpatialVersionId || v?.versionId === project.activeSpatialVersionId) {
+      addUrl(v?.stitchedPanoramaUrl);
+      addUrl(v?.masterUrl);
+      addUrl(v?.activeBackgroundUrl);
+      addUrl(v?.textureUrl);
+    }
+  });
+  if (project.activeTourId && dataSnapshot) {
+    const activeTour = (dataSnapshot.tours || []).find(t => t.id === project.activeTourId && t.projectId === project.id && t.status === 'ACTIVE');
+    if (activeTour) {
+      (dataSnapshot.viewpoints || [])
+        .filter(vp => vp.tourId === activeTour.id)
+        .forEach(vp => {
+          addUrl(vp?.panoramaUrl);
+          addUrl(vp?.panorama?.url);
+          addUrl(vp?.panorama?.previewUrl);
+        });
+    }
+  }
+  return urls;
+}
+
+function resolveUploadAssetOwnershipAndPolicy(normRelPath) {
+  const uploadUrl = '/uploads/' + normRelPath;
+  const data = db.read();
+  const assetMeta = (data.uploadAssets && data.uploadAssets[normRelPath]) || null;
+  const owningProjectIds = new Set();
+  if (assetMeta && assetMeta.projectId) {
+    owningProjectIds.add(assetMeta.projectId);
+  }
+
+  const checkUrlMatch = (u) => typeof u === 'string' && u.split('?')[0].split('#')[0].trim() === uploadUrl;
+
+  for (const proj of (data.projects || [])) {
+    const pubUrls = collectProjectPublicUploadUrls(proj, data);
+    if (pubUrls.has(uploadUrl)) {
+      owningProjectIds.add(proj.id);
+      continue;
+    }
+    const inVersions =
+      (proj.panoramaVersions || []).some(v => checkUrlMatch(v?.stitchedPanoramaUrl) || checkUrlMatch(v?.activeBackgroundUrl) || checkUrlMatch(v?.textureUrl)) ||
+      (proj.spatialBoothVersions || []).some(v => checkUrlMatch(v?.stitchedPanoramaUrl) || checkUrlMatch(v?.masterUrl) || checkUrlMatch(v?.activeBackgroundUrl) || checkUrlMatch(v?.textureUrl));
+    if (inVersions) owningProjectIds.add(proj.id);
+  }
+
+  for (const cand of (data.spatialCandidates || [])) {
+    const candUrls = [
+      cand?.stitchedPanoramaUrl,
+      cand?.masterUrl,
+      cand?.previewUrl,
+      cand?.activeBackgroundUrl,
+      cand?.provenancePanoramaUrl,
+      cand?.derivatives?.standard4k?.url,
+      cand?.derivatives?.desktop8k?.url,
+      cand?.derivatives?.mobile2k?.url
+    ];
+    if (candUrls.some(checkUrlMatch) && cand.projectId) {
+      owningProjectIds.add(cand.projectId);
+    }
+  }
+
+  for (const job of (data.panoramaJobs || [])) {
+    const c = job?.candidate;
+    if (c && [c.stitchedPanoramaUrl, c.masterUrl, c.previewUrl, c.provenancePanoramaUrl].some(checkUrlMatch) && job.projectId) {
+      owningProjectIds.add(job.projectId);
+    }
+  }
+
+  for (const vp of (data.viewpoints || [])) {
+    if ([vp?.panoramaUrl, vp?.panorama?.url, vp?.panorama?.previewUrl].some(checkUrlMatch)) {
+      const tour = (data.tours || []).find(t => t.id === vp.tourId);
+      if (tour && tour.projectId) owningProjectIds.add(tour.projectId);
+    }
+  }
+
+  const owningProjects = (data.projects || []).filter(p => owningProjectIds.has(p.id));
+  let isPubliclyReadable = false;
+  if (!assetMeta?.revoked) {
+    for (const proj of owningProjects) {
+      if (isUnownedPublicDemoProject(proj)) {
+        isPubliclyReadable = true;
+        break;
+      }
+      if (isProjectPubliclyPublished(proj)) {
+        const publishedUrls = collectProjectPublicUploadUrls(proj, data);
+        if (publishedUrls.has(uploadUrl)) {
+          isPubliclyReadable = true;
+          break;
+        }
+      }
+    }
+  }
+
+  return {
+    uploadUrl,
+    assetMeta,
+    owningProjects,
+    isPubliclyReadable
+  };
+}
+
+function serveGuardedUploadAsset(req, res) {
+  try {
+    let rawRel = req.params[0] || '';
+    try { rawRel = decodeURIComponent(rawRel); } catch (e) {
+      return res.status(400).json({ error: 'INVALID_ASSET_PATH' });
+    }
+    const primaryCheck = resolveContainedChildPath(UPLOADS_DIR, rawRel, { allowNested: true });
+    if (!primaryCheck.ok) {
+      return res.status(primaryCheck.status).json({ error: primaryCheck.error, code: primaryCheck.code });
+    }
+    const normRel = primaryCheck.relPath;
+    let resolvedFile = null;
+    try {
+      if (fs.existsSync(primaryCheck.targetPath) && fs.lstatSync(primaryCheck.targetPath).isFile()) {
+        resolvedFile = primaryCheck.targetPath;
+      }
+    } catch (e) {}
+
+    if (!resolvedFile) {
+      const legacyUploadsRoot = path.join(__dirname, '..', 'uploads');
+      const legacyCheck = resolveContainedChildPath(legacyUploadsRoot, normRel, { allowNested: true });
+      if (legacyCheck.ok) {
+        try {
+          if (fs.existsSync(legacyCheck.targetPath) && fs.lstatSync(legacyCheck.targetPath).isFile()) {
+            resolvedFile = legacyCheck.targetPath;
+          }
+        } catch (e) {}
+      }
+    }
+
+    const policy = resolveUploadAssetOwnershipAndPolicy(normRel);
+    if (policy.isPubliclyReadable) {
+      if (!resolvedFile) return res.status(404).json({ error: 'Asset not found' });
+      res.setHeader('Cache-Control', 'public, max-age=60');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.sendFile(resolvedFile);
+    }
+
+    // Non-public asset: strictly enforce authenticated owner or verified internal QA (fail closed)
+    res.removeHeader('Access-Control-Allow-Origin');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Vary', 'Authorization, Cookie');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    const qaAuth = verifyInternalQaSecretOrSession(req);
+    let authorized = qaAuth.ok;
+
+    if (!authorized && policy.owningProjects.length > 0) {
+      for (const proj of policy.owningProjects) {
+        const access = verifyProjectMutationAccess(req, proj);
+        if (access.ok) {
+          authorized = true;
+          break;
+        }
+      }
+    }
+
+    if (!authorized) {
+      // Distinguish missing credentials (401) vs foreign/invalid credentials (403)
+      const hasAnyCreds = Boolean(
+        extractAuthToken(req) ||
+        req.headers['x-preview-qa-secret'] ||
+        req.headers['x-worker-key'] ||
+        optionalCustomerAuth(req)
+      );
+      if (!resolvedFile && policy.owningProjects.length === 0 && !policy.assetMeta) {
+        return res.status(hasAnyCreds ? 404 : 401).json({ error: hasAnyCreds ? 'Asset not found' : 'Unauthorized: authentication required for private assets.' });
+      }
+      if (!hasAnyCreds) {
+        return res.status(401).json({ error: 'Unauthorized: authentication required to access private booth assets.', code: 'PRIVATE_ASSET_AUTH_REQUIRED' });
+      }
+      return res.status(403).json({ error: 'Forbidden: you do not have permission to access this private booth asset.', code: 'PRIVATE_ASSET_FORBIDDEN' });
+    }
+
+    if (!resolvedFile) {
+      return res.status(404).json({ error: 'Asset not found' });
+    }
+    return res.sendFile(resolvedFile);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+app.get('/uploads/*', serveGuardedUploadAsset);
+app.head('/uploads/*', serveGuardedUploadAsset);
 
 // Helper to obtain exact deployment commit SHA
 function getGitCommitSha() {
@@ -940,7 +1371,7 @@ app.use('/assets', (req, res, next) => {
     return res.end(buf);
   }
 
-  // 2. Fallback to filesystem lookup
+  // 2. Fallback to filesystem lookup (Round 123 V6: strict containment + no symlink escape)
   const searchDirs = [
     path.join(__dirname, '..', 'client', 'assets'),
     path.join(__dirname, '..', 'assets'),
@@ -950,10 +1381,13 @@ app.use('/assets', (req, res, next) => {
   ];
 
   for (const dir of searchDirs) {
-    const full = path.join(dir, rel);
-    if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-      return res.sendFile(full);
-    }
+    const check = resolveContainedChildPath(dir, rel, { allowNested: true });
+    if (!check.ok) continue;
+    try {
+      if (fs.existsSync(check.targetPath) && fs.lstatSync(check.targetPath).isFile()) {
+        return res.sendFile(check.targetPath);
+      }
+    } catch (e) {}
   }
   next();
 });
@@ -975,11 +1409,14 @@ app.get(['/assets/demo/*', '*.mp4'], (req, res, next) => {
 
   let filePath = null;
   for (const dir of searchDirs) {
-    const full = path.join(dir, rel);
-    if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-      filePath = full;
-      break;
-    }
+    const check = resolveContainedChildPath(dir, rel, { allowNested: true });
+    if (!check.ok) continue;
+    try {
+      if (fs.existsSync(check.targetPath) && fs.lstatSync(check.targetPath).isFile()) {
+        filePath = check.targetPath;
+        break;
+      }
+    } catch (e) {}
   }
 
   if (!filePath) {
@@ -1021,6 +1458,8 @@ app.get(['/assets/demo/*', '*.mp4'], (req, res, next) => {
 
 
 app.get('/api/debug/test-asset', (req, res) => {
+  const qaAuth = verifyInternalQaSecretOrSession(req);
+  if (!qaAuth.ok) return res.status(qaAuth.status).json({ error: qaAuth.error });
   const rel = (req.query.path || '').replace(/^[/\\]+/, '');
   const searchDirs = [
     path.join(__dirname, '..', 'client', 'assets'),
@@ -1030,18 +1469,21 @@ app.get('/api/debug/test-asset', (req, res) => {
     path.join(process.cwd(), 'app_build', 'client', 'assets')
   ];
   const checks = searchDirs.map(d => {
-    const full = path.join(d, rel);
+    const check = resolveContainedChildPath(d, rel, { allowNested: true });
+    if (!check.ok) return { dir: d, blocked: true, code: check.code };
     return {
       dir: d,
-      fullPath: full,
-      exists: fs.existsSync(full),
-      isFile: fs.existsSync(full) ? fs.statSync(full).isFile() : false
+      fullPath: check.targetPath,
+      exists: fs.existsSync(check.targetPath),
+      isFile: fs.existsSync(check.targetPath) ? fs.lstatSync(check.targetPath).isFile() : false
     };
   });
   res.json({ rel, checks });
 });
 
 app.get('/api/debug/assets-scan', (req, res) => {
+  const qaAuth = verifyInternalQaSecretOrSession(req);
+  if (!qaAuth.ok) return res.status(qaAuth.status).json({ error: qaAuth.error });
   const scan = (d) => {
     if (!fs.existsSync(d)) return ['NOT_EXISTS: ' + d];
     try {
@@ -1059,6 +1501,8 @@ app.get('/api/debug/assets-scan', (req, res) => {
 });
 
 app.get('/api/debug/video-assets', (req, res) => {
+  const qaAuth = verifyInternalQaSecretOrSession(req);
+  if (!qaAuth.ok) return res.status(qaAuth.status).json({ error: qaAuth.error });
   const root = path.resolve(__dirname, '..');
   const clientDir = path.resolve(__dirname, '..', 'client');
   const scan = (dir) => {
@@ -1083,10 +1527,28 @@ app.get(['/', '/index.html'], (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'client', 'index.html'));
 });
 
-app.use('/assets', express.static(path.join(__dirname, '..', 'client', 'assets')));
-app.use('/assets', express.static(path.join(__dirname, '..', 'assets')));
-app.use(express.static(path.join(__dirname, '..', 'client')));
-app.use(express.static(path.join(__dirname, '..')));
+// Round 123 V6: Strict Allowlisted Static Client Serving (Removes broad parent root exposure)
+const CLIENT_STATIC_ROOT = path.resolve(__dirname, '..', 'client');
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/') || req.path === '/uploads') return next();
+  let decodedPath = req.path;
+  try { decodedPath = decodeURIComponent(req.path); } catch (e) {
+    return res.status(400).end();
+  }
+  const rel = decodedPath.replace(/^\/+/, '');
+  if (!rel) return next();
+  const ext = path.extname(rel).toLowerCase();
+  if (!ALLOWED_PUBLIC_CLIENT_EXTENSIONS.has(ext)) return next();
+  const check = resolveContainedChildPath(CLIENT_STATIC_ROOT, rel, { allowNested: true });
+  if (!check.ok) return next();
+  try {
+    if (fs.existsSync(check.targetPath) && fs.lstatSync(check.targetPath).isFile()) {
+      return res.sendFile(check.targetPath);
+    }
+  } catch (e) {}
+  next();
+});
 
 // --- 1. Healthcheck (Canonical: /health, Alias: /api/health) & Public Plan Endpoints ---
 const healthHandler = (req, res) => {
@@ -3408,6 +3870,7 @@ app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) =>
       customerEmail: project.customerEmail,
       customerToken: customerSessionInfo?.token || null,
       accountId: customerSessionInfo?.accountId || null,
+      claimToken: !project.accountId ? (project._issuedClaimToken || null) : null,
       experienceType: 'PHOTO_IMMERSIVE',
       coordinateSystem: 'NORMALIZED_2D',
       environment: project.environment,
@@ -3543,7 +4006,7 @@ app.post('/api/free-funnel/projects/:id/convert-plan', async (req, res) => {
   }
 });
 
-// 6. Get Free Preview Project Manifest (Round 123 V5: enforces ownership for private drafts & sanitizes public reads)
+// 6. Get Free Preview Project Manifest (Round 123 V6: explicit allowlist for public/demo reads, fail-closed for private/unpublished drafts)
 app.get('/api/free-funnel/projects/:id', async (req, res) => {
   try {
     const project = (db.read().projects || []).find(p => p.id === req.params.id);
@@ -3552,9 +4015,7 @@ app.get('/api/free-funnel/projects/:id', async (req, res) => {
     if (access.ok) {
       return res.json({ success: true, project });
     }
-    const isPubliclyPublished = Boolean(project.isPublished === true || project.publishStatus === 'PUBLISHED');
-    const isUnownedPublicDemo = !project.accountId && project.id === 'prj-free-b0c6f3ea';
-    if (isPubliclyPublished || isUnownedPublicDemo) {
+    if (isProjectPubliclyPublished(project) || isUnownedPublicDemoProject(project)) {
       return res.json({ success: true, project: sanitizePublicProject(project) });
     }
     return res.status(access.status).json({ error: access.error });
@@ -3575,14 +4036,27 @@ app.post('/api/internal/dev/free-funnel/reset', async (req, res) => {
   }
 });
 
-// 8. C09 Anonymous Free Project Account Claim
-app.post('/api/free-funnel/projects/:id/claim-account', async (req, res) => {
+// 8. C09 Free Project Account Claim (Round 123 V6: requires verified authenticated identity + ownership or single-use claim proof)
+app.post('/api/free-funnel/projects/:id/claim-account', createRateLimiter(30, 60000), async (req, res) => {
   try {
-    const { email, name, organizationId } = req.body;
-    if (!email || !email.includes('@')) {
-      return res.status(400).json({ error: 'INVALID_EMAIL', message: 'Valid email is required to claim booth.' });
+    const auth = optionalCustomerAuth(req);
+    if (!auth || !auth.account) {
+      return res.status(401).json({ error: 'Unauthorized: verified customer session required to claim booth.', code: 'UNAUTHORIZED' });
     }
-    const result = await db.claimFreePreviewProject(req.params.id, { email, name, organizationId });
+    if (auth.account.emailVerified !== true || auth.account.status !== 'ACTIVE') {
+      return res.status(403).json({ error: 'Forbidden: verified active account required to claim booth.', code: 'EMAIL_NOT_VERIFIED' });
+    }
+    const body = req.body || {};
+    const claimToken = body.claimToken || req.headers['x-claim-proof'] || null;
+    const editToken = req.headers['x-booth-edit-token'] || null;
+    const result = await db.claimFreePreviewProject(req.params.id, {
+      account: auth.account,
+      email: body.email || auth.account.emailNormalized,
+      name: body.name || null,
+      organizationId: body.organizationId || null,
+      claimToken,
+      editToken
+    });
     res.json({
       success: true,
       message: 'Booth successfully claimed and linked to exhibitor account.',
@@ -3590,7 +4064,7 @@ app.post('/api/free-funnel/projects/:id/claim-account', async (req, res) => {
       org: result.org
     });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(err.status || 400).json({ error: err.message, code: err.code || 'CLAIM_FAILED' });
   }
 });
 
@@ -6622,10 +7096,12 @@ app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'client', 'index.html'), { headers: { 'Cache-Control': 'no-cache' } });
 });
 
-// Video Streaming 206 Partial Content Middleware
+// Video Streaming 206 Partial Content Middleware (Round 123 V6: strict containment inside client/assets)
 app.get('/assets/demo/:service/*.mp4', (req, res, next) => {
-  const filePath = path.join(__dirname, '..', 'client', req.path);
-  if (!fs.existsSync(filePath)) return next();
+  const check = resolveContainedChildPath(CLIENT_STATIC_ROOT, req.path.replace(/^\/+/, ''), { allowNested: true });
+  if (!check.ok) return res.status(check.status).json({ error: check.error, code: check.code });
+  const filePath = check.targetPath;
+  if (!fs.existsSync(filePath) || !fs.lstatSync(filePath).isFile()) return next();
 
   const stat = fs.statSync(filePath);
   const fileSize = stat.size;
@@ -6789,10 +7265,12 @@ app.patch('/api/internal/consultations/:id/status', (req, res) => {
   }
 });
 
-// Video Streaming 206 Partial Content Middleware
+// Video Streaming 206 Partial Content Middleware (Round 123 V6: strict containment inside client/assets)
 app.get('/assets/demo/:service/*.mp4', (req, res, next) => {
-  const filePath = path.join(__dirname, '..', 'client', req.path);
-  if (!fs.existsSync(filePath)) return next();
+  const check = resolveContainedChildPath(CLIENT_STATIC_ROOT, req.path.replace(/^\/+/, ''), { allowNested: true });
+  if (!check.ok) return res.status(check.status).json({ error: check.error, code: check.code });
+  const filePath = check.targetPath;
+  if (!fs.existsSync(filePath) || !fs.lstatSync(filePath).isFile()) return next();
 
   const stat = fs.statSync(filePath);
   const fileSize = stat.size;
@@ -7022,8 +7500,10 @@ app.get('/api/booth-mastering/v4/jobs/:id/diagnostic', (req, res) => {
 // ============================================================
 
 function extractAuthToken(req) {
+  const cookies = parseCookies(req);
   return req.headers['x-booth-edit-token'] || 
          req.headers['authorization']?.replace(/^Bearer\s+/i, '') || 
+         cookies.vshow_session ||
          req.query.token || 
          req.body?.token;
 }
@@ -7070,16 +7550,123 @@ function verifyInternalQaSecretOrSession(req) {
   return { ok: false, status: 403, error: 'Forbidden: invalid internal QA credentials.' };
 }
 
+// Round 123 V6: Explicit Public-Field Allowlist (Replaces shallow denylist)
 function sanitizePublicProject(project) {
   if (!project) return null;
-  const pub = { ...project };
-  delete pub.editToken;
-  delete pub.ownerToken;
-  delete pub.contactEmail;
-  delete pub.customerEmail;
-  delete pub.email;
-  delete pub.accountId;
-  return pub;
+  const allowPublicSourceAsset = project.sourceAsset ? {
+    originalUrl: project.sourceAsset.originalUrl || null,
+    previewUrl: project.sourceAsset.previewUrl || null,
+    processedUrl: project.sourceAsset.processedUrl || null
+  } : undefined;
+  const allowPublicViews = Array.isArray(project.views)
+    ? project.views.map(v => ({
+        viewId: v.viewId || null,
+        name: v.name || null,
+        previewUrl: v.previewUrl || null,
+        highResUrl: v.highResUrl || null,
+        coordinateSystem: v.coordinateSystem || 'NORMALIZED_2D'
+      }))
+    : undefined;
+  const allowPublicProducts = Array.isArray(project.products)
+    ? project.products
+        .filter(p => p && p.status !== 'DELETED')
+        .map(p => ({
+          id: p.id,
+          slotIndex: p.slotIndex,
+          name: p.name || '',
+          imageUrl: p.imageUrl || '',
+          description: p.description || '',
+          specifications: p.specifications || '',
+          price: p.price !== undefined ? p.price : undefined,
+          currency: p.currency !== undefined ? p.currency : undefined,
+          category: p.category !== undefined ? p.category : undefined,
+          modelUrl: p.modelUrl !== undefined ? p.modelUrl : undefined,
+          status: p.status || 'ACTIVE',
+          completionPct: p.completionPct
+        }))
+    : [];
+  const allowPublicPinpoints = Array.isArray(project.pinpoints)
+    ? project.pinpoints.map(pin => ({
+        id: pin.id,
+        slotIndex: pin.slotIndex,
+        productId: pin.productId || null,
+        productName: pin.productName || '',
+        isBlank: Boolean(pin.isBlank),
+        u: pin.u,
+        v: pin.v,
+        yaw: pin.yaw,
+        pitch: pin.pitch,
+        coordinateSystem: pin.coordinateSystem || 'NORMALIZED_2D',
+        label: pin.label || '',
+        status: pin.status || 'ACTIVE'
+      }))
+    : [];
+  const allowPublicPanoVersions = Array.isArray(project.panoramaVersions)
+    ? project.panoramaVersions
+        .filter(v => !project.activePanoramaVersionId || v.id === project.activePanoramaVersionId || v.versionId === project.activePanoramaVersionId)
+        .map(v => ({
+          id: v.id || v.versionId || null,
+          versionId: v.versionId || v.id || null,
+          stitchedPanoramaUrl: v.stitchedPanoramaUrl || null,
+          activeBackgroundUrl: v.activeBackgroundUrl || v.stitchedPanoramaUrl || null,
+          textureUrl: v.textureUrl || v.stitchedPanoramaUrl || null,
+          sourceType: v.sourceType || 'PANORAMIC_IMMERSIVE',
+          viewerMode: v.viewerMode || 'PANORAMIC_IMMERSIVE'
+        }))
+    : undefined;
+  const allowPublicSpatialVersions = Array.isArray(project.spatialBoothVersions)
+    ? project.spatialBoothVersions
+        .filter(v => !project.activeSpatialVersionId || v.id === project.activeSpatialVersionId || v.versionId === project.activeSpatialVersionId)
+        .map(v => ({
+          id: v.id || v.versionId || null,
+          versionId: v.versionId || v.id || null,
+          viewerMode: v.viewerMode || 'SPATIAL_IMMERSIVE',
+          stitchedPanoramaUrl: v.stitchedPanoramaUrl || null,
+          masterUrl: v.masterUrl || null,
+          activeBackgroundUrl: v.activeBackgroundUrl || null,
+          textureUrl: v.textureUrl || null,
+          horizontalCoverageDeg: v.horizontalCoverageDeg
+        }))
+    : undefined;
+  const allowBuyerActions = project.buyerActions ? {
+    enableRfq: Boolean(project.buyerActions.enableRfq),
+    enableSample: Boolean(project.buyerActions.enableSample),
+    enableMeeting: Boolean(project.buyerActions.enableMeeting),
+    showWebsite: Boolean(project.buyerActions.showWebsite),
+    showContact: Boolean(project.buyerActions.showContact)
+  } : undefined;
+
+  return {
+    id: project.id,
+    name: project.name || null,
+    businessName: project.businessName || null,
+    brandName: project.brandName || project.businessName || null,
+    description: project.description || '',
+    website: project.buyerActions?.showWebsite !== false ? (project.website || '') : '',
+    location: project.location || '',
+    logo: project.logo ? (typeof project.logo === 'string' ? project.logo : { url: project.logo.url || null, name: project.logo.name || null }) : null,
+    publicSlug: project.publicSlug || null,
+    publishStatus: project.publishStatus || (project.isPublished ? 'PUBLISHED' : 'DRAFT'),
+    isPublished: isProjectPubliclyPublished(project),
+    publishedAt: project.publishedAt || null,
+    experienceType: project.experienceType || 'PHOTO_IMMERSIVE',
+    viewerMode: project.viewerMode || null,
+    activeViewerMode: project.activeViewerMode || project.viewerMode || null,
+    activeTourId: project.activeTourId || null,
+    defaultViewpointId: project.defaultViewpointId || null,
+    activePanoramaVersionId: project.activePanoramaVersionId || null,
+    activePanoramaAssetUrl: project.activePanoramaAssetUrl || null,
+    activeSpatialVersionId: project.activeSpatialVersionId || null,
+    photoUrl: project.photoUrl || null,
+    boothReady: Boolean(project.boothReady),
+    buyerActions: allowBuyerActions,
+    sourceAsset: allowPublicSourceAsset,
+    views: allowPublicViews,
+    products: allowPublicProducts,
+    pinpoints: allowPublicPinpoints,
+    panoramaVersions: allowPublicPanoVersions,
+    spatialBoothVersions: allowPublicSpatialVersions
+  };
 }
 
 function sanitizePublicTourResponse(tour, viewpoints, connections) {
@@ -7148,13 +7735,21 @@ function verifyProjectMutationAccess(req, project) {
   return { ok: false, status: 401, error: 'Unauthorized: customer session or project authentication required.' };
 }
 
-// Round 123 V5: Server-Side Capture Session Ownership Binding (Project + Account + Demo Sandbox Isolation)
+// Round 123 V5/V6: Server-Side Capture Session Ownership Binding + Strict Path & Symlink Containment
 function assertCaptureSessionOwnership(captureSessionId, project, access, { allowCreate = false } = {}) {
-  if (!captureSessionId || typeof captureSessionId !== 'string' || !/^[a-zA-Z0-9_-]{3,128}$/.test(captureSessionId)) {
-    return { ok: false, status: 400, error: 'Invalid captureSessionId format.', code: 'INVALID_CAPTURE_SESSION_ID' };
+  const idCheck = assertSafeResourceId(captureSessionId, 'captureSessionId');
+  if (!idCheck.ok) {
+    return { ok: false, status: 400, error: idCheck.error, code: 'INVALID_CAPTURE_SESSION_ID' };
   }
-  const paths = getGuidedCaptureStoragePaths(captureSessionId);
-  const ownerFile = path.join(paths.sessionRoot, 'session_owner.json');
+  let paths;
+  try {
+    paths = getGuidedCaptureStoragePaths(idCheck.id);
+  } catch (pathErr) {
+    return { ok: false, status: pathErr.status || 400, error: pathErr.message, code: pathErr.code || 'PATH_CONTAINMENT_VIOLATION' };
+  }
+  const ownerFileCheck = resolveContainedSessionFile(paths.sessionRoot, 'session_owner.json');
+  if (!ownerFileCheck.ok) return ownerFileCheck;
+  const ownerFile = ownerFileCheck.targetPath;
   let owner = null;
 
   if (fs.existsSync(ownerFile)) {
@@ -9247,6 +9842,11 @@ function optionalCustomerAuth(req) {
     const verified = db.verifyCustomerSession(token);
     if (verified) return verified;
   }
+  const cookies = parseCookies(req);
+  if (cookies.vshow_session) {
+    const verified = db.verifyCustomerSession(cookies.vshow_session);
+    if (verified) return verified;
+  }
   const queryToken = req.query.customerToken || req.query.custToken;
   if (queryToken) {
     const verified = db.verifyCustomerSession(queryToken);
@@ -9462,6 +10062,7 @@ app.post('/api/customer/auth/verify-otp', createRateLimiter(30, 60000), async (r
       source: 'CUSTOMER_PORTAL'
     });
     const { sessionToken, session } = await db.createCustomerSession(account);
+    setCustomerSessionCookie(req, res, sessionToken);
     const safeAccount = { ...account };
     delete safeAccount.passwordHash;
     delete safeAccount.passwordSalt;
@@ -9561,6 +10162,7 @@ app.post('/api/customer/auth/register', createRateLimiter(30, 60000), async (req
     });
 
     const { sessionToken, session } = await db.createCustomerSession(account);
+    setCustomerSessionCookie(req, res, sessionToken);
     const safeAccount = { ...account };
     delete safeAccount.passwordHash;
     delete safeAccount.passwordSalt;
@@ -9598,6 +10200,7 @@ app.post('/api/customer/auth/login', createRateLimiter(60, 60000), async (req, r
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
     const { sessionToken, session } = await db.createCustomerSession(account);
+    setCustomerSessionCookie(req, res, sessionToken);
     const safeAccount = { ...account };
     delete safeAccount.passwordHash;
     delete safeAccount.passwordSalt;
@@ -9683,6 +10286,7 @@ app.post('/api/customer/auth/logout', requireCustomerAuth, async (req, res) => {
   try {
     const token = req.headers.authorization?.substring(7) || req.customerSession.token;
     await db.invalidateCustomerSession(token);
+    clearCustomerSessionCookie(req, res);
     res.json({ success: true, message: 'Signed out successfully.' });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -10691,10 +11295,14 @@ app.post('/api/projects/:id/panorama/start', express.json({ limit: '15mb' }), up
         } catch (e) {}
       }
 
-      // C12.9-P2R10: Production Adaptive Multi-Hop Stitch Input Manifest Support
-      // Decouple canonical capture keyframes (8-16) from panorama stitch frames (canonical + supplemental bridges)
-      const panoManifestPath = path.join(paths.sessionRoot, 'panorama_input_manifest.json');
-      let panoManifest = req.body?.panoramaInputManifest || req.body?.panoramaManifest || req.body?.stitchManifest || null;
+      // C12.9-P2R10 + Round 123 V6: Production Adaptive Multi-Hop Stitch Input Manifest Support with strict path containment
+      const panoManifestCheck = resolveContainedSessionFile(paths.sessionRoot, 'panorama_input_manifest.json');
+      if (!panoManifestCheck.ok) {
+        return res.status(panoManifestCheck.status).json({ ok: false, error: panoManifestCheck.error, code: panoManifestCheck.code });
+      }
+      const panoManifestPath = panoManifestCheck.targetPath;
+      const clientSuppliedManifest = req.body?.panoramaInputManifest || req.body?.panoramaManifest || req.body?.stitchManifest || null;
+      let panoManifest = clientSuppliedManifest;
       if (!panoManifest && fs.existsSync(panoManifestPath)) {
         try {
           panoManifest = JSON.parse(fs.readFileSync(panoManifestPath, 'utf8'));
@@ -10723,8 +11331,8 @@ app.post('/api/projects/:id/panorama/start', express.json({ limit: '15mb' }), up
             return 'python3';
           };
           const pythonExe = findPython();
-          console.log(`[P2R10] Auto-generating adaptive stitch manifest via stitch_aware_selector for session ${captureSessionId}...`);
-          execFileSync(pythonExe, [selectorScript, '--session-dir', paths.sessionRoot, '--output-dir', paths.sessionRoot, '--session-id', captureSessionId], {
+          console.log(`[P2R10] Auto-generating adaptive stitch manifest via stitch_aware_selector for session ${paths.cleanSessionId}...`);
+          execFileSync(pythonExe, [selectorScript, '--session-dir', paths.sessionRoot, '--output-dir', paths.sessionRoot, '--session-id', paths.cleanSessionId], {
             encoding: 'utf-8',
             timeout: 60000
           });
@@ -10736,48 +11344,81 @@ app.post('/api/projects/:id/panorama/start', express.json({ limit: '15mb' }), up
         }
       }
 
-      if (panoManifest && !fs.existsSync(panoManifestPath)) {
-        try {
-          fs.writeFileSync(panoManifestPath, JSON.stringify(panoManifest, null, 2), 'utf8');
-        } catch (e) {}
-      }
-
       if (panoManifest && Array.isArray(panoManifest.frames) && panoManifest.frames.length >= 2) {
-        // §2 FIX: Use authoritative manifest field names (canonicalFrameIds, supplementalBridgeFrameIds, visualGraphConnected)
-        console.log(`[P2R12] Using adaptive stitch manifest: ${panoManifest.frames.length} frames (canonical: ${(panoManifest.canonicalFrameIds || panoManifest.canonicalKeyframeIds || []).length}, bridges: ${(panoManifest.supplementalBridgeFrameIds || panoManifest.supplementalBridgeIds || []).length})`);
-        
-        panoManifest.frames.forEach((f, idx) => {
-          let fPath = null;
+        // Round 123 V6: Validate EVERY manifest frame ID & path strictly inside owned sessionRoot BEFORE filesystem I/O
+        const validatedManifestFrames = [];
+        for (let idx = 0; idx < panoManifest.frames.length; idx++) {
+          const f = panoManifest.frames[idx] || {};
           const candId = f.candidateId || f.id;
-          const directCandFile = path.join(paths.candidateDir, candId + '.jpg');
-          const directCanonFile = path.join(paths.canonicalDir, (f.id || candId) + '.jpg');
-          
-          if (f.file && fs.existsSync(f.file) && fs.statSync(f.file).size > 0) {
-            fPath = f.file;
-          } else if (fs.existsSync(directCandFile) && fs.statSync(directCandFile).size > 0) {
-            fPath = directCandFile;
-          } else if (fs.existsSync(directCanonFile) && fs.statSync(directCanonFile).size > 0) {
-            fPath = directCanonFile;
+          const kfId = f.id || candId;
+          const candIdCheck = assertSafeResourceId(candId, 'manifest.candidateId');
+          if (!candIdCheck.ok) {
+            return res.status(candIdCheck.status).json({ ok: false, error: candIdCheck.error, code: candIdCheck.code });
+          }
+          const kfIdCheck = assertSafeResourceId(kfId, 'manifest.frameId');
+          if (!kfIdCheck.ok) {
+            return res.status(kfIdCheck.status).json({ ok: false, error: kfIdCheck.error, code: kfIdCheck.code });
+          }
+
+          let fPath = null;
+          if (f.file !== undefined && f.file !== null && f.file !== '') {
+            if (typeof f.file !== 'string') {
+              return res.status(400).json({ ok: false, error: 'Invalid manifest file reference.', code: 'PATH_CONTAINMENT_VIOLATION' });
+            }
+            // Client-supplied manifests are NEVER allowed to supply raw arbitrary filesystem paths outside sessionRoot
+            const fileContainment = assertNoSymlinkInChain(paths.sessionRoot, path.isAbsolute(f.file) ? f.file : path.resolve(paths.sessionRoot, f.file));
+            if (!fileContainment.ok) {
+              return res.status(fileContainment.status).json({ ok: false, error: fileContainment.error, code: fileContainment.code });
+            }
+            if (fs.existsSync(fileContainment.targetPath) && fs.lstatSync(fileContainment.targetPath).isFile() && fs.statSync(fileContainment.targetPath).size > 0) {
+              fPath = fileContainment.targetPath;
+            } else if (clientSuppliedManifest) {
+              return res.status(400).json({ ok: false, error: 'Manifest file reference does not resolve to an owned session file.', code: 'PATH_CONTAINMENT_VIOLATION' });
+            }
+          }
+
+          if (!fPath) {
+            const directCandCheck = resolveContainedSessionFile(paths.candidateDir, candIdCheck.id + '.jpg');
+            if (!directCandCheck.ok) {
+              return res.status(directCandCheck.status).json({ ok: false, error: directCandCheck.error, code: directCandCheck.code });
+            }
+            const directCanonCheck = resolveContainedSessionFile(paths.canonicalDir, kfIdCheck.id + '.jpg');
+            if (!directCanonCheck.ok) {
+              return res.status(directCanonCheck.status).json({ ok: false, error: directCanonCheck.error, code: directCanonCheck.code });
+            }
+            if (fs.existsSync(directCandCheck.targetPath) && fs.lstatSync(directCandCheck.targetPath).isFile() && fs.statSync(directCandCheck.targetPath).size > 0) {
+              fPath = directCandCheck.targetPath;
+            } else if (fs.existsSync(directCanonCheck.targetPath) && fs.lstatSync(directCanonCheck.targetPath).isFile() && fs.statSync(directCanonCheck.targetPath).size > 0) {
+              fPath = directCanonCheck.targetPath;
+            }
           }
 
           if (fPath) {
-            sourceList.push({
+            validatedManifestFrames.push({
               path: fPath,
               originalFilename: path.basename(fPath),
               slot: 'SHOT_' + String(idx + 1).padStart(2, '0'),
               index: idx,
               estimatedYawDeg: f.estimatedYawDeg !== undefined ? f.estimatedYawDeg : 0,
-              candidateId: candId,
-              keyframeId: f.id,
+              candidateId: candIdCheck.id,
+              keyframeId: kfIdCheck.id,
               type: f.type || 'CANONICAL',
               size: fs.statSync(fPath).size
             });
           }
-        });
+        }
+
+        // Only persist sanitized manifest AFTER all entries passed strict validation & containment
+        if (panoManifest && !fs.existsSync(panoManifestPath) && validatedManifestFrames.length > 0) {
+          try {
+            writeFileSafelyNoSymlink(paths.sessionRoot, 'panorama_input_manifest.json', JSON.stringify(panoManifest, null, 2));
+          } catch (e) {}
+        }
+
+        console.log(`[P2R12] Using adaptive stitch manifest: ${validatedManifestFrames.length} frames (canonical: ${(panoManifest.canonicalFrameIds || panoManifest.canonicalKeyframeIds || []).length}, bridges: ${(panoManifest.supplementalBridgeFrameIds || panoManifest.supplementalBridgeIds || []).length})`);
+        sourceList.push(...validatedManifestFrames);
 
         // §2 FRAME-SCHEMA TRUTH LOCK: Read canonical field names from authoritative manifest.
-        // Manifest uses: canonicalFrameIds, supplementalBridgeFrameIds, visualGraphConnected.
-        // Legacy aliases (canonicalKeyframeIds, supplementalBridgeIds, fullRingConnected) are fallbacks only.
         req.body.panoramaStitchFrameIds = panoManifest.panoramaStitchFrameIds || panoManifest.frames.map(f => f.candidateId || f.id);
         req.body.canonicalFrameIds = panoManifest.canonicalFrameIds || panoManifest.canonicalKeyframeIds || [];
         req.body.supplementalBridgeFrameIds = panoManifest.supplementalBridgeFrameIds || panoManifest.supplementalBridgeIds || [];
@@ -10786,9 +11427,9 @@ app.post('/api/projects/:id/panorama/start', express.json({ limit: '15mb' }), up
 
       let canonicalList = req.body.keyframes || req.body.canonicalKeyframes;
       if (sourceList.length === 0 && (!canonicalList || !canonicalList.length)) {
-        const sessionKfJson = path.join(paths.sessionRoot, 'canonical_keyframes.json');
-        if (fs.existsSync(sessionKfJson)) {
-          try { canonicalList = JSON.parse(fs.readFileSync(sessionKfJson, 'utf8')); } catch (e) {}
+        const sessionKfCheck = resolveContainedSessionFile(paths.sessionRoot, 'canonical_keyframes.json');
+        if (sessionKfCheck.ok && fs.existsSync(sessionKfCheck.targetPath)) {
+          try { canonicalList = JSON.parse(fs.readFileSync(sessionKfCheck.targetPath, 'utf8')); } catch (e) {}
         }
       }
       if (sourceList.length === 0 && (!canonicalList || !canonicalList.length)) {
@@ -10812,37 +11453,67 @@ app.post('/api/projects/:id/panorama/start', express.json({ limit: '15mb' }), up
         }
       }
 
-      // Hardened Durable File Verification (C12.9-P2R5 Section 7 & 8)
+      // Hardened Durable File Verification (C12.9-P2R5 + Round 123 V6 strict ID & path containment)
       const missingFrames = [];
       const resolvedList = [];
 
       if (sourceList.length === 0 && canonicalList && canonicalList.length > 0) {
-        canonicalList.forEach((kf, idx) => {
+        // Validate ALL keyframeId / candidateId entries upfront BEFORE any disk I/O
+        for (let idx = 0; idx < canonicalList.length; idx++) {
+          const kf = canonicalList[idx] || {};
+          const kfName = kf.keyframeId || ('KF' + String(idx + 1).padStart(2, '0'));
+          const kfCheck = assertSafeResourceId(kfName, 'keyframeId');
+          if (!kfCheck.ok) {
+            return res.status(kfCheck.status).json({ ok: false, error: kfCheck.error, code: kfCheck.code });
+          }
+          if (kf.candidateId !== undefined && kf.candidateId !== null && kf.candidateId !== '') {
+            const cCheck = assertSafeResourceId(kf.candidateId, 'candidateId');
+            if (!cCheck.ok) {
+              return res.status(cCheck.status).json({ ok: false, error: cCheck.error, code: cCheck.code });
+            }
+          }
+        }
+
+        const legacySessionDir = path.resolve(DATA_DIR, 'guided_capture_keyframes', paths.cleanSessionId);
+        const legacyCandDir = path.resolve(legacySessionDir, 'candidates');
+
+        for (let idx = 0; idx < canonicalList.length; idx++) {
+          const kf = canonicalList[idx];
           let kfPath = null;
           const kfName = kf.keyframeId || ('KF' + String(idx + 1).padStart(2, '0'));
-          const directCanonFile = path.join(paths.canonicalDir, kfName + '.jpg');
-          // §3 INDEX_BASED_PHYSICAL_FRAME_FALLBACK_USED=false: candidateId MUST come from the keyframe
-          // object's own field. Index-based candidatePool.candidates[idx].candidateId is forbidden
-          // because pool order does not guarantee identity equality with the keyframe.
-          const candId = kf.candidateId || null;
-          const candFile = candId ? path.join(paths.candidateDir, candId + '.jpg') : null;
-          
-          // Legacy fallbacks for reading
-          const legacyCanonFile = path.resolve(DATA_DIR, 'guided_capture_keyframes', captureSessionId, kfName + '.jpg');
-          const legacyCandFile = candId ? path.resolve(DATA_DIR, 'guided_capture_keyframes', captureSessionId, 'candidates', candId + '.jpg') : null;
+          const directCanonCheck = resolveContainedSessionFile(paths.canonicalDir, kfName + '.jpg');
+          if (!directCanonCheck.ok) {
+            return res.status(directCanonCheck.status).json({ ok: false, error: directCanonCheck.error, code: directCanonCheck.code });
+          }
+          const directCanonFile = directCanonCheck.targetPath;
 
-          if (fs.existsSync(directCanonFile) && fs.statSync(directCanonFile).size > 0) {
+          const candId = kf.candidateId || null;
+          let candFile = null;
+          if (candId) {
+            const candCheck = resolveContainedSessionFile(paths.candidateDir, candId + '.jpg');
+            if (!candCheck.ok) {
+              return res.status(candCheck.status).json({ ok: false, error: candCheck.error, code: candCheck.code });
+            }
+            candFile = candCheck.targetPath;
+          }
+
+          const legacyCanonCheck = resolveContainedSessionFile(legacySessionDir, kfName + '.jpg');
+          const legacyCanonFile = legacyCanonCheck.ok ? legacyCanonCheck.targetPath : null;
+          const legacyCandCheck = candId ? resolveContainedSessionFile(legacyCandDir, candId + '.jpg') : { ok: false };
+          const legacyCandFile = legacyCandCheck.ok ? legacyCandCheck.targetPath : null;
+
+          if (fs.existsSync(directCanonFile) && fs.lstatSync(directCanonFile).isFile() && fs.statSync(directCanonFile).size > 0) {
             kfPath = directCanonFile;
-          } else if (candFile && fs.existsSync(candFile) && fs.statSync(candFile).size > 0) {
+          } else if (candFile && fs.existsSync(candFile) && fs.lstatSync(candFile).isFile() && fs.statSync(candFile).size > 0) {
             kfPath = candFile;
-          } else if (fs.existsSync(legacyCanonFile) && fs.statSync(legacyCanonFile).size > 0) {
+          } else if (legacyCanonFile && fs.existsSync(legacyCanonFile) && fs.lstatSync(legacyCanonFile).isFile() && fs.statSync(legacyCanonFile).size > 0) {
             kfPath = legacyCanonFile;
-          } else if (legacyCandFile && fs.existsSync(legacyCandFile) && fs.statSync(legacyCandFile).size > 0) {
+          } else if (legacyCandFile && fs.existsSync(legacyCandFile) && fs.lstatSync(legacyCandFile).isFile() && fs.statSync(legacyCandFile).size > 0) {
             kfPath = legacyCandFile;
           } else if (kf.dataUrl) {
             const base64Data = kf.dataUrl.replace(/^data:image\/[a-z]+;base64,/, '');
             const buf = Buffer.from(base64Data, 'base64');
-            fs.writeFileSync(directCanonFile, buf);
+            writeFileSafelyNoSymlink(paths.canonicalDir, kfName + '.jpg', buf);
             kfPath = directCanonFile;
           }
 
@@ -10869,7 +11540,7 @@ app.post('/api/projects/:id/panorama/start', express.json({ limit: '15mb' }), up
           } else {
             missingFrames.push({ index: idx + 1, keyframeId: kfName, candidateId: kf.candidateId, reason: 'FILE_NOT_FOUND' });
           }
-        });
+        }
 
         // If any canonical keyframe is missing from durable storage, reject immediately with HTTP 409
         if (missingFrames.length > 0) {
@@ -10889,22 +11560,26 @@ app.post('/api/projects/:id/panorama/start', express.json({ limit: '15mb' }), up
         sourceList.push(...resolvedList);
       }
 
-      // Fallback: If canonical keyframes were not saved as separate files, pull from candidates
+      // Fallback: If canonical keyframes were not saved as separate files, pull from candidates (with strict containment)
       if (sourceList.length < 2 && candidatePool && candidatePool.candidates && candidatePool.candidates.length >= 2) {
         const cands = candidatePool.candidates;
         const count = Math.min(12, Math.max(8, cands.length));
         const step = (cands.length - 1) / (count - 1);
         for (let i = 0; i < count; i++) {
           const c = cands[Math.round(i * step)];
-          const cPath = path.join(paths.candidateDir, c.candidateId + '.jpg');
-          if (fs.existsSync(cPath) && fs.statSync(cPath).size > 0) {
+          const cidCheck = assertSafeResourceId(c?.candidateId, 'candidateId');
+          if (!cidCheck.ok) continue;
+          const cPathCheck = resolveContainedSessionFile(paths.candidateDir, cidCheck.id + '.jpg');
+          if (!cPathCheck.ok) continue;
+          const cPath = cPathCheck.targetPath;
+          if (fs.existsSync(cPath) && fs.lstatSync(cPath).isFile() && fs.statSync(cPath).size > 0) {
             sourceList.push({
               path: cPath,
               originalFilename: path.basename(cPath),
               slot: 'SHOT_' + String(i + 1).padStart(2, '0'),
               index: i,
               estimatedYawDeg: c.estimatedYawDeg,
-              candidateId: c.candidateId,
+              candidateId: cidCheck.id,
               size: fs.statSync(cPath).size
             });
           }
@@ -11070,7 +11745,25 @@ app.post('/api/projects/:id/panorama/start', express.json({ limit: '15mb' }), up
           currentStage: 'SAVING',
           stageLabel: 'Saving panorama candidate & derivatives'
         });
+        candidate.jobId = jobId;
+        candidate.projectId = projectId;
         await db.saveSpatialBoothCandidate(projectId, candidate);
+        // Round 123 V6: Register all generated panorama /uploads/ files with owning project for byte-level access isolation
+        const generatedUploadUrls = [
+          candidate.stitchedPanoramaUrl,
+          candidate.masterUrl,
+          candidate.previewUrl,
+          candidate.activeBackgroundUrl,
+          candidate.provenancePanoramaUrl,
+          candidate.derivatives?.standard4k?.url,
+          candidate.derivatives?.desktop8k?.url,
+          candidate.derivatives?.mobile2k?.url
+        ].filter(u => typeof u === 'string' && u.startsWith('/uploads/'));
+        for (const u of generatedUploadUrls) {
+          try {
+            await db.registerUploadAsset(u, { projectId, accountId: project.accountId || account?.id || null, kind: 'PANORAMA_OUTPUT' });
+          } catch (regErr) {}
+        }
 
         // Stage: VALIDATING (97%)
         await db.updatePanoramaJob(jobId, {
@@ -11411,7 +12104,7 @@ app.get('/api/projects/:id/tour', async (req, res) => {
     if (!project) return res.status(404).json({ ok: false, error: 'Project not found' });
 
     const access = verifyProjectMutationAccess(req, project);
-    const isPubliclyPublished = Boolean(project.isPublished === true || project.publishStatus === 'PUBLISHED');
+    const isPubliclyPublished = isProjectPubliclyPublished(project);
 
     if (!access.ok) {
       if (!isPubliclyPublished) {
@@ -11523,34 +12216,122 @@ app.post('/api/projects/:id/tour/apply', async (req, res) => {
       return res.status(403).json({ ok: false, error: 'Forbidden: tour belongs to another project.' });
     }
 
-    // Validate optional panorama metadata references belong to THIS project
+    // Round 123 V6: Server-authoritative panorama identity & mutual job<->candidate association (zero client URL/version fallback)
     let panoMeta = null;
-    if (req.body?.panoramaCandidateId || req.body?.panoramaJobId) {
-      let verifiedUrl = req.body?.stitchedPanoramaUrl || null;
-      let verifiedJobId = null;
-      let verifiedCandId = null;
-      if (req.body?.panoramaJobId) {
-        const job = db.getPanoramaJobById(req.body.panoramaJobId);
-        if (!job || job.projectId !== projectId) {
-          return res.status(403).json({ ok: false, error: 'Forbidden: referenced panorama job does not belong to this project.' });
-        }
-        verifiedJobId = job.jobId;
-        verifiedCandId = job.candidateId || job.candidate?.candidateId || verifiedCandId;
-        verifiedUrl = job.candidate?.stitchedPanoramaUrl || job.candidate?.masterUrl || verifiedUrl;
+    const reqJobId = req.body?.panoramaJobId || null;
+    const reqCandId = req.body?.panoramaCandidateId || null;
+    const reqVersionId = req.body?.panoramaVersionId || null;
+    const reqAssetUrl = req.body?.stitchedPanoramaUrl || null;
+    const anyPanoRefSupplied = Boolean(reqJobId || reqCandId || reqVersionId || reqAssetUrl);
+
+    if (anyPanoRefSupplied) {
+      if (!reqJobId && !reqCandId) {
+        return res.status(400).json({
+          ok: false,
+          code: 'PANORAMA_REFERENCE_REQUIRED',
+          error: 'Bad Request: server-owned panoramaJobId or panoramaCandidateId is required; client URL/version overrides are not accepted.'
+        });
       }
-      if (req.body?.panoramaCandidateId) {
-        const cand = db.getSpatialBoothCandidate(req.body.panoramaCandidateId);
-        if (!cand || cand.projectId !== projectId) {
-          return res.status(403).json({ ok: false, error: 'Forbidden: referenced panorama candidate does not belong to this project.' });
+
+      let job = null;
+      let cand = null;
+
+      if (reqJobId) {
+        job = db.getPanoramaJobById(reqJobId);
+        if (!job) {
+          return res.status(404).json({ ok: false, code: 'PANORAMA_JOB_NOT_FOUND', error: 'Referenced panorama job not found.' });
         }
-        verifiedCandId = cand.candidateId;
-        verifiedUrl = cand.stitchedPanoramaUrl || cand.masterUrl || verifiedUrl;
+        if (job.projectId !== projectId) {
+          return res.status(403).json({ ok: false, code: 'PANORAMA_JOB_PROJECT_MISMATCH', error: 'Forbidden: referenced panorama job does not belong to this project.' });
+        }
+        if (job.status !== 'READY') {
+          return res.status(409).json({ ok: false, code: 'PANORAMA_JOB_NOT_READY', error: 'Conflict: referenced panorama job is not READY.' });
+        }
       }
+
+      if (reqCandId) {
+        cand = db.getSpatialBoothCandidate(reqCandId);
+        if (!cand) {
+          return res.status(404).json({ ok: false, code: 'PANORAMA_CANDIDATE_NOT_FOUND', error: 'Referenced panorama candidate not found.' });
+        }
+        if (cand.projectId !== projectId) {
+          return res.status(403).json({ ok: false, code: 'PANORAMA_CANDIDATE_PROJECT_MISMATCH', error: 'Forbidden: referenced panorama candidate does not belong to this project.' });
+        }
+        if (cand.status === 'DISCARDED' || cand.status === 'STITCH_VALIDATION_FAILED' || cand.geometryValid === false) {
+          return res.status(409).json({ ok: false, code: 'PANORAMA_CANDIDATE_INVALID', error: 'Conflict: referenced panorama candidate is invalid or discarded.' });
+        }
+      }
+
+      // Enforce strict mutual association between server-owned job and candidate records
+      if (job && cand) {
+        const jobCandId = job.candidateId || job.candidate?.candidateId || null;
+        if (!jobCandId || jobCandId !== cand.candidateId) {
+          return res.status(409).json({
+            ok: false,
+            code: 'PANORAMA_JOB_CANDIDATE_MISMATCH',
+            error: 'Conflict: referenced panorama job and candidate are not mutually associated.'
+          });
+        }
+        if (cand.jobId && cand.jobId !== job.jobId) {
+          return res.status(409).json({
+            ok: false,
+            code: 'PANORAMA_JOB_CANDIDATE_MISMATCH',
+            error: 'Conflict: candidate jobId does not match referenced panorama job.'
+          });
+        }
+      } else if (job && !cand) {
+        const jobCandId = job.candidateId || job.candidate?.candidateId || null;
+        if (!jobCandId) {
+          return res.status(409).json({ ok: false, code: 'PANORAMA_JOB_MISSING_CANDIDATE', error: 'Conflict: panorama job has no associated candidate.' });
+        }
+        cand = db.getSpatialBoothCandidate(jobCandId) || job.candidate || null;
+        if (!cand || (cand.projectId && cand.projectId !== projectId)) {
+          return res.status(409).json({ ok: false, code: 'PANORAMA_CANDIDATE_UNASSOCIATED', error: 'Conflict: associated panorama candidate is missing or mismatched.' });
+        }
+      } else if (cand && !job) {
+        if (cand.jobId) {
+          job = db.getPanoramaJobById(cand.jobId);
+        } else {
+          const jobs = (db.read().panoramaJobs || []);
+          job = jobs.find(j => j.projectId === projectId && j.status === 'READY' && (j.candidateId === cand.candidateId || j.candidate?.candidateId === cand.candidateId)) || null;
+        }
+        if (!job || job.projectId !== projectId || job.status !== 'READY') {
+          return res.status(409).json({ ok: false, code: 'PANORAMA_CANDIDATE_UNASSOCIATED', error: 'Conflict: candidate has no READY server-owned panorama job for this project.' });
+        }
+        const jobCandId = job.candidateId || job.candidate?.candidateId || null;
+        if (jobCandId !== cand.candidateId) {
+          return res.status(409).json({ ok: false, code: 'PANORAMA_JOB_CANDIDATE_MISMATCH', error: 'Conflict: candidate and job records are inconsistent.' });
+        }
+      }
+
+      // Derive canonical versionId & asset URL EXCLUSIVELY from server-owned records (zero client fallback)
+      const authoritativeCandId = cand.candidateId;
+      const authoritativeAssetUrl = cand.stitchedPanoramaUrl || cand.masterUrl || job.candidate?.stitchedPanoramaUrl || job.candidate?.masterUrl || null;
+      if (!authoritativeAssetUrl || typeof authoritativeAssetUrl !== 'string') {
+        return res.status(409).json({ ok: false, code: 'PANORAMA_ASSET_MISSING', error: 'Conflict: verified panorama candidate has no server-owned asset URL.' });
+      }
+      const authoritativeVersionId = 'pano-ver-' + authoritativeCandId;
+
+      if (reqVersionId && reqVersionId !== authoritativeVersionId) {
+        return res.status(409).json({
+          ok: false,
+          code: 'PANORAMA_VERSION_MISMATCH',
+          error: 'Conflict: supplied panoramaVersionId does not match server-authoritative candidate version.'
+        });
+      }
+      if (reqAssetUrl && reqAssetUrl !== authoritativeAssetUrl) {
+        return res.status(409).json({
+          ok: false,
+          code: 'PANORAMA_ASSET_URL_MISMATCH',
+          error: 'Conflict: supplied stitchedPanoramaUrl does not match server-authoritative candidate asset.'
+        });
+      }
+
       panoMeta = {
-        jobId: verifiedJobId,
-        candidateId: verifiedCandId,
-        panoramaVersionId: req.body?.panoramaVersionId || (verifiedCandId ? ('pano-ver-' + verifiedCandId) : null),
-        stitchedPanoramaUrl: verifiedUrl
+        jobId: job.jobId,
+        candidateId: authoritativeCandId,
+        panoramaVersionId: authoritativeVersionId,
+        stitchedPanoramaUrl: authoritativeAssetUrl
       };
     }
 
@@ -11736,6 +12517,13 @@ app.post('/api/projects/:id/guided-capture/candidate-frame', express.json({ limi
       return res.status(400).json({ ok: false, error: 'candidateId and dataUrl required' });
     }
 
+    // Round 123 V6: Strictly validate candidateId BEFORE any filesystem I/O
+    const candIdCheck = assertSafeResourceId(candidateId, 'candidateId');
+    if (!candIdCheck.ok) {
+      return res.status(candIdCheck.status).json({ ok: false, error: candIdCheck.error, code: candIdCheck.code });
+    }
+    const safeCandidateId = candIdCheck.id;
+
     if (!STORAGE_ROOT_WRITABLE) {
       return res.status(500).json({
         ok: false,
@@ -11747,20 +12535,16 @@ app.post('/api/projects/:id/guided-capture/candidate-frame', express.json({ limi
     const base64Data = dataUrl.replace(/^data:image\/[a-z]+;base64,/, '');
     const buf = Buffer.from(base64Data, 'base64');
 
-    // Centralized Durable Path Resolver + Round 123 V5 Capture Session Ownership Binding
+    // Centralized Durable Path Resolver + Round 123 V5/V6 Capture Session Ownership & Containment Binding
     const sessionCheck = assertCaptureSessionOwnership(captureSessionId, project, access, { allowCreate: true });
     if (!sessionCheck.ok) {
       return res.status(sessionCheck.status).json({ ok: false, error: sessionCheck.error, code: sessionCheck.code });
     }
     const paths = sessionCheck.paths;
 
-    const candFile = path.join(paths.candidateDir, candidateId + '.jpg');
-    
-    // Durable fsync write
-    const fd = fs.openSync(candFile, 'w');
-    fs.writeSync(fd, buf, 0, buf.length, 0);
-    fs.fsyncSync(fd);
-    fs.closeSync(fd);
+    // Containment + symlink-safe durable fsync write strictly inside owned paths.candidateDir
+    const writeRes = writeFileSafelyNoSymlink(paths.candidateDir, safeCandidateId + '.jpg', buf, { fsync: true });
+    const candFile = writeRes.targetPath;
 
     // Verify durability: exists, readable, size > 0, sha256
     const exists = fs.existsSync(candFile);
@@ -11840,12 +12624,12 @@ app.post('/api/projects/:id/guided-capture/candidate-frame', express.json({ limi
     poolData.updatedAt = new Date().toISOString();
 
     const poolJson = JSON.stringify(poolData, null, 2);
-    fs.writeFileSync(paths.metadataFile, poolJson);
-    fs.writeFileSync(paths.poolManifestPath, poolJson);
+    writeFileSafelyNoSymlink(paths.sessionRoot, 'metadata.json', poolJson);
+    writeFileSafelyNoSymlink(paths.sessionRoot, 'candidate_pool.json', poolJson);
 
     res.json({
       ok: true,
-      candidateId,
+      candidateId: safeCandidateId,
       assetId: candMeta.assetId,
       storageClass: 'VOLUME_DURABLE',
       relativeDurablePath: candMeta.relativeDurablePath,
@@ -11862,7 +12646,7 @@ app.post('/api/projects/:id/guided-capture/candidate-frame', express.json({ limi
     });
   } catch (err) {
     console.error('[GuidedCapture Candidate Frame Error]', err);
-    res.status(500).json({ ok: false, error: err.message });
+    res.status(err.status || 500).json({ ok: false, error: err.message, code: err.code });
   }
 });
 
@@ -11909,11 +12693,16 @@ app.post('/api/projects/:id/guided-capture/finalize-capture', express.json({ lim
     poolData.rejectionReasons = body.rejectionReasons || [];
     poolData.status = 'CANDIDATE_POOL_PERSISTED';
 
-    // Verify durable candidates on disk
+    // Verify durable candidates on disk with strict path containment
     let verifiedDurableCount = 0;
     for (const c of poolData.candidates) {
-      const cPath = path.join(paths.candidateDir, c.candidateId + '.jpg');
-      if (fs.existsSync(cPath) && fs.statSync(cPath).size > 0) {
+      const cidCheck = assertSafeResourceId(c?.candidateId, 'candidateId');
+      if (!cidCheck.ok) {
+        c.durablyPersisted = false;
+        continue;
+      }
+      const cPathCheck = resolveContainedSessionFile(paths.candidateDir, cidCheck.id + '.jpg');
+      if (cPathCheck.ok && fs.existsSync(cPathCheck.targetPath) && fs.lstatSync(cPathCheck.targetPath).isFile() && fs.statSync(cPathCheck.targetPath).size > 0) {
         c.durablyPersisted = true;
         verifiedDurableCount++;
       } else {
@@ -11923,8 +12712,8 @@ app.post('/api/projects/:id/guided-capture/finalize-capture', express.json({ lim
     poolData.candidateDurableVerifyCount = verifiedDurableCount;
 
     const manifestJson = JSON.stringify(poolData, null, 2);
-    fs.writeFileSync(paths.metadataFile, manifestJson);
-    fs.writeFileSync(paths.poolManifestPath, manifestJson);
+    writeFileSafelyNoSymlink(paths.sessionRoot, 'metadata.json', manifestJson);
+    writeFileSafelyNoSymlink(paths.sessionRoot, 'candidate_pool.json', manifestJson);
 
     res.json({
       ok: true,
@@ -11935,18 +12724,23 @@ app.post('/api/projects/:id/guided-capture/finalize-capture', express.json({ lim
     });
   } catch (err) {
     console.error('[GuidedCapture Finalize Capture Error]', err);
-    res.status(500).json({ ok: false, error: err.message });
+    res.status(err.status || 500).json({ ok: false, error: err.message, code: err.code });
   }
 });
 
-// C12.8-P0 / C12.9-P2R5: Safe physical candidate & keyframe file download endpoint (Round 123 V5: QA-gated)
+// C12.8-P0 / C12.9-P2R5 / Round 123 V6: Safe QA candidate & keyframe file download (strict ID + session-scoped containment)
 app.get('/api/internal-qa/guided-capture/candidate-file/:sessionId/:file', (req, res) => {
   try {
     const qaAuth = verifyInternalQaSecretOrSession(req);
     if (!qaAuth.ok) return res.status(qaAuth.status).json({ ok: false, error: qaAuth.error });
-    const sessionId = (req.params.sessionId || '').replace(/[^a-zA-Z0-9_-]/g, '');
-    const file = path.basename(req.params.file || '');
-    if (!sessionId || !file) return res.status(400).json({ ok: false, error: 'Invalid parameters' });
+    const sessCheck = assertSafeResourceId(req.params.sessionId || '', 'sessionId');
+    if (!sessCheck.ok) return res.status(400).json({ ok: false, error: sessCheck.error, code: sessCheck.code });
+    const sessionId = sessCheck.id;
+    const rawFile = req.params.file || '';
+    if (!SAFE_FILENAME_RE.test(rawFile) || rawFile.includes('..') || rawFile.includes('/') || rawFile.includes('\\')) {
+      return res.status(400).json({ ok: false, error: 'Invalid filename parameter.', code: 'INVALID_RESOURCE_ID' });
+    }
+    const file = rawFile;
 
     // Historical QC1J7A marking per C12.9-P2R5 Section 12
     if (sessionId === 'QC1J7A') {
@@ -11959,20 +12753,7 @@ app.get('/api/internal-qa/guided-capture/candidate-file/:sessionId/:file', (req,
     }
 
     const paths = getGuidedCaptureStoragePaths(sessionId);
-
-    const searchDirs = [
-      paths.sessionRoot,
-      paths.candidateDir,
-      paths.canonicalDir,
-      path.resolve(DATA_DIR, 'guided_capture_keyframes', sessionId),
-      path.resolve(DATA_DIR, 'guided_capture', sessionId),
-      path.resolve(DATA_DIR, sessionId),
-      path.resolve('/data/guided_capture', sessionId),
-      path.resolve('/data/guided_capture_keyframes', sessionId),
-      path.resolve('/data', sessionId),
-      path.resolve(DATA_DIR, 'uploads'),
-      UPLOADS_DIR
-    ];
+    const searchDirs = [paths.sessionRoot, paths.candidateDir, paths.canonicalDir];
 
     if (file === 'status' || file === 'audit') {
       const audit = searchDirs.map(d => ({
@@ -11986,15 +12767,14 @@ app.get('/api/internal-qa/guided-capture/candidate-file/:sessionId/:file', (req,
     let targetPath = null;
     for (const d of searchDirs) {
       if (!fs.existsSync(d)) continue;
-      const p1 = path.join(d, file);
-      const p2 = path.join(d, 'candidates', file);
-      const p3 = path.join(d, 'canonical', file);
-      if (fs.existsSync(p1) && fs.statSync(p1).isFile()) { targetPath = p1; break; }
-      if (fs.existsSync(p2) && fs.statSync(p2).isFile()) { targetPath = p2; break; }
-      if (fs.existsSync(p3) && fs.statSync(p3).isFile()) { targetPath = p3; break; }
+      const check = resolveContainedSessionFile(d, file);
+      if (check.ok && fs.existsSync(check.targetPath) && fs.lstatSync(check.targetPath).isFile()) {
+        targetPath = check.targetPath;
+        break;
+      }
     }
 
-    if (!targetPath) return res.status(404).json({ ok: false, error: 'File not found', searched: searchDirs });
+    if (!targetPath) return res.status(404).json({ ok: false, error: 'File not found' });
 
     if (file.endsWith('.jpg') || file.endsWith('.jpeg')) {
       res.setHeader('Content-Type', 'image/jpeg');
@@ -12010,7 +12790,7 @@ app.get('/api/internal-qa/guided-capture/candidate-file/:sessionId/:file', (req,
     }
     return res.sendFile(targetPath);
   } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
+    res.status(err.status || 500).json({ ok: false, error: err.message, code: err.code });
   }
 });
 
@@ -12078,7 +12858,7 @@ app.get('/api/projects/:id/guided-capture/candidate-pool/:sessionId', (req, res)
   }
 });
 
-// Legacy keyframe write endpoint (Round 123 V5: enforces project + capture session ownership)
+// Legacy keyframe write endpoint (Round 123 V5/V6: enforces project/session ownership + strict ID & path containment before any disk I/O)
 app.post('/api/projects/:id/guided-capture/keyframes', express.json({ limit: '50mb' }), async (req, res) => {
   try {
     const projectId = req.params.id;
@@ -12088,9 +12868,31 @@ app.post('/api/projects/:id/guided-capture/keyframes', express.json({ limit: '50
     if (!access.ok) return res.status(access.status).json({ ok: false, error: access.error });
 
     const body = req.body || {};
-    const keyframes = body.keyframes || [];
+    const keyframes = Array.isArray(body.keyframes) ? body.keyframes : [];
     const contactSheetDataUrl = body.contactSheetDataUrl;
     const captureSessionId = body.captureSessionId || ('sess_' + Date.now());
+
+    // Round 123 V6: Validate EVERY keyframeId and candidateId upfront BEFORE touching disk or creating session directories
+    const normalizedKeyframes = [];
+    for (let idx = 0; idx < keyframes.length; idx++) {
+      const kf = keyframes[idx] || {};
+      const rawKfId = (kf.keyframeId !== undefined && kf.keyframeId !== null && kf.keyframeId !== '')
+        ? String(kf.keyframeId)
+        : ('KF' + (kf.index !== undefined ? kf.index : (idx + 1)));
+      const kfIdCheck = assertSafeResourceId(rawKfId, 'keyframeId');
+      if (!kfIdCheck.ok) {
+        return res.status(kfIdCheck.status).json({ ok: false, error: kfIdCheck.error, code: kfIdCheck.code });
+      }
+      let safeCandId = null;
+      if (kf.candidateId !== undefined && kf.candidateId !== null && kf.candidateId !== '') {
+        const cIdCheck = assertSafeResourceId(String(kf.candidateId), 'candidateId');
+        if (!cIdCheck.ok) {
+          return res.status(cIdCheck.status).json({ ok: false, error: cIdCheck.error, code: cIdCheck.code });
+        }
+        safeCandId = cIdCheck.id;
+      }
+      normalizedKeyframes.push({ kf, safeKfId: kfIdCheck.id, safeCandId });
+    }
 
     const sessionCheck = assertCaptureSessionOwnership(captureSessionId, project, access, { allowCreate: true });
     if (!sessionCheck.ok) {
@@ -12098,27 +12900,39 @@ app.post('/api/projects/:id/guided-capture/keyframes', express.json({ limit: '50
     }
     const paths = sessionCheck.paths;
 
+    // Pre-check containment & symlink safety for EVERY target & source path before writing ANY file
+    const plannedOps = [];
+    for (const item of normalizedKeyframes) {
+      const targetCheck = resolveContainedSessionFile(paths.canonicalDir, item.safeKfId + '.jpg');
+      if (!targetCheck.ok) {
+        return res.status(targetCheck.status).json({ ok: false, error: targetCheck.error, code: targetCheck.code });
+      }
+      let sourceCheck = null;
+      if (!item.kf.dataUrl && item.safeCandId) {
+        sourceCheck = resolveContainedSessionFile(paths.candidateDir, item.safeCandId + '.jpg');
+        if (!sourceCheck.ok) {
+          return res.status(sourceCheck.status).json({ ok: false, error: sourceCheck.error, code: sourceCheck.code });
+        }
+      }
+      plannedOps.push({ ...item, targetPath: targetCheck.targetPath, sourcePath: sourceCheck ? sourceCheck.targetPath : null });
+    }
+
     let verifiedCanonicalCount = 0;
-    for (const kf of keyframes) {
-      const filename = (kf.keyframeId || ('KF' + kf.index)) + '.jpg';
-      const targetCanonPath = path.join(paths.canonicalDir, filename);
+    for (const op of plannedOps) {
+      const { kf, safeKfId, targetPath, sourcePath } = op;
 
       if (kf.dataUrl) {
         const base64Data = kf.dataUrl.replace(/^data:image\/[a-z]+;base64,/, '');
         const buf = Buffer.from(base64Data, 'base64');
-        const fd = fs.openSync(targetCanonPath, 'w');
-        fs.writeSync(fd, buf, 0, buf.length, 0);
-        fs.fsyncSync(fd);
-        fs.closeSync(fd);
-      } else if (kf.candidateId) {
-        // Link or copy from candidateDir
-        const sourceCandPath = path.join(paths.candidateDir, kf.candidateId + '.jpg');
-        if (fs.existsSync(sourceCandPath) && !fs.existsSync(targetCanonPath)) {
-          try { fs.copyFileSync(sourceCandPath, targetCanonPath); } catch (e) {}
+        writeFileSafelyNoSymlink(paths.canonicalDir, safeKfId + '.jpg', buf, { fsync: true });
+      } else if (sourcePath) {
+        if (fs.existsSync(sourcePath) && fs.lstatSync(sourcePath).isFile() && !fs.existsSync(targetPath)) {
+          const srcBuf = fs.readFileSync(sourcePath);
+          writeFileSafelyNoSymlink(paths.canonicalDir, safeKfId + '.jpg', srcBuf, { fsync: true });
         }
       }
 
-      if (fs.existsSync(targetCanonPath) && fs.statSync(targetCanonPath).size > 0) {
+      if (fs.existsSync(targetPath) && fs.lstatSync(targetPath).isFile() && fs.statSync(targetPath).size > 0) {
         verifiedCanonicalCount++;
       }
     }
@@ -12126,11 +12940,12 @@ app.post('/api/projects/:id/guided-capture/keyframes', express.json({ limit: '50
     if (contactSheetDataUrl) {
       const csBase64 = contactSheetDataUrl.replace(/^data:image\/[a-z]+;base64,/, '');
       const csBuf = Buffer.from(csBase64, 'base64');
-      fs.writeFileSync(path.join(paths.sessionRoot, '06_CANONICAL_KEYFRAME_CONTACT_SHEET.jpg'), csBuf);
+      writeFileSafelyNoSymlink(paths.sessionRoot, '06_CANONICAL_KEYFRAME_CONTACT_SHEET.jpg', csBuf);
     }
 
-    const kfMetadata = keyframes.map(kf => ({
-      keyframeId: kf.keyframeId,
+    const kfMetadata = plannedOps.map(({ kf, safeKfId, safeCandId }) => ({
+      keyframeId: safeKfId,
+      candidateId: safeCandId || undefined,
       index: kf.index,
       timestamp: kf.timestamp,
       estimatedYawDeg: kf.estimatedYawDeg,
@@ -12145,21 +12960,21 @@ app.post('/api/projects/:id/guided-capture/keyframes', express.json({ limit: '50
       mimeType: kf.mimeType,
       bytes: kf.bytes,
       storageClass: 'VOLUME_DURABLE',
-      relativeDurablePath: `canonical/${(kf.keyframeId || ('KF' + kf.index))}.jpg`
+      relativeDurablePath: `canonical/${safeKfId}.jpg`
     }));
 
-    fs.writeFileSync(path.join(paths.sessionRoot, 'canonical_keyframes.json'), JSON.stringify(kfMetadata, null, 2));
+    writeFileSafelyNoSymlink(paths.sessionRoot, 'canonical_keyframes.json', JSON.stringify(kfMetadata, null, 2));
 
     res.json({
       ok: true,
-      captureSessionId,
-      keyframeCount: keyframes.length,
+      captureSessionId: paths.cleanSessionId,
+      keyframeCount: plannedOps.length,
       verifiedCanonicalCount,
       storageClass: 'VOLUME_DURABLE'
     });
   } catch (err) {
     console.error('[GuidedCapture Keyframes Error]', err);
-    res.status(500).json({ ok: false, error: err.message });
+    res.status(err.status || 500).json({ ok: false, error: err.message, code: err.code });
   }
 });
 
@@ -12389,8 +13204,10 @@ app.post('/api/projects/:id/spatial/discard', async (req, res) => {
 
 
 
-// C11.16-P3.22-R1: AI Provider Health & Credit Audit Endpoint
+// C11.16-P3.22-R1: AI Provider Health & Credit Audit Endpoint (Round 123 V6: QA-gated)
 app.get('/api/internal/ai-providers-health', async (req, res) => {
+  const qaAuth = verifyInternalQaSecretOrSession(req);
+  if (!qaAuth.ok) return res.status(qaAuth.status).json({ error: qaAuth.error });
   const replicateToken = process.env.REPLICATE_API_TOKEN;
   const falKey = process.env.FAL_KEY;
 
@@ -12474,8 +13291,10 @@ app.get('/api/internal/ai-providers-health', async (req, res) => {
 });
 
 
-// C11.16-P3.22-R2: SOI Forensics Diagnostic Endpoint
+// C11.16-P3.22-R2: SOI Forensics Diagnostic Endpoint (Round 123 V6: QA-gated to prevent private upload enumeration)
 app.get('/api/internal/soi-forensics', (req, res) => {
+  const qaAuth = verifyInternalQaSecretOrSession(req);
+  if (!qaAuth.ok) return res.status(qaAuth.status).json({ error: qaAuth.error });
   try {
     const { inspectImageBuffer } = require('./lib/image_normalizer');
     const files = fs.readdirSync(UPLOADS_DIR);
@@ -12553,13 +13372,25 @@ app.use((err, req, res, next) => {
 });
 
 app.get('*', (req, res) => {
-  if (req.path.startsWith('/uploads/') || req.path.startsWith('/api/') || req.path.startsWith('/assets/')) {
+  const p = req.path || '';
+  if (
+    p.startsWith('/uploads/') || p === '/uploads' ||
+    p.startsWith('/api/') || p === '/api' ||
+    p.startsWith('/assets/') ||
+    p.startsWith('/server/') || p === '/server' ||
+    p.startsWith('/data/') || p === '/data' ||
+    p.startsWith('/node_modules/') ||
+    p.startsWith('/scripts/') ||
+    p.startsWith('/tools/') ||
+    p.startsWith('/seed/') ||
+    path.extname(p).length > 0
+  ) {
     return res.status(404).json({ error: 'Not Found' });
   }
-  if (req.path.startsWith('/organizer')) {
+  if (p.startsWith('/organizer')) {
     return res.sendFile(path.join(__dirname, '..', 'client', 'organizer.html'));
   }
-  if (req.path.startsWith('/lobby') || req.path.startsWith('/event')) {
+  if (p.startsWith('/lobby') || p.startsWith('/event')) {
     return res.sendFile(path.join(__dirname, '..', 'client', 'lobby.html'));
   }
   res.sendFile(path.join(__dirname, '..', 'client', 'index.html'));

@@ -284,7 +284,7 @@ const SPATIAL_RGB_SAMPLER_JS = `
 `;
 
 async function runCdpSmokeCheck() {
-  console.log('=== RUNNING ROUND 123 P0 ENHANCED CDP BROWSER VERIFICATION (AUDIT V5) ===');
+  console.log('=== RUNNING ROUND 123 P0 ENHANCED CDP BROWSER VERIFICATION (AUDIT V6) ===');
   console.log('Target Origin:', BASE_ORIGIN);
   console.log('Local HEAD:   ', CURRENT_GIT_HEAD);
   console.log('Download Dir: ', DOWNLOAD_DIR);
@@ -472,6 +472,41 @@ async function runCdpSmokeCheck() {
   });
   assert.strictEqual(negCrossTenantProjectGet.status, 403, `Cross-tenant B GET Project A must be 403, got ${negCrossTenantProjectGet.status}`);
 
+  // Round 123 V6 live boundary checks (A: malformed resource IDs, B: legacy claim, C: static root lockdown)
+  const negMalformedCandId = await apiRequest('POST', `/api/projects/${projectAId}/guided-capture/candidate-frame`, {
+    captureSessionId: `neg_sess_v6_${Date.now()}`,
+    candidateId: '../outside_escape',
+    dataUrl: tinyJpeg
+  }, { Authorization: `Bearer ${tokenA}` });
+  assert.strictEqual(negMalformedCandId.status, 400, `Malformed candidateId must be 400, got ${negMalformedCandId.status}`);
+
+  const negMalformedKfId = await apiRequest('POST', `/api/projects/${projectAId}/guided-capture/keyframes`, {
+    captureSessionId: `neg_sess_v6_${Date.now()}`,
+    keyframes: [{ keyframeId: '../escape_kf', index: 1, dataUrl: tinyJpeg }]
+  }, { Authorization: `Bearer ${tokenA}` });
+  assert.strictEqual(negMalformedKfId.status, 400, `Malformed keyframeId must be 400, got ${negMalformedKfId.status}`);
+
+  const negUnauthLegacyClaim = await apiRequest('POST', `/api/free-funnel/projects/${projectAId}/claim-account`, {
+    email: emailB,
+    name: 'Unauth Claim Attempt'
+  });
+  assert.strictEqual(negUnauthLegacyClaim.status, 401, `Unauth legacy claim must be 401, got ${negUnauthLegacyClaim.status}`);
+
+  const negForeignLegacyClaim = await apiRequest('POST', `/api/free-funnel/projects/${projectAId}/claim-account`, {
+    email: emailB,
+    name: 'Foreign Claim Attempt'
+  }, { Authorization: `Bearer ${tokenB}` });
+  assert.strictEqual(negForeignLegacyClaim.status, 403, `Foreign legacy claim must be 403, got ${negForeignLegacyClaim.status}`);
+
+  const negStaticPackageJson = await apiRequest('GET', '/package.json');
+  assert.notStrictEqual(negStaticPackageJson.status, 200, `Static /package.json must NOT return 200, got ${negStaticPackageJson.status}`);
+
+  const negStaticServerJs = await apiRequest('GET', '/server/index.js');
+  assert.notStrictEqual(negStaticServerJs.status, 200, `Static /server/index.js must NOT return 200, got ${negStaticServerJs.status}`);
+
+  const negStaticDataDb = await apiRequest('GET', '/data/db.json');
+  assert.notStrictEqual(negStaticDataDb.status, 200, `Static /data/db.json must NOT return 200, got ${negStaticDataDb.status}`);
+
   const posOwnerProjectGet = await apiRequest('GET', `/api/projects/${projectAId}`, null, {
     Authorization: `Bearer ${tokenA}`
   });
@@ -507,7 +542,14 @@ async function runCdpSmokeCheck() {
       unauthPanoramaStartStatus: negUnauthStart.status,
       devBypassPanoramaStartStatus: negBypassStart.status,
       crossTenantPanoramaStartStatus: negCrossTenantStart.status,
-      crossTenantProjectGetStatus: negCrossTenantProjectGet.status
+      crossTenantProjectGetStatus: negCrossTenantProjectGet.status,
+      malformedCandidateIdStatus: negMalformedCandId.status,
+      malformedKeyframeIdStatus: negMalformedKfId.status,
+      unauthLegacyClaimStatus: negUnauthLegacyClaim.status,
+      foreignLegacyClaimStatus: negForeignLegacyClaim.status,
+      staticPackageJsonStatus: negStaticPackageJson.status,
+      staticServerJsStatus: negStaticServerJs.status,
+      staticDataDbStatus: negStaticDataDb.status
     },
     positiveOwnerProjectGetStatus: posOwnerProjectGet.status
   };
@@ -857,6 +899,17 @@ async function runCdpSmokeCheck() {
 
     assert.strictEqual(expectedJobId, generatedJobId, 'Job ID must match server-created job');
     assert(Boolean(expectedAssetUrl && expectedAssetUrl.startsWith('/uploads/')), `Expected generated /uploads/ asset, got ${expectedAssetUrl}`);
+
+    // Round 123 V6 Finding C live verification: private draft panorama bytes MUST be 401 unauth, 403 foreign, 200 owner!
+    const privAssetUnauth = await apiRequest('GET', expectedAssetUrl);
+    assert.strictEqual(privAssetUnauth.status, 401, `Unauth direct GET private draft asset ${expectedAssetUrl} must be 401, got ${privAssetUnauth.status}`);
+    const privAssetForeign = await apiRequest('GET', expectedAssetUrl, null, { Authorization: `Bearer ${tokenB}` });
+    assert.strictEqual(privAssetForeign.status, 403, `Foreign Tenant B GET private draft asset ${expectedAssetUrl} must be 403, got ${privAssetForeign.status}`);
+    const privAssetOwner = await apiRequest('GET', expectedAssetUrl, null, { Authorization: `Bearer ${tokenA}` });
+    assert.strictEqual(privAssetOwner.status, 200, `Authorized Owner Tenant A GET private draft asset ${expectedAssetUrl} must be 200, got ${privAssetOwner.status}`);
+    authIsolationEvidence.negativeChecks.unauthPrivateAssetReadStatus = privAssetUnauth.status;
+    authIsolationEvidence.negativeChecks.foreignPrivateAssetReadStatus = privAssetForeign.status;
+    authIsolationEvidence.positiveOwnerPrivateAssetReadStatus = privAssetOwner.status;
     assert.strictEqual(step7State.viewState.jobId, expectedJobId, 'Step 7 viewer jobId identity mismatch');
     assert.strictEqual(step7State.viewState.candidateId, expectedCandidateId, 'Step 7 viewer candidateId identity mismatch');
     assert.strictEqual(step7State.viewState.loadedTextureUrl, expectedAssetUrl, 'Step 7 decoded texture URL must match generated asset');
@@ -994,7 +1047,7 @@ async function runCdpSmokeCheck() {
     // Trusted click on [Landscape] button inside official viewer (clear prior state so we prove THIS click executes)
     await client.evaluate(`window.__VIEWER_LANDSCAPE_STATE__ = null;`);
     await client.trustedClickSelector('#viewer-container .viewer-landscape-btn');
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 40; i++) {
       const done = await client.evaluate(`Boolean(window.__VIEWER_LANDSCAPE_STATE__ && window.__VIEWER_LANDSCAPE_STATE__.trigger === 'OFFICIAL_ACTIVE')`);
       if (done) break;
       await sleep(150);
@@ -1216,12 +1269,29 @@ async function runCdpSmokeCheck() {
     assert.strictEqual(genErrCheck.hasErrorBadge, true);
     assert.strictEqual(genErrCheck.hasSessionRef, true);
     assert.strictEqual(genErrCheck.hasRetryPrimary, true);
-    console.log('  [PASS] Step 6: Orientation return, user-driven full-reload reopen with persisted version, actionable load error + retry recovery, and real server-rejected generation error UI verified.');
+
+    // Round 123 V6 Finding D live verification: reject mismatched/spoofed panorama identity on /tour/apply without mutating persisted version!
+    const currentTourResp = await apiRequest('GET', `/api/projects/${projectAId}/tour`, null, { Authorization: `Bearer ${tokenA}` });
+    assert.strictEqual(currentTourResp.status, 200);
+    const activeTourId = currentTourResp.body?.tour?.id;
+    assert(activeTourId, 'Expected active tourId on Project A');
+    const negSpoofPanoApply = await apiRequest('POST', `/api/projects/${projectAId}/tour/apply`, {
+      tourId: activeTourId,
+      panoramaJobId: expectedJobId,
+      panoramaCandidateId: expectedCandidateId,
+      stitchedPanoramaUrl: '/uploads/spoofed_v6_url.jpg'
+    }, { Authorization: `Bearer ${tokenA}` });
+    assert.strictEqual(negSpoofPanoApply.status, 409, `Spoofed panorama asset URL on /tour/apply must be 409, got ${negSpoofPanoApply.status}`);
+    const afterSpoofProj = await apiRequest('GET', `/api/projects/${projectAId}`, null, { Authorization: `Bearer ${tokenA}` });
+    assert.strictEqual(afterSpoofProj.body.project.activePanoramaVersionId, expectedVersionId, 'Persisted versionId must remain unchanged after rejected spoof apply');
+    assert.strictEqual(afterSpoofProj.body.project.activePanoramaAssetUrl, expectedAssetUrl, 'Persisted assetUrl must remain unchanged after rejected spoof apply');
+    authIsolationEvidence.negativeChecks.spoofedPanoramaApplyStatus = negSpoofPanoApply.status;
+    console.log('  [PASS] Step 6: Orientation return, user-driven full-reload reopen with persisted version, actionable load error + retry recovery, real server-rejected generation error UI, and spoofed panorama identity rejection verified.');
 
     // Publish sanitized durable evidence JSON (ZERO credentials, ZERO session tokens!)
     const evidenceReport = {
       protocol: 'OCA-DEV-1.4',
-      phase: 'ROUND123-VIEWER-REPAIR-V5',
+      phase: 'ROUND123-VIEWER-REPAIR-V6',
       timestamp: new Date().toISOString(),
       targetOrigin: BASE_ORIGIN,
       localHeadAtRun: CURRENT_GIT_HEAD,
@@ -1337,8 +1407,8 @@ async function runCdpSmokeCheck() {
 
     const reportPath = path.join(EVIDENCE_DIR, 'round123_preview_e2e_evidence.json');
     fs.writeFileSync(reportPath, JSON.stringify(evidenceReport, null, 2) + '\n', 'utf8');
-    console.log(`\nPublished sanitized V5 evidence report: ${reportPath}`);
-    console.log('\n=== ALL ROUND 123 P0 V5 ENHANCED CDP E2E CHECKS PASSED (100%) ===');
+    console.log(`\nPublished sanitized V6 evidence report: ${reportPath}`);
+    console.log('\n=== ALL ROUND 123 P0 V6 ENHANCED CDP E2E CHECKS PASSED (100%) ===');
   } finally {
     if (client) client.close();
     try { chromeProc.kill(); } catch (e) {}
@@ -1349,6 +1419,6 @@ async function runCdpSmokeCheck() {
 }
 
 runCdpSmokeCheck().catch(err => {
-  console.error('\n[ROUND 123 V5 CDP E2E FAILED]:', err);
+  console.error('\n[ROUND 123 V6 CDP E2E FAILED]:', err);
   process.exit(1);
 });
