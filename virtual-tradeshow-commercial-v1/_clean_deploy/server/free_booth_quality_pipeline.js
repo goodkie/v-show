@@ -76,8 +76,8 @@ function getPythonWorkerEnv() {
   if (pyLibs.length > 0) {
     env.PYTHONPATH = env.PYTHONPATH ? `${pyLibs.join(sep)}${sep}${env.PYTHONPATH}` : pyLibs.join(sep);
   }
-  if (process.platform === 'linux') {
-    const ldExtra = '/usr/lib/x86_64-linux-gnu';
+  if (process.platform === 'linux' && fs.existsSync('/root/.nix-profile/lib')) {
+    const ldExtra = '/root/.nix-profile/lib';
     env.LD_LIBRARY_PATH = env.LD_LIBRARY_PATH ? `${ldExtra}:${env.LD_LIBRARY_PATH}` : ldExtra;
   }
   return env;

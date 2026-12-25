@@ -1,11 +1,11 @@
 [phases.setup]
-nixPkgs = ["...", "(python3.withPackages (ps: with ps; [ opencv4 numpy networkx pip ]))", "libGL", "glib", "stdenv.cc.cc.lib"]
+nixPkgs = ["...", "(python3.withPackages (ps: with ps; [ opencv4 numpy networkx pip protobuf flatbuffers packaging ]))", "libGL", "glib", "stdenv.cc.cc.lib"]
 
 [phases.install]
 cmds = [
   "npm install --ignore-scripts",
-  "python3 -m pip install --no-cache-dir --target /app/.pylibs onnxruntime",
-  "LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH PYTHONPATH=/app/.pylibs python3 -c \"import onnxruntime as ort, cv2, numpy; print('ONNX_READY', ort.__version__, cv2.__version__)\""
+  "python3 -m pip install --no-cache-dir --no-deps --target /app/.pylibs onnxruntime",
+  "LD_LIBRARY_PATH=/root/.nix-profile/lib PYTHONPATH=/app/.pylibs python3 -c \"import onnxruntime as ort, cv2, numpy; print('ONNX_READY', ort.__version__, cv2.__version__, numpy.__version__)\""
 ]
 
 [start]
