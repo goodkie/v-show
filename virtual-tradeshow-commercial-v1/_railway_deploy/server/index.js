@@ -12,6 +12,7 @@ const db = require('./db');
 const { runProduct3dJob, PRODUCT_3D_SINGLE_IMAGE_TOKEN_COST, PRODUCT_3D_REGEN_TOKEN_COST } = require('./product3d-worker');
 const mailer = require('./mailer');
 const emailService = mailer;
+const { defaultFreeBoothQualityPipeline } = require('./free_booth_quality_pipeline');
 
 const app = express();
 // ── MASTER ADMIN CONTROL CENTER (C11.18) ──
@@ -977,10 +978,23 @@ function collectProjectPublicUploadUrls(project, dataSnapshot) {
   addUrl(project.photoUrl);
   addUrl(project.activePanoramaAssetUrl);
   addUrl(project.logo?.url || (typeof project.logo === 'string' ? project.logo : null));
+  if (project.activeBackground) {
+    addUrl(project.activeBackground.url);
+    const derivs = project.activeBackground.derivatives;
+    if (derivs && typeof derivs === 'object') {
+      Object.values(derivs).forEach(d => addUrl(d?.url));
+    }
+  }
   if (project.sourceAsset) {
-    addUrl(project.sourceAsset.originalUrl);
+    const activeIsOriginal = !project.activeBackground ||
+      project.activeBackground.type === 'ORIGINAL' ||
+      project.activeBackground.url === project.sourceAsset.originalUrl;
+    if (activeIsOriginal) {
+      addUrl(project.sourceAsset.originalUrl);
+    }
     addUrl(project.sourceAsset.previewUrl);
     addUrl(project.sourceAsset.processedUrl);
+    addUrl(project.sourceAsset.highResUrl);
   }
   (project.views || []).forEach(v => {
     addUrl(v?.previewUrl);
@@ -3945,38 +3959,147 @@ app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) =>
       }
     }
 
-    // Auto-create customer account and session for verified email
+    // Auto-create customer account and session for verified email (or reuse active authenticated customer session)
     let customerSessionInfo = null;
     try {
-      const emailForAcc = project.customerEmail || email;
-      const account = await db.findOrCreateAccountByEmail(emailForAcc, { businessName });
-      project.accountId = account.id;
-      project.role = 'OWNER';
-      const sessResult = await db.createCustomerSession(account);
-      customerSessionInfo = {
-        accountId: account.id,
-        token: sessResult.sessionToken
-      };
+      const existingAuth = optionalCustomerAuth(req);
+      let account = null;
+      if (existingAuth && existingAuth.account && existingAuth.account.emailNormalized === db.normalizeEmail(project.customerEmail || email)) {
+        account = existingAuth.account;
+        const sessToken = existingAuth.session?.token || extractAuthToken(req);
+        customerSessionInfo = { accountId: account.id, token: sessToken };
+      } else {
+        const emailForAcc = project.customerEmail || email;
+        account = await db.findOrCreateAccountByEmail(emailForAcc, { businessName });
+        const sessResult = await db.createCustomerSession(account);
+        customerSessionInfo = {
+          accountId: account.id,
+          token: sessResult.sessionToken
+        };
+      }
+      if (account) {
+        await db.mutate((d) => {
+          const p = (d.projects || []).find(item => item.id === project.id);
+          if (p) {
+            p.accountId = account.id;
+            p.role = 'OWNER';
+          }
+        });
+        project.accountId = account.id;
+        project.role = 'OWNER';
+      }
+      if (customerSessionInfo?.token) {
+        setCustomerSessionCookie(req, res, customerSessionInfo.token);
+      }
     } catch (accErr) {
       console.warn('Auto account creation warning:', accErr.message);
+    }
+
+    // Re-register immutable original upload with resolved accountId (V7 provenance)
+    if (req.file && photoUrl && photoUrl.startsWith('/uploads/')) {
+      try {
+        await db.registerUploadAsset(photoUrl, {
+          projectId: project.id,
+          accountId: project.accountId || null,
+          isPublicDemo: false,
+          kind: 'FREE_FUNNEL_PHOTO'
+        });
+      } catch (regErr) {}
+    }
+
+    // Round 123 P0: Automatic Commercial FREE BOOTH Baseline Quality Pipeline
+    // Included FREE (0 tokens) — automatic bystander removal, geometry/color mastering, detail-preserving SR & Lanczos4 derivatives.
+    let freeBoothQualityReport = null;
+    let updatedProject = project;
+    const shouldAutoMaster = Boolean(req.file && fs.existsSync(req.file.path) && req.body?.skipAutoMastering !== 'true');
+    if (shouldAutoMaster) {
+      try {
+        const removePeopleFlag = req.body?.removePeople !== 'false' && req.body?.removePeople !== false;
+        const enableSrFlag = req.body?.enableSuperResolution !== 'false' && req.body?.enableSuperResolution !== false;
+        const applyGeomFlag = req.body?.applyGeometry !== 'false' && req.body?.applyGeometry !== false;
+        const report = await defaultFreeBoothQualityPipeline.processFreeBoothPhoto(req.file.path, {
+          projectId: project.id,
+          originalUrl: photoUrl,
+          removePeople: removePeopleFlag,
+          enableSuperResolution: enableSrFlag,
+          applyGeometry: applyGeomFlag
+        });
+        freeBoothQualityReport = report;
+
+        // Register every server-derived asset in V7 immutable uploadAssets provenance ledger
+        for (const derivedUrl of (report.registeredUploadUrls || [])) {
+          try {
+            await db.registerUploadAsset(derivedUrl, {
+              projectId: project.id,
+              accountId: project.accountId || null,
+              isPublicDemo: false,
+              kind: 'FREE_BOOTH_MASTER'
+            });
+          } catch (regErr) {}
+        }
+
+        const bgSave = await db.setProjectActiveBackground(project.id, {
+          versionId: report.versionId,
+          assetId: report.assetId,
+          url: report.activeAssetUrl,
+          highResUrl: report.master?.url || report.activeAssetUrl,
+          hash: report.master?.sha256 || null,
+          type: 'FREE_BOOTH_MASTER',
+          sourceType: 'FREE_BOOTH_MASTER',
+          viewerMode: 'PHOTO_IMMERSIVE',
+          width: report.master?.width || null,
+          height: report.master?.height || null,
+          originalUrl: photoUrl,
+          originalWidth: report.original?.width || null,
+          originalHeight: report.original?.height || null,
+          originalSha256: report.original?.sha256 || null,
+          derivatives: report.derivatives,
+          maskUrl: report.peopleRemoval?.maskUrl || null,
+          overlayUrl: report.peopleRemoval?.overlayUrl || null,
+          peopleRemoval: report.peopleRemoval,
+          superResolution: report.superResolution,
+          geometryCorrection: report.geometryCorrection,
+          colorCorrection: report.colorCorrection,
+          qualityWarnings: report.qualityWarnings,
+          includedInFreeBooth: true,
+          derivedFromAssetId: 'asset-orig-init',
+          qualityReport: report
+        });
+        if (bgSave && bgSave.project) updatedProject = bgSave.project;
+      } catch (masterErr) {
+        console.warn('[FreeBoothQuality Auto-Master Warn]', masterErr.message);
+        freeBoothQualityReport = {
+          ok: false,
+          status: 'FAILED_SAFE_ORIGINAL_FALLBACK',
+          includedInFreeBooth: true,
+          commercialTokensCharged: 0,
+          error: masterErr.message,
+          qualityWarnings: [`Automatic booth cleanup could not complete (${masterErr.message}). Original photo preserved; use Retry Cleanup.`]
+        };
+      }
     }
 
     res.status(201).json({
       success: true,
       message: 'YOUR FREE 3D BOOTH IS READY',
       r2Backup: r2BackupInfo,
-      projectId: project.id,
-      previewUrl: project.sourceAsset?.previewUrl || photoUrl,
-      businessName: project.businessName,
-      customerEmail: project.customerEmail,
+      projectId: updatedProject.id,
+      previewUrl: updatedProject.activeBackground?.url || updatedProject.sourceAsset?.previewUrl || photoUrl,
+      originalUrl: photoUrl,
+      businessName: updatedProject.businessName,
+      customerEmail: updatedProject.customerEmail,
       customerToken: customerSessionInfo?.token || null,
       accountId: customerSessionInfo?.accountId || null,
-      claimToken: !project.accountId ? (project._issuedClaimToken || null) : null,
+      claimToken: !updatedProject.accountId ? (project._issuedClaimToken || null) : null,
       experienceType: 'PHOTO_IMMERSIVE',
       coordinateSystem: 'NORMALIZED_2D',
-      environment: project.environment,
-      isTest: project.isTest,
-      project
+      environment: updatedProject.environment,
+      isTest: updatedProject.isTest,
+      includedInFreeBooth: true,
+      commercialTokensCharged: 0,
+      freeBoothQualityReport,
+      activeBackground: updatedProject.activeBackground || null,
+      project: updatedProject
     });
   } catch (err) {
     if (err.code === 'BUSINESS_ALREADY_EXISTS') {
@@ -7683,10 +7806,26 @@ function verifyInternalQaSecretOrSession(req) {
 // Round 123 V6: Explicit Public-Field Allowlist (Replaces shallow denylist)
 function sanitizePublicProject(project) {
   if (!project) return null;
+  const activeBgIsOriginal = !project.activeBackground ||
+    project.activeBackground.type === 'ORIGINAL' ||
+    project.activeBackground.url === project.sourceAsset?.originalUrl;
   const allowPublicSourceAsset = project.sourceAsset ? {
-    originalUrl: project.sourceAsset.originalUrl || null,
+    originalUrl: activeBgIsOriginal ? (project.sourceAsset.originalUrl || null) : null,
     previewUrl: project.sourceAsset.previewUrl || null,
-    processedUrl: project.sourceAsset.processedUrl || null
+    processedUrl: project.sourceAsset.processedUrl || null,
+    highResUrl: project.sourceAsset.highResUrl || null
+  } : undefined;
+  const allowPublicActiveBackground = project.activeBackground ? {
+    versionId: project.activeBackground.versionId || null,
+    url: project.activeBackground.url || null,
+    type: project.activeBackground.type || null,
+    sourceType: project.activeBackground.sourceType || null,
+    viewerMode: project.activeBackground.viewerMode || 'PHOTO_IMMERSIVE',
+    width: project.activeBackground.width || null,
+    height: project.activeBackground.height || null,
+    derivatives: project.activeBackground.derivatives ? Object.fromEntries(
+      Object.entries(project.activeBackground.derivatives).map(([k, d]) => [k, d ? { url: d.url, width: d.width, height: d.height } : null])
+    ) : null
   } : undefined;
   const allowPublicViews = Array.isArray(project.views)
     ? project.views.map(v => ({
@@ -7787,6 +7926,8 @@ function sanitizePublicProject(project) {
     activePanoramaVersionId: project.activePanoramaVersionId || null,
     activePanoramaAssetUrl: project.activePanoramaAssetUrl || null,
     activeSpatialVersionId: project.activeSpatialVersionId || null,
+    activeBackgroundVersionId: project.activeBackgroundVersionId || null,
+    activeBackground: allowPublicActiveBackground,
     photoUrl: project.photoUrl || null,
     boothReady: Boolean(project.boothReady),
     buyerActions: allowBuyerActions,
@@ -8947,6 +9088,20 @@ app.post('/api/projects/:id/booth-3d/save-cleaned-booth', async (req, res) => {
       cleanedHash = crypto.createHash('sha256').update(fs.readFileSync(cleanedPath)).digest('hex');
     }
 
+    // Register saved cleaned/mask/overlay assets in V7 immutable provenance ledger
+    for (const u of [cleanedUrl, maskUrl, overlayUrl]) {
+      if (u && u.startsWith('/uploads/')) {
+        try {
+          await db.registerUploadAsset(u, {
+            projectId,
+            accountId: project.accountId || null,
+            isPublicDemo: false,
+            kind: 'FREE_BOOTH_CLEANED'
+          });
+        } catch (regErr) {}
+      }
+    }
+
     await db.setProjectActiveBackground(projectId, {
       url: cleanedUrl,
       type: 'CLEANED',
@@ -8989,68 +9144,307 @@ app.post('/api/projects/:id/booth-3d/save-cleaned-booth', async (req, res) => {
   }
 });
 
-// POST /api/projects/:id/booth-3d/remove-people (Dedicated AI Person & Bystander Removal)
-app.post('/api/projects/:id/booth-3d/remove-people', async (req, res) => {
+// POST /api/projects/:id/free-booth/reprocess (Round 123 P0: Owner-authorized one-click commercial cleanup from retained original — 0 tokens)
+app.post('/api/projects/:id/free-booth/reprocess', upload.single('photo'), async (req, res) => {
   try {
     const projectId = req.params.id;
-    const token = extractAuthToken(req);
     const project = db.getProject(projectId);
-    if (!project) return res.status(404).json({ error: 'Project not found' });
-    if (!db.verifyEditAccess(project, token)) return res.status(403).json({ error: 'Cross-tenant access forbidden.' });
+    if (!project) return res.status(404).json({ ok: false, error: 'Project not found' });
+    const access = verifyProjectMutationAccess(req, project);
+    if (!access.ok) return res.status(access.status).json({ ok: false, error: access.error });
 
-    const SafeBystanderRemover = require('./image_mastering_v4/person_remover');
-    const CommercialContentLock = require('./image_mastering_v4/commercial_lock');
-    const SourceForensics = require('./image_mastering_v4/forensics');
-
-    // 1. Resolve target image path
-    let targetUrl = req.body?.sourceUrl || project.sourceAsset?.previewUrl || project.photoUrl;
-    let sourcePath = null;
-    if (targetUrl && targetUrl.startsWith('/uploads/')) {
-      sourcePath = path.join(UPLOADS_DIR, path.basename(targetUrl.split('?')[0]));
+    // Strict V7 protection: never overwrite an active stitched 360° panorama tour unless caller explicitly targets photo mode
+    if (project.viewerMode === 'PANORAMIC_IMMERSIVE' && project.activePanoramaVersionId && !req.file && req.body?.allowOnPanorama !== 'true') {
+      return res.status(409).json({
+        ok: false,
+        code: 'PANORAMIC_360_PROTECTED',
+        error: 'This booth uses a persisted 360° stitched panorama. Reprocess applies to single-photo FREE BOOTHs without overwriting 360° panorama fixtures.'
+      });
     }
-    if (!sourcePath || !fs.existsSync(sourcePath)) {
-      const existing = fs.readdirSync(UPLOADS_DIR).filter(f => f.startsWith('booth-src-') || f.startsWith('capture-'));
-      if (existing.length > 0) {
-        sourcePath = path.join(UPLOADS_DIR, existing[existing.length - 1]);
-        targetUrl = `/uploads/${existing[existing.length - 1]}`;
+
+    let sourcePath = null;
+    let sourceUrl = null;
+    let isNewOriginal = false;
+
+    if (req.file && fs.existsSync(req.file.path)) {
+      sourcePath = req.file.path;
+      sourceUrl = `/uploads/${req.file.filename}`;
+      isNewOriginal = true;
+      try {
+        await db.registerUploadAsset(sourceUrl, {
+          projectId,
+          accountId: project.accountId || access.accountId || null,
+          isPublicDemo: false,
+          kind: 'FREE_FUNNEL_PHOTO'
+        });
+      } catch (regErr) {}
+      await db.mutate((d) => {
+        const p = (d.projects || []).find(item => item.id === projectId);
+        if (p) {
+          p.sourceAsset = p.sourceAsset || {};
+          p.sourceAsset.originalUrl = sourceUrl;
+          p.sourceAsset.originalFilename = req.file.originalname || req.file.filename;
+          p.sourceAsset.uploadedAt = new Date().toISOString();
+          // Seed/update immutable ORIGINAL version entry when owner uploads a new raw photo
+          p.backgroundVersions = p.backgroundVersions || [];
+          const origEntry = p.backgroundVersions.find(v => v.versionId === 'bver-orig-init' || v.type === 'ORIGINAL');
+          if (origEntry) {
+            origEntry.url = sourceUrl;
+            origEntry.updatedAt = new Date().toISOString();
+          } else {
+            p.backgroundVersions.unshift({
+              versionId: 'bver-orig-init',
+              assetId: 'asset-orig-init',
+              url: sourceUrl,
+              type: 'ORIGINAL',
+              sourceType: 'ORIGINAL',
+              viewerMode: 'PHOTO_IMMERSIVE',
+              createdAt: new Date().toISOString()
+            });
+          }
+        }
+      });
+    } else {
+      // One-click reprocess strictly from retained immutable original photo (NO fresh upload/recapture!)
+      const retainedUrl = project.sourceAsset?.originalUrl || project.photoUrl || null;
+      if (!retainedUrl) {
+        return res.status(400).json({ ok: false, code: 'ORIGINAL_SOURCE_MISSING', error: 'No retained original booth photo available to reprocess.' });
+      }
+      if (retainedUrl.startsWith('/uploads/')) {
+        const rel = retainedUrl.replace(/^\/+uploads\/+/i, '').split('?')[0];
+        const check = resolveContainedChildPath(UPLOADS_DIR, rel, { allowNested: true });
+        if (!check.ok || !fs.existsSync(check.targetPath)) {
+          return res.status(404).json({ ok: false, code: 'ORIGINAL_FILE_NOT_FOUND', error: 'Retained original photo file could not be found on server storage.' });
+        }
+        // Verify V7 authoritative ownership of retained source
+        const ownership = assertReferencedUploadAssetOwnedByProject(retainedUrl, project);
+        if (!ownership.ok) {
+          return res.status(ownership.status).json({ ok: false, code: ownership.code, error: ownership.error });
+        }
+        sourcePath = check.targetPath;
+        sourceUrl = retainedUrl;
       } else {
-        sourcePath = path.join(__dirname, '..', 'client', 'assets', 'demo', 'dna-showcase', 'pano360', 'node0_360_panorama_8k.jpg');
-        targetUrl = '/assets/demo/dna-showcase/pano360/node0_360_panorama_8k.jpg';
+        return res.status(400).json({ ok: false, code: 'DEMO_PLACEHOLDER_NOT_REPROCESSABLE', error: 'Upload a booth photo first before running commercial booth cleanup.' });
       }
     }
 
-    // 2. Perform AI Person Detection & Classification
-    const sourceInfo = SourceForensics.auditSource(sourcePath, {});
-    const lockData = CommercialContentLock.analyzeAndLock(sourceInfo, {});
-    const personAnalysis = SafeBystanderRemover.detectAndClassifyPeople(sourceInfo, lockData);
+    const removePeopleFlag = req.body?.removePeople !== 'false' && req.body?.removePeople !== false;
+    const enableSrFlag = req.body?.enableSuperResolution !== 'false' && req.body?.enableSuperResolution !== false;
+    const applyGeomFlag = req.body?.applyGeometry !== 'false' && req.body?.applyGeometry !== false;
+    const simulateUnavailable = Boolean(
+      (req.body?.simulateProviderUnavailable === true || req.body?.simulateProviderUnavailable === 'true') &&
+      (process.env.NODE_ENV !== 'production' || process.env.PREVIEW_QA_PROVISIONING_ENABLED === 'true')
+    );
 
-    // 3. Execute Seamless Inpainting & Background Reconstruction
-    const baseName = `booth_clean_no_people_${projectId}_${Date.now()}`;
-    const removalResult = SafeBystanderRemover.executeSafeRemoval(sourcePath, personAnalysis, lockData, UPLOADS_DIR, baseName);
+    const report = await defaultFreeBoothQualityPipeline.processFreeBoothPhoto(sourcePath, {
+      projectId,
+      originalUrl: sourceUrl,
+      removePeople: removePeopleFlag,
+      enableSuperResolution: enableSrFlag,
+      applyGeometry: applyGeomFlag,
+      replicateToken: simulateUnavailable ? '' : undefined
+    });
 
-    // 4. Optionally update project active booth immediately
+    for (const derivedUrl of (report.registeredUploadUrls || [])) {
+      try {
+        await db.registerUploadAsset(derivedUrl, {
+          projectId,
+          accountId: project.accountId || access.accountId || null,
+          isPublicDemo: false,
+          kind: 'FREE_BOOTH_MASTER'
+        });
+      } catch (regErr) {}
+    }
+
+    const bgSave = await db.setProjectActiveBackground(projectId, {
+      versionId: report.versionId,
+      assetId: report.assetId,
+      url: report.activeAssetUrl,
+      highResUrl: report.master?.url || report.activeAssetUrl,
+      hash: report.master?.sha256 || null,
+      type: 'FREE_BOOTH_MASTER',
+      sourceType: 'FREE_BOOTH_MASTER',
+      viewerMode: 'PHOTO_IMMERSIVE',
+      width: report.master?.width || null,
+      height: report.master?.height || null,
+      originalUrl: sourceUrl,
+      originalWidth: report.original?.width || null,
+      originalHeight: report.original?.height || null,
+      originalSha256: report.original?.sha256 || null,
+      derivatives: report.derivatives,
+      maskUrl: report.peopleRemoval?.maskUrl || null,
+      overlayUrl: report.peopleRemoval?.overlayUrl || null,
+      peopleRemoval: report.peopleRemoval,
+      superResolution: report.superResolution,
+      geometryCorrection: report.geometryCorrection,
+      colorCorrection: report.colorCorrection,
+      qualityWarnings: report.qualityWarnings,
+      includedInFreeBooth: true,
+      derivedFromAssetId: 'asset-orig-init',
+      qualityReport: report
+    });
+
+    return res.json({
+      ok: true,
+      success: true,
+      reprocessedFromRetainedOriginal: !isNewOriginal,
+      includedInFreeBooth: true,
+      commercialTokensCharged: 0,
+      report,
+      activeBackground: bgSave.activeBackground,
+      backgroundVersions: bgSave.backgroundVersions,
+      project: bgSave.project
+    });
+  } catch (err) {
+    console.error('[Free Booth Reprocess Error]', err);
+    return res.status(err.status || 500).json({ ok: false, success: false, error: err.message });
+  }
+});
+
+// POST /api/projects/:id/free-booth/revert-original (Owner-authorized reversible restore to immutable original + original pin coords)
+app.post('/api/projects/:id/free-booth/revert-original', async (req, res) => {
+  try {
+    const projectId = req.params.id;
+    const project = db.getProject(projectId);
+    if (!project) return res.status(404).json({ ok: false, error: 'Project not found' });
+    const access = verifyProjectMutationAccess(req, project);
+    if (!access.ok) return res.status(access.status).json({ ok: false, error: access.error });
+
+    const result = await db.selectProjectBackgroundVersion(projectId, 'ORIGINAL');
+    return res.json({
+      ok: true,
+      success: true,
+      revertedToOriginal: true,
+      activeBackground: result.activeBackground,
+      backgroundVersions: result.backgroundVersions,
+      project: result.project
+    });
+  } catch (err) {
+    console.error('[Free Booth Revert Original Error]', err);
+    return res.status(err.status || 500).json({ ok: false, success: false, error: err.message });
+  }
+});
+
+// POST /api/projects/:id/free-booth/select-version (Owner-authorized switch between Original and Cleaned Master versions)
+app.post('/api/projects/:id/free-booth/select-version', async (req, res) => {
+  try {
+    const projectId = req.params.id;
+    const versionId = req.body?.versionId;
+    if (!versionId || typeof versionId !== 'string') {
+      return res.status(400).json({ ok: false, error: 'versionId is required' });
+    }
+    const project = db.getProject(projectId);
+    if (!project) return res.status(404).json({ ok: false, error: 'Project not found' });
+    const access = verifyProjectMutationAccess(req, project);
+    if (!access.ok) return res.status(access.status).json({ ok: false, error: access.error });
+
+    const result = await db.selectProjectBackgroundVersion(projectId, versionId);
+    return res.json({
+      ok: true,
+      success: true,
+      activeBackground: result.activeBackground,
+      backgroundVersions: result.backgroundVersions,
+      project: result.project
+    });
+  } catch (err) {
+    console.error('[Free Booth Select Version Error]', err);
+    return res.status(err.status || 500).json({ ok: false, success: false, error: err.message });
+  }
+});
+
+// POST /api/projects/:id/booth-3d/remove-people (Round 123 P0: Real Replicate + OpenCV Bystander Removal — zero fake copy)
+app.post('/api/projects/:id/booth-3d/remove-people', async (req, res) => {
+  try {
+    const projectId = req.params.id;
+    const project = db.getProject(projectId);
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    const access = verifyProjectMutationAccess(req, project);
+    if (!access.ok) return res.status(access.status).json({ error: access.error });
+
+    const targetUrl = project.sourceAsset?.originalUrl || req.body?.sourceUrl || project.sourceAsset?.previewUrl || project.photoUrl;
+    if (!targetUrl || !targetUrl.startsWith('/uploads/')) {
+      return res.status(400).json({ error: 'No uploaded booth source photo available for AI bystander removal.' });
+    }
+    const ownership = assertReferencedUploadAssetOwnedByProject(targetUrl, project);
+    if (!ownership.ok) return res.status(ownership.status).json({ error: ownership.error, code: ownership.code });
+
+    const rel = targetUrl.replace(/^\/+uploads\/+/i, '').split('?')[0];
+    const pathCheck = resolveContainedChildPath(UPLOADS_DIR, rel, { allowNested: true });
+    if (!pathCheck.ok || !fs.existsSync(pathCheck.targetPath)) {
+      return res.status(404).json({ error: 'Source booth photo file not found on storage.' });
+    }
+
+    const report = await defaultFreeBoothQualityPipeline.processFreeBoothPhoto(pathCheck.targetPath, {
+      projectId,
+      originalUrl: targetUrl,
+      removePeople: true,
+      enableSuperResolution: req.body?.enableSuperResolution !== false,
+      applyGeometry: req.body?.applyGeometry !== false
+    });
+
+    for (const derivedUrl of (report.registeredUploadUrls || [])) {
+      try {
+        await db.registerUploadAsset(derivedUrl, {
+          projectId,
+          accountId: project.accountId || access.accountId || null,
+          isPublicDemo: false,
+          kind: 'FREE_BOOTH_MASTER'
+        });
+      } catch (regErr) {}
+    }
+
     let activeBoothUpdated = false;
-    if (req.body?.applyToActiveBooth !== false && removalResult.cleanedUrl) {
-      await db.setBooth3dActiveAsset(projectId, {
-        previewUrl: removalResult.cleanedUrl,
-        highResUrl: removalResult.cleanedUrl,
-        peopleRemoved: true,
-        peopleRemovedCount: removalResult.removedCount,
-        resolution: '8K UHD (Inpainted Clean)',
-        qualityTier: project.booth3d?.qualityTier || 'BOOTH_HIGH'
+    let updatedProject = project;
+    if (req.body?.applyToActiveBooth !== false && report.activeAssetUrl) {
+      const bgSave = await db.setProjectActiveBackground(projectId, {
+        versionId: report.versionId,
+        assetId: report.assetId,
+        url: report.activeAssetUrl,
+        highResUrl: report.master?.url || report.activeAssetUrl,
+        hash: report.master?.sha256 || null,
+        type: 'FREE_BOOTH_MASTER',
+        sourceType: 'FREE_BOOTH_MASTER',
+        viewerMode: 'PHOTO_IMMERSIVE',
+        width: report.master?.width || null,
+        height: report.master?.height || null,
+        originalUrl: targetUrl,
+        originalWidth: report.original?.width || null,
+        originalHeight: report.original?.height || null,
+        originalSha256: report.original?.sha256 || null,
+        derivatives: report.derivatives,
+        maskUrl: report.peopleRemoval?.maskUrl || null,
+        overlayUrl: report.peopleRemoval?.overlayUrl || null,
+        peopleRemoval: report.peopleRemoval,
+        superResolution: report.superResolution,
+        geometryCorrection: report.geometryCorrection,
+        colorCorrection: report.colorCorrection,
+        qualityWarnings: report.qualityWarnings,
+        includedInFreeBooth: true,
+        derivedFromAssetId: 'asset-orig-init',
+        qualityReport: report
       });
       activeBoothUpdated = true;
+      updatedProject = bgSave.project;
     }
 
     res.json({
-      success: true,
-      removedCount: removalResult.removedCount,
+      success: report.peopleRemoval.status !== 'FAILED' && report.peopleRemoval.status !== 'PROVIDER_UNAVAILABLE',
+      status: report.status,
+      peopleRemovalStatus: report.peopleRemoval.status,
+      removedCount: report.peopleRemoval.removedCount,
+      remainingCount: report.peopleRemoval.remainingCount,
+      preservedMediaCount: report.peopleRemoval.preservedMediaCount,
+      verificationPassed: report.peopleRemoval.verificationPassed,
       originalUrl: targetUrl,
-      cleanedUrl: removalResult.cleanedUrl || targetUrl,
-      detections: personAnalysis.candidates,
-      inpaintedRegions: removalResult.inpaintedRegions,
+      cleanedUrl: report.activeAssetUrl,
+      maskUrl: report.peopleRemoval.maskUrl,
+      overlayUrl: report.peopleRemoval.overlayUrl,
+      derivatives: report.derivatives,
+      report,
       activeBoothUpdated,
-      message: `AI successfully detected and isolated ${removalResult.removedCount} bystander(s) for inpainting cleanup.`
+      project: updatedProject,
+      commercialTokensCharged: 0,
+      message: report.peopleRemoval.error || `AI removed ${report.peopleRemoval.removedCount} bystander(s) and mastered clean 4K output (${report.master.width}x${report.master.height}).`
     });
   } catch (err) {
     console.error('[Remove People Error]', err);
@@ -11095,6 +11489,18 @@ app.post('/api/projects/:id/ai-enhance/start', upload.single('photo'), async (re
       forcePeopleDetected: req.body?.forcePeopleDetected === 'true' || req.body?.forcePeopleDetected === true,
       peopleCount: parseInt(req.body?.peopleCount || '0', 10)
     });
+
+    // Register all server-created candidate assets in V7 immutable provenance ledger
+    for (const u of (candidate.registeredUploadUrls || [])) {
+      try {
+        await db.registerUploadAsset(u, {
+          projectId,
+          accountId: project.accountId || null,
+          isPublicDemo: false,
+          kind: 'AI_ENHANCED_MASTER'
+        });
+      } catch (regErr) {}
+    }
 
     await db.saveEnhancedBoothCandidate(projectId, candidate);
 

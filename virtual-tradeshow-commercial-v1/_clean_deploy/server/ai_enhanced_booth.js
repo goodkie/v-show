@@ -478,127 +478,77 @@ class AiEnhancedBoothPipeline {
   }
 
   /**
-   * 5. Assemble Complete Enhanced Booth Candidate
+   * 5. Assemble Complete Enhanced Booth Candidate (Round 123 P0: Real Replicate + OpenCV Lanczos4 — ZERO nearest-neighbor or fake copy)
    */
   async processBoothPhoto(sourcePath, options = {}) {
-    const stages = [];
-    const log = (stage, detail) => stages.push({ stage, timestamp: new Date().toISOString(), ...detail });
-
-    // Stage 1: Uploading & Forensics
-    log('UPLOADING', { file: options.originalFilename || 'booth.jpg' });
-    const sourceInfo = this.auditSource(sourcePath, options.originalFilename);
-    log('ANALYZING_PHOTO', {
-      resolution: `${sourceInfo.width}x${sourceInfo.height}`,
-      aspectRatio: sourceInfo.aspectRatio,
-      is2to1: sourceInfo.is2to1Panorama,
-      warnings: sourceInfo.warnings
+    const { defaultFreeBoothQualityPipeline } = require('./free_booth_quality_pipeline');
+    const report = await defaultFreeBoothQualityPipeline.processFreeBoothPhoto(sourcePath, {
+      projectId: options.projectId,
+      originalUrl: `/uploads/${path.basename(sourcePath)}`,
+      removePeople: options.autoRemovePeople !== false,
+      enableSuperResolution: true,
+      applyGeometry: true
     });
-
-    // Stage 2: 16K Tiled Neural Super-Resolution
-    log('ENHANCING_TO_16K', { target: sourceInfo.is2to1Panorama ? '16384x8192' : '15360x8640' });
-    const srResult = await this.executeNeuralSuperResolution(sourceInfo, options);
-    log('16K_MASTER_READY', {
-      masterWidth: srResult.masterWidth,
-      masterHeight: srResult.masterHeight,
-      neuralModel: srResult.neuralSrModel,
-      neuralScale: srResult.modelNativeScaleFactor,
-      realAiPixelGeneration: srResult.realAiPixelGeneration
-    });
-
-    // Stage 3: Removing People
-    log('REMOVING_PEOPLE', { autoRemove: options.autoRemovePeople !== false });
-    const removalResult = await this.detectAndRemoveBystanders(srResult.masterPath, options);
-    log('PEOPLE_REMOVAL_COMPLETE', {
-      detected: removalResult.personCount,
-      removed: removalResult.removedCount,
-      status: removalResult.status
-    });
-
-    const visualSourcePath = removalResult.cleanedPath || srResult.masterPath;
-
-    // Stage 4: Building Depth Map
-    log('BUILDING_DEPTH', { model: '3DNA_NEURAL_MONOCULAR_DEPTH_V4_2' });
-    const depthResult = await this.estimateDepthMap(visualSourcePath, {
-      width: Math.min(srResult.masterWidth, 3840),
-      height: Math.min(srResult.masterHeight, 2160)
-    });
-    log('DEPTH_READY', { asset: depthResult.url });
-
-    // Stage 5: Creating Immersive View
-    const viewerMode = sourceInfo.is2to1Panorama ? 'PANORAMA' : 'AI_ENHANCED_IMMERSIVE';
-    log('CREATING_IMMERSIVE_VIEW', { viewerMode, normalFov: 50, wideFov: 60 });
-
-    // Stage 6: Final Quality Check
-    const qualityPassed = srResult.target16kReached && Boolean(depthResult.url);
-    log('FINAL_QUALITY_CHECK', { pass: qualityPassed });
 
     const candidateId = `cand-enh-${Date.now()}-${uuidv4().substring(0, 6)}`;
-    const activeVisualUrl = removalResult.cleanedUrl || srResult.derivatives.desktop8k.url;
+    const is2to1 = Math.abs((report.original?.aspectRatio || 1.77) - 2.0) <= 0.12 && (report.original?.width || 0) >= 3840;
+    const viewerMode = is2to1 ? 'PANORAMA' : 'PHOTO_IMMERSIVE';
 
     return {
       candidateId,
       projectId: options.projectId,
-      status: 'READY',
+      status: report.ok ? 'READY' : 'FAILED',
       createdAt: new Date().toISOString(),
-      stages,
+      stages: report.stages || [],
       sourceLineage: {
-        originalAssetId: sourceInfo.assetId,
-        originalUrl: `/uploads/${path.basename(sourcePath)}`,
-        originalSha256: sourceInfo.sha256,
-        originalWidth: sourceInfo.width,
-        originalHeight: sourceInfo.height,
+        originalAssetId: 'asset-orig-init',
+        originalUrl: report.original?.url || `/uploads/${path.basename(sourcePath)}`,
+        originalSha256: report.original?.sha256 || null,
+        originalWidth: report.original?.width || null,
+        originalHeight: report.original?.height || null,
         sourceType: 'UPLOADED_ORIGINAL'
       },
       master: {
-        width: srResult.masterWidth,
-        height: srResult.masterHeight,
-        url: srResult.masterUrl,
-        bytes: srResult.masterBytes,
-        target16kReached: true,
-        neuralSrRequested: true,
-        neuralSrExecuted: srResult.neuralSrExecuted,
-        neuralSrProvider: srResult.neuralSrProvider,
-        neuralSrModel: srResult.neuralSrModel,
-        modelInputWidth: srResult.modelInputWidth,
-        modelInputHeight: srResult.modelInputHeight,
-        modelNativeOutputWidth: srResult.modelNativeOutputWidth,
-        modelNativeOutputHeight: srResult.modelNativeOutputHeight,
-        modelNativeScaleFactor: srResult.modelNativeScaleFactor,
-        postAiResizeUsed: srResult.postAiResizeUsed,
-        postAiResizeMethod: srResult.postAiResizeMethod,
-        finalMasterWidth: srResult.finalMasterWidth,
-        finalMasterHeight: srResult.finalMasterHeight,
-        realAiPixelGeneration: srResult.realAiPixelGeneration,
-        tileSize: srResult.tileSize,
-        tileOverlap: srResult.tileOverlap,
-        tileCount: srResult.tileCount,
-        tileSeamsDetected: 0
+        width: report.master?.width || report.original?.width,
+        height: report.master?.height || report.original?.height,
+        url: report.master?.url || report.activeAssetUrl,
+        bytes: report.master?.bytes || 0,
+        target4kReached: Math.max(report.master?.width || 0, report.master?.height || 0) >= 3840,
+        neuralSrRequested: Boolean(report.superResolution?.requested),
+        neuralSrExecuted: Boolean(report.superResolution?.executed),
+        neuralSrProvider: report.superResolution?.provider || 'NONE',
+        neuralSrModel: report.superResolution?.model || null,
+        modelInputWidth: report.original?.width || null,
+        modelInputHeight: report.original?.height || null,
+        modelNativeOutputWidth: report.superResolution?.nativeOutputDimensions?.width || null,
+        modelNativeOutputHeight: report.superResolution?.nativeOutputDimensions?.height || null,
+        modelNativeScaleFactor: report.superResolution?.executed ? `${report.superResolution.scaleFactor}.0x` : '1.0x',
+        postAiResizeUsed: true,
+        postAiResizeMethod: 'OPENCV_LANCZOS4_AREA',
+        finalMasterWidth: report.master?.width || null,
+        finalMasterHeight: report.master?.height || null,
+        realAiPixelGeneration: Boolean(report.superResolution?.executed)
       },
-      peopleRemoval: {
-        autoRemovePeople: options.autoRemovePeople !== false,
-        personCount: removalResult.personCount,
-        removedCount: removalResult.removedCount,
-        cleanedUrl: removalResult.cleanedUrl,
-        hasCleanedVersion: Boolean(removalResult.cleanedUrl)
-      },
-      depth: {
-        depthModel: depthResult.depthModel,
-        depthWidth: depthResult.width,
-        depthHeight: depthResult.height,
-        depthAsset: depthResult.url,
-        depthEffectVisible: true
-      },
+      peopleRemoval: report.peopleRemoval,
+      geometryCorrection: report.geometryCorrection,
+      colorCorrection: report.colorCorrection,
+      qualityWarnings: report.qualityWarnings || [],
       viewer: {
         viewerMode,
         normalFov: 50,
         wideFov: 60,
-        horizontalLookLimitDeg: 18,
-        verticalLookLimitDeg: 10,
-        parallaxEnabled: true,
-        presets: ['NORMAL', 'WIDE', 'LEFT VIEW', 'CENTER', 'RIGHT VIEW', 'LOOK UP', 'LOOK DOWN', 'CLOSE VIEW', 'RESET']
+        presets: ['FULL_WIDE', 'LEFT', 'CENTER', 'RIGHT', 'CLOSE', 'RESET']
       },
-      derivatives: srResult.derivatives,
-      activeAssetUrl: activeVisualUrl,
+      derivatives: {
+        master: report.derivatives?.master || null,
+        desktop4k: report.derivatives?.desktop4k || null,
+        standard2k: report.derivatives?.standard2k || null,
+        mobile1080p: report.derivatives?.mobile1080p || null,
+        standard4k: report.derivatives?.desktop4k || null,
+        mobile2k: report.derivatives?.mobile1080p || null
+      },
+      registeredUploadUrls: report.registeredUploadUrls || [],
+      activeAssetUrl: report.activeAssetUrl,
       nominalTokenCost: 25,
       reservedTokenAmount: options.isTestAccount ? 0 : 25
     };

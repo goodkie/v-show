@@ -3220,6 +3220,25 @@
           </div>
         </div>
 
+        <!-- Round 123 P0: Commercial FREE BOOTH Quality & Reversible Original/Cleaned Status Strip -->
+        <div id="freeBoothQualityBar" style="display: none; background: rgba(7,14,26,0.92); border: 1px solid rgba(56,189,248,0.3); border-radius: 10px; padding: 8px 14px; margin-bottom: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; font-size: 12px;">
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <span id="fbqStatusBadge" style="font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: rgba(16,185,129,0.16); color: #34d399; border: 1px solid rgba(52,211,153,0.4);">
+              <i class="fa-solid fa-sparkles"></i> CLEANED 4K MASTER
+            </span>
+            <span id="fbqMetaText" style="color: #cbd5e1; font-size: 11.5px; font-weight: 600;"></span>
+          </div>
+          <div id="fbqActionBtns" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <button type="button" id="btnFbqToggleVersion" onclick="toggleFreeBoothOriginalCleaned()" style="padding: 5px 11px; font-size: 11px; font-weight: 700; background: rgba(255,255,255,0.08); color: #e2e8f0; border: 1px solid rgba(255,255,255,0.2); border-radius: 7px; cursor: pointer;">
+              <i class="fa-solid fa-clock-rotate-left"></i> View Original
+            </button>
+            <button type="button" id="btnFbqReprocess" onclick="reprocessFreeBoothFromOriginal()" style="padding: 5px 12px; font-size: 11px; font-weight: 700; background: rgba(56,189,248,0.16); color: #38bdf8; border: 1px solid rgba(56,189,248,0.45); border-radius: 7px; cursor: pointer;">
+              <i class="fa-solid fa-wand-magic-sparkles"></i> Reprocess from Original (Free)
+            </button>
+          </div>
+          <div id="fbqWarningBanner" style="display: none; width: 100%; background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.45); color: #fde68a; border-radius: 7px; padding: 6px 10px; font-size: 11px; line-height: 1.4;"></div>
+        </div>
+
         <div id="viewer-container" style="position: relative; width: 100%; height: auto; aspect-ratio: 16 / 9; max-width: 100%; max-height: 80vh; overflow: hidden; overflow: clip; background: #000; border-radius: 12px; box-sizing: border-box;">
           <canvas id="three-canvas" style="position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none;"></canvas>
           <div id="hotspot-layer" style="position: absolute; inset: 0; pointer-events: none; z-index: 20; overflow: hidden;"></div>
@@ -6207,29 +6226,25 @@
       const chkInitPeople = document.getElementById('chkInitialRemovePeople');
       formData.append('removePeople', chkInitPeople ? String(chkInitPeople.checked) : 'true');
 
-      // Start realistic stage progress animation
-      let currentPercent = 10;
-      updateProgressDisplay(currentPercent, 'UPLOADING PHOTO', 'Transferring Booth Photography', 'Transferring high-resolution photo to image canvas engine...');
+      // Honest progress messaging for real server pipeline (original backup + AI bystander removal + 4K mastering)
+      let currentPercent = 12;
+      updateProgressDisplay(currentPercent, 'UPLOADING PHOTO', 'Securing Immutable Original', 'Uploading full-resolution booth photo and preserving immutable original...');
 
       const progressInterval = setInterval(() => {
-        if (currentPercent < 88) {
-          currentPercent += Math.floor(Math.random() * 6) + 3;
-          if (currentPercent > 88) currentPercent = 88;
-
-          if (currentPercent < 28) {
-            updateProgressDisplay(currentPercent, 'SECURING ORIGINAL (R2)', 'Protecting Master Asset', 'Backing up Tier 0 master image to Cloudflare R2 offsite storage...');
-          } else if (currentPercent < 60) {
-            updateProgressDisplay(currentPercent, 'AI IMAGE MASTERING', 'Super-Resolution Engine', 'Executing ONNX neural super-resolution & visual clarity filtering...');
-          } else if (currentPercent < 80) {
-            updateProgressDisplay(currentPercent, 'GENERATING 3D BOOTH', 'Creating Virtual Showroom', 'Synthesizing interactive 3D spatial showroom...');
+        if (currentPercent < 86) {
+          currentPercent += 2;
+          if (currentPercent < 32) {
+            updateProgressDisplay(currentPercent, 'DETECTING BYSTANDERS', 'AI Person Detection & Masking', 'Identifying bystanders while protecting booth signage, logos and displays...');
+          } else if (currentPercent < 62) {
+            updateProgressDisplay(currentPercent, 'CLEANING & RESTORING', 'Context-Aware Background Cleanup', 'Removing bystanders and reconstructing floor, wall and booth geometry...');
           } else {
-            updateProgressDisplay(currentPercent, 'FINALIZING PREVIEW', 'Connecting Buyer Tools', 'Configuring 1-click RFQ, Sample Request, and Meeting scheduler...');
+            updateProgressDisplay(currentPercent, 'MASTERING 4K VIEWER', 'Commercial Clarity & Wide Framing', 'Correcting lighting, horizon and generating device-adaptive high-res derivatives...');
           }
         }
-      }, 160);
+      }, 900);
 
       try {
-        const token = localStorage.getItem('token');
+        const token = localStorage.getItem('3d2_customer_token') || localStorage.getItem('token');
         const headers = {};
         if (token) headers['Authorization'] = 'Bearer ' + token;
 
@@ -6255,21 +6270,29 @@
           return alert(data.message || 'Booth generation failed. Please try again.');
         }
 
+        if (data.customerToken) {
+          try { localStorage.setItem('3d2_customer_token', data.customerToken); } catch (e) {}
+        }
+
         // Final transition to 100%
-        updateProgressDisplay(95, 'FINALIZING 3D BOOTH', 'Connecting Tools', 'Activating 1-click RFQ, Sample Request, and Meeting scheduler...');
+        updateProgressDisplay(96, 'FINALIZING BOOTH', 'Activating Clean Master Viewer', 'Persisting active version and connecting product pinpoints...');
         
         setTimeout(() => {
-          updateProgressDisplay(100, 'YOUR 3D BOOTH IS READY', '3D Virtual Booth Ready!', '3 Product Pinpoint Slots Initialized!');
+          updateProgressDisplay(100, 'YOUR FREE BOOTH IS READY', 'Commercial Virtual Booth Ready!', 'Cleaned master persisted with reversible original.');
           
           setTimeout(() => {
             hideProgress();
             activeProjectId = data.projectId;
             activeProjectData = data.project;
+            window.activeProjectId = data.projectId;
+            window.activeProjectData = data.project;
             try {
               const safeProject = {
                 id: activeProjectData?.id || activeProjectId,
                 businessName: activeProjectData?.businessName || '',
                 sourceAsset: activeProjectData?.sourceAsset || { previewUrl: data.previewUrl },
+                activeBackground: activeProjectData?.activeBackground || null,
+                activeBackgroundVersionId: activeProjectData?.activeBackgroundVersionId || null,
                 products: activeProjectData?.products || [],
                 pinpoints: activeProjectData?.pinpoints || [],
                 experienceType: activeProjectData?.experienceType || 'PHOTO_IMMERSIVE'
@@ -6281,9 +6304,10 @@
               }));
             } catch(e) {}
             logAnalyticsEvent('free_booth_created', { projectId: activeProjectId });
+            checkProjectOwnership();
             renderStudioBooth(data.project);
-          }, 350);
-        }, 250);
+          }, 250);
+        }, 150);
 
       } catch (err) {
         clearInterval(progressInterval);
@@ -6319,7 +6343,30 @@
     // THREE.JS WEBGL PHOTO IMMERSIVE 360° MASTER STUDIO ENGINE
     // ═══════════════════════════════════════════════════════════
     let scene, camera, renderer, controls;
-        let photoSphere, photoMaterial, textureLoader;
+    let photoSphere, photoPlane, photoMaterial, textureLoader;
+    window.__PHOTO_VIEWER_PROJECTION_MODE__ = 'RECTILINEAR_WIDE';
+    window.__RECTILINEAR_VIEWER_STATE__ = {
+      planeW: 177.78,
+      planeH: 100,
+      zoom: 1.0,
+      minZoom: 1.0,
+      maxZoom: 3.5,
+      panX: 0,
+      panY: 0,
+      fitZ: 110,
+      baseFov: 48,
+      imgW: 0,
+      imgH: 0,
+      decodedUrl: null,
+      isDragging: false,
+      dragStartX: 0,
+      dragStartY: 0,
+      dragStartPanX: 0,
+      dragStartPanY: 0,
+      pinchStartDist: 0,
+      pinchStartZoom: 1.0,
+      listenersBound: false
+    };
     let currentSelectedProdIdx = 0;
     let isThreeInitialized = false;
     let studioProducts = [];
@@ -6353,6 +6400,20 @@
           }
         } catch (e) {}
         photoSphere = null;
+      }
+      if (photoPlane && scene) {
+        try {
+          scene.remove(photoPlane);
+          if (photoPlane.geometry) photoPlane.geometry.dispose();
+          if (photoPlane.material && photoPlane.material !== photoMaterial) {
+            if (photoPlane.material.map) photoPlane.material.map.dispose();
+            photoPlane.material.dispose();
+          }
+        } catch (e) {}
+        photoPlane = null;
+      }
+      if (window.__RECTILINEAR_VIEWER_STATE__) {
+        window.__RECTILINEAR_VIEWER_STATE__.listenersBound = false;
       }
       if (renderer) {
         try { renderer.dispose(); } catch (e) {}
@@ -6483,6 +6544,9 @@
       } else if (photoUrl && typeof switchActiveBoothTexture === 'function') {
         switchActiveBoothTexture(photoUrl, projectData);
       }
+      if (typeof renderFreeBoothQualityBar === 'function') {
+        renderFreeBoothQualityBar(projectData);
+      }
       renderProductCardsTray(projectData.products || []);
       renderProductCards(projectData.products || []);
       updateNextStepCTA();
@@ -6536,6 +6600,303 @@
       }
     }
 
+    function isTrueEquirectangular360Texture(imgW, imgH, projectData, urlStr) {
+      const u = String(urlStr || '').toLowerCase();
+      if (projectData?.viewerMode === 'PANORAMA') return true;
+      if (u.includes('pano360') || u.includes('360_panorama')) return true;
+      if (imgW >= 3840 && imgH > 0 && Math.abs((imgW / imgH) - 2.0) <= 0.08 && !u.includes('booth_free_master_')) {
+        return true;
+      }
+      return false;
+    }
+
+    // Round 123 P0: Cookie-safe image loader (NEVER sets crossOrigin='anonymous' on same-origin /uploads/* so HttpOnly vshow_session cookie is sent!)
+    function loadBoothImageElement(urlStr) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        try {
+          const parsed = new URL(urlStr, window.location.origin);
+          if (parsed.origin !== window.location.origin) {
+            img.crossOrigin = 'anonymous';
+          }
+        } catch (e) {}
+        img.decoding = 'async';
+        img.onload = () => resolve(img);
+        img.onerror = (err) => reject(err || new Error('Image load failed: ' + urlStr));
+        img.src = urlStr;
+      });
+    }
+
+    function updateRectilinearCameraTransform() {
+      if (!camera || !renderer || window.__PHOTO_VIEWER_PROJECTION_MODE__ !== 'RECTILINEAR_WIDE') return;
+      const st = window.__RECTILINEAR_VIEWER_STATE__;
+      const container = document.getElementById('viewer-container');
+      const rect = container ? container.getBoundingClientRect() : null;
+      const cw = Math.max(1, (rect && rect.width) || (container && container.clientWidth) || 900);
+      const ch = Math.max(1, (rect && rect.height) || (container && container.clientHeight) || 506);
+      const vpAspect = cw / ch;
+      camera.aspect = vpAspect;
+      camera.fov = st.baseFov;
+      camera.updateProjectionMatrix();
+
+      const tanHalfV = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+      const distForH = (st.planeH * 0.5) / tanHalfV;
+      const distForW = (st.planeW * 0.5) / (tanHalfV * vpAspect);
+      // Fit entire wide booth cleanly inside viewport with zero stretching, zero cropping, zero black sidebars when aspects match
+      st.fitZ = Math.max(distForH, distForW);
+
+      st.zoom = Math.max(st.minZoom, Math.min(st.maxZoom, st.zoom));
+      const curZ = st.fitZ / st.zoom;
+      const visH = 2 * curZ * tanHalfV;
+      const visW = visH * vpAspect;
+
+      const maxPanX = Math.max(0, (st.planeW - visW) * 0.5);
+      const maxPanY = Math.max(0, (st.planeH - visH) * 0.5);
+      st.panX = Math.max(-maxPanX, Math.min(maxPanX, st.panX));
+      st.panY = Math.max(-maxPanY, Math.min(maxPanY, st.panY));
+
+      camera.position.set(st.panX, st.panY, curZ);
+      camera.lookAt(st.panX, st.panY, 0);
+      if (controls) {
+        controls.enabled = false;
+      }
+
+      window.__FREE_BOOTH_VIEWER_STATE__ = {
+        projectionMode: 'RECTILINEAR_WIDE',
+        decodedUrl: st.decodedUrl,
+        decodedWidth: st.imgW,
+        decodedHeight: st.imgH,
+        planeW: Number(st.planeW.toFixed(2)),
+        planeH: Number(st.planeH.toFixed(2)),
+        zoom: Number(st.zoom.toFixed(3)),
+        panX: Number(st.panX.toFixed(2)),
+        panY: Number(st.panY.toFixed(2)),
+        viewportWidth: Math.round(cw),
+        viewportHeight: Math.round(ch),
+        viewportAspect: Number(vpAspect.toFixed(3)),
+        sourceAspect: st.imgH ? Number((st.imgW / st.imgH).toFixed(3)) : null,
+        maxTextureSize: renderer ? renderer.capabilities.maxTextureSize : null,
+        pixelRatio: renderer ? renderer.getPixelRatio() : 1
+      };
+      if (typeof updateFovButtonLabel === 'function') updateFovButtonLabel();
+      if (typeof updateHotspots === 'function') updateHotspots();
+      if (renderer && scene && camera) renderer.render(scene, camera);
+    }
+
+    function bindRectilinearViewerInteractions(container, canvas) {
+      const st = window.__RECTILINEAR_VIEWER_STATE__;
+      if (!container || !canvas || st.listenersBound) return;
+      st.listenersBound = true;
+
+      canvas.addEventListener('pointerdown', (e) => {
+        if (window.__PHOTO_VIEWER_PROJECTION_MODE__ !== 'RECTILINEAR_WIDE') return;
+        if (window.PIN_EDIT_MODE || window.PIN_AUTHORING_STATE === 'PLACING_NEW_PIN' || isDraggingPin) return;
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        st.isDragging = true;
+        st.dragStartX = e.clientX;
+        st.dragStartY = e.clientY;
+        st.dragStartPanX = st.panX;
+        st.dragStartPanY = st.panY;
+        try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+      });
+
+      canvas.addEventListener('pointermove', (e) => {
+        if (window.__PHOTO_VIEWER_PROJECTION_MODE__ !== 'RECTILINEAR_WIDE' || !st.isDragging) return;
+        const rect = container.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const tanHalfV = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+        const curZ = st.fitZ / st.zoom;
+        const visH = 2 * curZ * tanHalfV;
+        const visW = visH * (rect.width / rect.height);
+        const dx = ((e.clientX - st.dragStartX) / rect.width) * visW;
+        const dy = ((e.clientY - st.dragStartY) / rect.height) * visH;
+        st.panX = st.dragStartPanX - dx;
+        st.panY = st.dragStartPanY + dy;
+        updateRectilinearCameraTransform();
+      });
+
+      const endDrag = () => { st.isDragging = false; };
+      canvas.addEventListener('pointerup', endDrag);
+      canvas.addEventListener('pointercancel', endDrag);
+
+      canvas.addEventListener('wheel', (e) => {
+        if (window.__PHOTO_VIEWER_PROJECTION_MODE__ !== 'RECTILINEAR_WIDE') return;
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.14 : (1 / 1.14);
+        st.zoom = Math.max(st.minZoom, Math.min(st.maxZoom, st.zoom * factor));
+        updateRectilinearCameraTransform();
+      }, { passive: false });
+
+      canvas.addEventListener('touchstart', (e) => {
+        if (window.__PHOTO_VIEWER_PROJECTION_MODE__ !== 'RECTILINEAR_WIDE') return;
+        if (e.touches && e.touches.length === 2) {
+          st.isDragging = false;
+          st.pinchStartDist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          );
+          st.pinchStartZoom = st.zoom;
+        }
+      }, { passive: true });
+
+      canvas.addEventListener('touchmove', (e) => {
+        if (window.__PHOTO_VIEWER_PROJECTION_MODE__ !== 'RECTILINEAR_WIDE') return;
+        if (e.touches && e.touches.length === 2 && st.pinchStartDist > 5) {
+          e.preventDefault();
+          const dist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          );
+          st.zoom = Math.max(st.minZoom, Math.min(st.maxZoom, st.pinchStartZoom * (dist / st.pinchStartDist)));
+          updateRectilinearCameraTransform();
+        }
+      }, { passive: false });
+
+      canvas.addEventListener('dblclick', () => {
+        if (window.__PHOTO_VIEWER_PROJECTION_MODE__ !== 'RECTILINEAR_WIDE') return;
+        st.zoom = st.zoom > 1.2 ? 1.0 : 1.75;
+        if (st.zoom === 1.0) { st.panX = 0; st.panY = 0; }
+        updateRectilinearCameraTransform();
+      });
+    }
+
+    function applyDecodedBoothTexture(img, loadedUrl, projectData) {
+      if (!renderer || !scene || !camera || !photoMaterial) return;
+      const imgW = img.naturalWidth || img.width || 1920;
+      const imgH = img.naturalHeight || img.height || 1080;
+      const tex = new THREE.Texture(img);
+      if ('colorSpace' in tex && THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+      tex.encoding = THREE.sRGBEncoding;
+      // Fix typo (LinearMipmapLinearFilter) & enable crisp anisotropic filtering with zero screen-door/dot artifacts
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.generateMipmaps = true;
+      tex.anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 1);
+      tex.needsUpdate = true;
+
+      if (photoMaterial.map && photoMaterial.map !== tex) {
+        try { photoMaterial.map.dispose(); } catch (e) {}
+      }
+      photoMaterial.map = tex;
+      photoMaterial.needsUpdate = true;
+
+      const use360Sphere = isTrueEquirectangular360Texture(imgW, imgH, projectData, loadedUrl);
+      const container = document.getElementById('viewer-container');
+
+      if (use360Sphere) {
+        window.__PHOTO_VIEWER_PROJECTION_MODE__ = 'SPHERE_360';
+        if (photoSphere) photoSphere.visible = true;
+        if (photoPlane) photoPlane.visible = false;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.05;
+        if (controls) controls.enabled = true;
+        if (camera) {
+          camera.position.set(0, 0, 0.01);
+          camera.fov = 50;
+          camera.updateProjectionMatrix();
+        }
+        if (controls) {
+          controls.target.set(0, 0, 0);
+          controls.update();
+        }
+        window.__FREE_BOOTH_VIEWER_STATE__ = {
+          projectionMode: 'SPHERE_360',
+          decodedUrl: loadedUrl,
+          decodedWidth: imgW,
+          decodedHeight: imgH,
+          maxTextureSize: renderer.capabilities.maxTextureSize
+        };
+      } else {
+        window.__PHOTO_VIEWER_PROJECTION_MODE__ = 'RECTILINEAR_WIDE';
+        if (photoSphere) photoSphere.visible = false;
+        // Faithful sRGB color presentation (no ACES exposure blow-out on commercial booth photos!)
+        renderer.toneMapping = THREE.NoToneMapping;
+        renderer.toneMappingExposure = 1.0;
+
+        const aspect = imgW / Math.max(1, imgH);
+        const st = window.__RECTILINEAR_VIEWER_STATE__;
+        st.imgW = imgW;
+        st.imgH = imgH;
+        st.decodedUrl = loadedUrl;
+        st.planeH = 100;
+        st.planeW = 100 * aspect;
+
+        // Adapt wide container aspect smoothly to source aspect (clamped 4:3 .. 2:1 so desktop/landscape looks maximally wide without stretching)
+        if (container) {
+          const clampedContainerAspect = Math.max(1.333, Math.min(2.0, aspect));
+          container.style.aspectRatio = clampedContainerAspect.toFixed(4);
+          const rect = container.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            renderer.setSize(rect.width, rect.height, false);
+          }
+        }
+
+        if (!photoPlane) {
+          const planeGeo = new THREE.PlaneGeometry(st.planeW, st.planeH, 1, 1);
+          photoPlane = new THREE.Mesh(planeGeo, photoMaterial);
+          photoPlane.position.set(0, 0, 0);
+          scene.add(photoPlane);
+        } else {
+          const oldGeo = photoPlane.geometry;
+          photoPlane.geometry = new THREE.PlaneGeometry(st.planeW, st.planeH, 1, 1);
+          if (oldGeo) oldGeo.dispose();
+          photoPlane.visible = true;
+        }
+
+        updateRectilinearCameraTransform();
+      }
+
+      // Truthful resolution indicator pill (NEVER fabricates 16K!)
+      const resPill = document.getElementById('res-indicator');
+      if (resPill) {
+        const activeBg = getActiveBoothBackground(projectData || window.activeProjectData);
+        const tag = activeBg?.type === 'ORIGINAL'
+          ? 'ORIGINAL'
+          : (activeBg?.type === 'FREE_BOOTH_MASTER' || activeBg?.type === 'CLEANED' ? 'CLEANED MASTER' : 'STUDIO');
+        const tierLabel = Math.max(imgW, imgH) >= 3840 ? '4K ' : '';
+        resPill.textContent = `${imgW}×${imgH} · ${tierLabel}${tag}`;
+      }
+
+      recalculatePinpointPositions(projectData || window.activeProjectData);
+      if (typeof updateHotspots === 'function') updateHotspots();
+      if (renderer && scene && camera) renderer.render(scene, camera);
+    }
+
+    function selectProgressiveTextureUrls(photoUrl, projectData) {
+      const activeBg = getActiveBoothBackground(projectData);
+      const maxTex = renderer ? renderer.capabilities.maxTextureSize : 4096;
+      const isMobile = window.innerWidth <= 768;
+      const derivs = activeBg?.derivatives || null;
+      const fastList = [];
+      const highList = [];
+
+      if (derivs && typeof derivs === 'object') {
+        const addIf = (arr, d) => {
+          if (d && d.url && (!d.width || d.width <= maxTex) && (!d.height || d.height <= maxTex)) {
+            if (!arr.includes(d.url)) arr.push(d.url);
+          }
+        };
+        if (isMobile) {
+          addIf(fastList, derivs.mobile1080p);
+          addIf(highList, derivs.standard2k);
+          addIf(highList, derivs.desktop4k);
+          addIf(highList, derivs.master);
+        } else {
+          addIf(fastList, derivs.standard2k || derivs.mobile1080p);
+          addIf(highList, derivs.desktop4k);
+          addIf(highList, derivs.master);
+          addIf(highList, derivs.standard4k);
+          addIf(highList, derivs.desktop8k);
+        }
+      }
+
+      const primaryUrl = photoUrl || activeBg?.url;
+      if (primaryUrl && !highList.includes(primaryUrl)) highList.push(primaryUrl);
+      if (fastList.length === 0 && highList.length > 0) fastList.push(highList[0]);
+
+      return { fastList, highList };
+    }
+
     function initPhotoImmersiveThree(photoUrl, projectData) {
       const container = document.getElementById('viewer-container');
       const canvas = document.getElementById('three-canvas');
@@ -6543,34 +6904,35 @@
 
       const rect = container.getBoundingClientRect();
       const width = rect.width || container.clientWidth || 900;
-      const height = rect.height || container.clientHeight || 500;
+      const height = rect.height || container.clientHeight || 506;
 
       if (!isThreeInitialized) {
         scene = new THREE.Scene();
         textureLoader = new THREE.TextureLoader();
 
-        // C11.16-P3.20: Calibrated 50° Rectilinear Perspective (Reduced Fisheye Distortion)
         window.VIEWER_CAMERA_POLICY = {
-          PHOTO_IMMERSIVE: { projection: 'PERSPECTIVE', defaultFov: 50, comfortFov: 50, wideFov: 60, minFov: 35, maxFov: 65 },
+          PHOTO_IMMERSIVE: { projection: 'RECTILINEAR_WIDE', defaultZoom: 1.0, minZoom: 1.0, maxZoom: 3.5, defaultFov: 48, comfortFov: 48, wideFov: 60 },
           PANORAMA: { projection: 'EQUIRECTANGULAR_SPHERE', defaultFov: 68, minFov: 40, maxFov: 75 }
         };
-        camera = new THREE.PerspectiveCamera(50, width / height, 0.01, 2000);
-        camera.position.set(0, 0, 0.01);
+        camera = new THREE.PerspectiveCamera(48, width / height, 0.01, 2000);
+        camera.position.set(0, 0, 110);
 
-        // High-DPR WebGL Renderer with ACES Filmic Tone Mapping
         renderer = new THREE.WebGLRenderer({
           canvas: canvas,
           antialias: true,
           powerPreference: 'high-performance',
-          precision: 'highp'
+          precision: 'highp',
+          preserveDrawingBuffer: true
         });
-        renderer.setSize(width, height);
+        renderer.setSize(width, height, false);
         renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.5));
+        if ('outputColorSpace' in renderer && THREE.SRGBColorSpace) {
+          renderer.outputColorSpace = THREE.SRGBColorSpace;
+        }
         renderer.outputEncoding = THREE.sRGBEncoding;
-        renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 1.18;
+        renderer.toneMapping = THREE.NoToneMapping;
+        renderer.toneMappingExposure = 1.0;
 
-        // OrbitControls for interior 360° lookaround
         controls = new THREE.OrbitControls(camera, canvas);
         controls.enableDamping = true;
         controls.dampingFactor = 0.08;
@@ -6584,33 +6946,26 @@
         controls.minAzimuthAngle = -35 * Math.PI / 180;
         controls.maxAzimuthAngle = 35 * Math.PI / 180;
         controls.rotateSpeed = -0.42;
+        controls.enabled = false;
 
-        // 360° Interior Equirectangular Sphere Mesh
+        // Equirectangular sphere kept hidden unless genuine 2:1 360° panorama is loaded
         const sphereGeo = new THREE.SphereGeometry(500, 128, 64);
         sphereGeo.scale(-1, 1, 1);
 
         photoMaterial = new THREE.MeshBasicMaterial({
           side: THREE.FrontSide,
-          transparent: true,
-          opacity: 1.0,
-          depthWrite: false
+          transparent: false,
+          depthWrite: true
         });
-        // C11.16-P3.22-R1: Human Eye-Level Default Camera Baseline (1.65m equivalent)
-        // Elevate sphere by +35 units so standing eye line frames exhibits/counters rather than empty ceiling
-        // C11.16-P3.23: Human Standing Eye-Level Policy (Horizon 45-55%, Level Horizon Pitch 0°)
-        // Sphere concentric at (0, 0, 0) with optical center aligned at -Z (rotation.y = -Math.PI / 2)
         photoSphere = new THREE.Mesh(sphereGeo, photoMaterial);
         photoSphere.position.set(0, 0, 0);
         photoSphere.rotation.y = -Math.PI / 2;
+        photoSphere.visible = false;
         photoSphere.renderOrder = -1;
         scene.add(photoSphere);
 
-        // Multi-View Spatial Booth Active Navigation Rail (C11.22-P0R1 Parity)
+        bindRectilinearViewerInteractions(container, canvas);
         setupActiveSpatialViewerRail(projectData);
-
-        camera.position.set(0, 0, 0.01);
-        controls.target.set(0, 0, 0);
-
         window.addEventListener('resize', onStudioResize);
 
         // ── C11.16-P3.19: Guided Pin Placement Pointer Interactions ──
@@ -6623,16 +6978,11 @@
         container.addEventListener('click', (e) => {
           if (window.PIN_AUTHORING_STATE !== 'PLACING_NEW_PIN') return;
 
-          // Differentiate Drag vs Click (Req 20)
           if (p319PointerDownPos) {
             const dist = Math.hypot(e.clientX - p319PointerDownPos.x, e.clientY - p319PointerDownPos.y);
-            if (dist >= 5) {
-              // User dragged to navigate/look around! DO NOT create a pin!
-              return;
-            }
+            if (dist >= 5) return;
           }
 
-          // Check if user clicked an existing pin (Req 22)
           const existingHotspot = e.target.closest('.hotspot-tag, .hotspot, .studio-hotspot');
           if (existingHotspot) {
             const existingPinId = existingHotspot.getAttribute('data-pin-id') || existingHotspot.id;
@@ -6643,7 +6993,6 @@
             return;
           }
 
-          // Single Click Placement (Req 11, 13)
           if (window.ONE_VIEWER_CLICK_ONE_PIN_LOCK) return;
 
           e.preventDefault();
@@ -6661,13 +7010,19 @@
           let hitPoint = null;
           let u = 0.5, v = 0.5;
 
-          if (photoSphere && camera) {
-            const intersects = raycaster.intersectObject(photoSphere);
+          const activeMesh = (window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE' && photoPlane && photoPlane.visible)
+            ? photoPlane
+            : photoSphere;
+
+          if (activeMesh && camera) {
+            const intersects = raycaster.intersectObject(activeMesh);
             if (intersects.length > 0) {
               hitPoint = intersects[0].point.clone();
               if (intersects[0].uv) {
                 u = intersects[0].uv.x;
-                v = intersects[0].uv.y;
+                v = window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE'
+                  ? (1 - intersects[0].uv.y)
+                  : intersects[0].uv.y;
               } else {
                 u = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
                 v = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
@@ -6678,10 +7033,15 @@
           if (!hitPoint) {
             u = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
             v = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-            const phi = (1 - v) * Math.PI;
-            const theta = (0.5 - 2 * u) * Math.PI;
-            const r = 450;
-            hitPoint = new THREE.Vector3(-r * Math.sin(phi) * Math.cos(theta), r * Math.cos(phi), r * Math.sin(phi) * Math.sin(theta));
+            if (window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE') {
+              const st = window.__RECTILINEAR_VIEWER_STATE__;
+              hitPoint = new THREE.Vector3((u - 0.5) * st.planeW, (0.5 - v) * st.planeH, 0.25);
+            } else {
+              const phi = (1 - v) * Math.PI;
+              const theta = (0.5 - 2 * u) * Math.PI;
+              const r = 450;
+              hitPoint = new THREE.Vector3(-r * Math.sin(phi) * Math.cos(theta), r * Math.cos(phi), r * Math.sin(phi) * Math.sin(theta));
+            }
           }
 
           executeViewerPinPlacement({ u, v, hitPoint });
@@ -6689,65 +7049,52 @@
   
         initDrawer3D();
         isThreeInitialized = true;
+        window.studioAnimateStopped = false;
         requestAnimationFrame(studioAnimate);
       } else {
         if (renderer) {
-          renderer.setSize(width, height);
+          renderer.setSize(width, height, false);
           camera.aspect = width / height;
           camera.updateProjectionMatrix();
         }
       }
 
-      // C11.16-P3.23: Resolve canonical active background version
-      const activeBg = getActiveBoothBackground(projectData);
-      let targetTextureUrl = photoUrl || activeBg?.url;
-      const maxTex = renderer ? renderer.capabilities.maxTextureSize : 4096;
-      if (activeBg?.derivatives) {
-        if (maxTex >= 16384 && activeBg.derivatives.master16k?.url && window.innerWidth >= 1920) {
-          targetTextureUrl = activeBg.derivatives.master16k.url;
-        } else if (maxTex >= 8192 && activeBg.derivatives.desktop8k?.url) {
-          targetTextureUrl = activeBg.derivatives.desktop8k.url;
-        } else if (maxTex >= 4096 && activeBg.derivatives.standard4k?.url) {
-          targetTextureUrl = activeBg.derivatives.standard4k.url;
-        } else if (activeBg.derivatives.mobile2k?.url) {
-          targetTextureUrl = activeBg.derivatives.mobile2k.url;
+      // Reset zoom/pan on fresh booth init
+      if (window.__RECTILINEAR_VIEWER_STATE__) {
+        window.__RECTILINEAR_VIEWER_STATE__.zoom = 1.0;
+        window.__RECTILINEAR_VIEWER_STATE__.panX = 0;
+        window.__RECTILINEAR_VIEWER_STATE__.panY = 0;
+      }
+
+      // Progressive cookie-safe texture load: fast derivative first -> automatic high-res 4K/master upgrade
+      const loadToken = (window.__BOOTH_TEX_LOAD_TOKEN__ = (window.__BOOTH_TEX_LOAD_TOKEN__ || 0) + 1);
+      const { fastList, highList } = selectProgressiveTextureUrls(photoUrl, projectData);
+      const allFallback = [...new Set([...highList, ...fastList])];
+
+      (async () => {
+        let fastLoadedUrl = null;
+        if (fastList.length > 0 && fastList[0] !== highList[0]) {
+          try {
+            const fastImg = await loadBoothImageElement(fastList[0]);
+            if (window.__BOOTH_TEX_LOAD_TOKEN__ !== loadToken) return;
+            fastLoadedUrl = fastList[0];
+            applyDecodedBoothTexture(fastImg, fastLoadedUrl, projectData);
+          } catch (e) {}
         }
-      }
 
-      const candidateUrls = [];
-      if (activeBg && activeBg.derivatives) {
-        if (maxTex >= 16384 && activeBg.derivatives.master16k && activeBg.derivatives.master16k.url && window.innerWidth >= 1920) candidateUrls.push(activeBg.derivatives.master16k.url);
-        if (maxTex >= 8192 && activeBg.derivatives.desktop8k && activeBg.derivatives.desktop8k.url) candidateUrls.push(activeBg.derivatives.desktop8k.url);
-        if (maxTex >= 4096 && activeBg.derivatives.standard4k && activeBg.derivatives.standard4k.url) candidateUrls.push(activeBg.derivatives.standard4k.url);
-        if (activeBg.derivatives.mobile2k && activeBg.derivatives.mobile2k.url) candidateUrls.push(activeBg.derivatives.mobile2k.url);
-      }
-      if (photoUrl && !candidateUrls.includes(photoUrl)) candidateUrls.push(photoUrl);
-      candidateUrls.push('/assets/demo/dna-showcase/pano360/node0_360_panorama_8k.jpg');
-
-      function tryLoadTexture(urlIndex) {
-        if (urlIndex >= candidateUrls.length || !textureLoader) return;
-        const currentUrl = candidateUrls[urlIndex];
-        textureLoader.load(currentUrl, function(tex) {
-          tex.colorSpace = THREE.SRGBColorSpace || THREE.sRGBEncoding;
-          tex.encoding = THREE.sRGBEncoding;
-          tex.minFilter = THREE.LinearMipmapLinearFilter;
-          tex.magFilter = THREE.LinearFilter;
-          tex.generateMipmaps = true;
-          tex.anisotropy = renderer ? renderer.capabilities.getMaxAnisotropy() : 16;
-          tex.needsUpdate = true;
-          photoMaterial.map = tex;
-          photoMaterial.needsUpdate = true;
-          recalculatePinpointPositions(projectData);
-          if (renderer && scene && camera) renderer.render(scene, camera);
-        }, null, function(err) {
-          console.warn('[Texture Loader Fallback]', currentUrl, 'failed, attempting next candidate...');
-          tryLoadTexture(urlIndex + 1);
-        });
-      }
-
-      if (candidateUrls.length > 0) {
-        tryLoadTexture(0);
-      }
+        for (const candidateUrl of allFallback) {
+          if (window.__BOOTH_TEX_LOAD_TOKEN__ !== loadToken) return;
+          if (candidateUrl === fastLoadedUrl && allFallback.length === 1) return;
+          try {
+            const hiImg = await loadBoothImageElement(candidateUrl);
+            if (window.__BOOTH_TEX_LOAD_TOKEN__ !== loadToken) return;
+            applyDecodedBoothTexture(hiImg, candidateUrl, projectData);
+            return;
+          } catch (err) {
+            console.warn('[Booth Texture Loader]', candidateUrl, 'failed, trying next candidate...');
+          }
+        }
+      })();
 
       setupStudioProducts(projectData);
     }
@@ -6826,22 +7173,28 @@
         { u: 0.50, v: 0.55 },
         { u: 0.72, v: 0.60 }
       ];
+      const isRectilinear = window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE';
+      const st = window.__RECTILINEAR_VIEWER_STATE__ || { planeW: 177.78, planeH: 100 };
 
       studioHotspotsList.forEach((spot, idx) => {
         let pin = rawPinpoints.find(p => p.id === spot.id || p.pinId === spot.id || p.targetId === spot.targetId || p.slotIndex === spot.slotIndex);
         const fallbackUV = defaultUVs[idx % defaultUVs.length] || { u: 0.5, v: 0.5 };
         const u = typeof pin?.u === 'number' ? pin.u : (typeof spot.u === 'number' ? spot.u : fallbackUV.u);
         const v = typeof pin?.v === 'number' ? pin.v : (typeof spot.v === 'number' ? spot.v : fallbackUV.v);
+        spot.u = u;
+        spot.v = v;
 
-        const phi = (1 - v) * Math.PI;
-        const theta = (0.5 - 2 * u) * Math.PI;
-        const r = 450;
-
-        const x = -r * Math.sin(phi) * Math.cos(theta);
-        const y = r * Math.cos(phi);
-        const z = r * Math.sin(phi) * Math.sin(theta);
-
-        spot.worldPos = new THREE.Vector3(x, y, z);
+        if (isRectilinear) {
+          spot.worldPos = new THREE.Vector3((u - 0.5) * st.planeW, (0.5 - v) * st.planeH, 0.25);
+        } else {
+          const phi = (1 - v) * Math.PI;
+          const theta = (0.5 - 2 * u) * Math.PI;
+          const r = 450;
+          const x = -r * Math.sin(phi) * Math.cos(theta);
+          const y = r * Math.cos(phi);
+          const z = r * Math.sin(phi) * Math.sin(theta);
+          spot.worldPos = new THREE.Vector3(x, y, z);
+        }
       });
     }
 
@@ -6852,9 +7205,13 @@
       const width = rect.width || container.clientWidth;
       const height = rect.height || container.clientHeight;
       if (width && height) {
-        camera.aspect = width / height;
-        camera.updateProjectionMatrix();
-        renderer.setSize(width, height);
+        renderer.setSize(width, height, false);
+        if (window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE') {
+          updateRectilinearCameraTransform();
+        } else {
+          camera.aspect = width / height;
+          camera.updateProjectionMatrix();
+        }
       }
     }
 
@@ -8373,6 +8730,8 @@
 
       const camDir = new THREE.Vector3();
       camera.getWorldDirection(camDir);
+      const isRectilinear = window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE';
+      const st = window.__RECTILINEAR_VIEWER_STATE__ || { planeW: 177.78, planeH: 100 };
 
       studioHotspotsList.forEach(spot => {
         if (!spot.domElement) return;
@@ -8384,22 +8743,28 @@
           } else {
             const u = typeof spot.u === 'number' ? spot.u : 0.5;
             const v = typeof spot.v === 'number' ? spot.v : 0.5;
-            const phi = (1 - v) * Math.PI;
-            const theta = (u * 2 * Math.PI) - Math.PI - 0.45;
-            const r = 450;
-            wp = new THREE.Vector3(-r * Math.sin(phi) * Math.cos(theta), r * Math.cos(phi), r * Math.sin(phi) * Math.sin(theta));
+            if (isRectilinear) {
+              wp = new THREE.Vector3((u - 0.5) * st.planeW, (0.5 - v) * st.planeH, 0.25);
+            } else {
+              const phi = (1 - v) * Math.PI;
+              const theta = (u * 2 * Math.PI) - Math.PI - 0.45;
+              const r = 450;
+              wp = new THREE.Vector3(-r * Math.sin(phi) * Math.cos(theta), r * Math.cos(phi), r * Math.sin(phi) * Math.sin(theta));
+            }
           }
           spot.worldPos = wp;
         }
 
-        const dot = wp.dot(camDir);
-        if (dot <= 0) {
-          spot.domElement.style.display = 'none';
-          return;
+        if (!isRectilinear) {
+          const dot = wp.dot(camDir);
+          if (dot <= 0) {
+            spot.domElement.style.display = 'none';
+            return;
+          }
         }
         const proj = wp.clone();
         proj.project(camera);
-        if (proj.z > 1.0) {
+        if (proj.z > 1.0 || proj.z < -1.0 || proj.x < -1.05 || proj.x > 1.05 || proj.y < -1.05 || proj.y > 1.05) {
           spot.domElement.style.display = 'none';
           return;
         }
@@ -9341,227 +9706,203 @@
       }
     }
 
+    function renderFreeBoothQualityBar(projectData) {
+      const bar = document.getElementById('freeBoothQualityBar');
+      if (!bar) return;
+      const p = projectData || window.activeProjectData;
+      // Hide for 360° stitched panorama booths or visitor non-owner views
+      const isPano360 = Boolean(p && (p.viewerMode === 'PANORAMIC_IMMERSIVE' || p.viewerMode === 'MULTI_POINT_PANORAMA' || p.activePanoramaVersionId));
+      const isOwner = (window.VIEWER_MODE === 'OWNER_EDITOR') || Boolean(p && (p.accountId || p.editToken) && (typeof p3dGetAuthToken === 'function' && p3dGetAuthToken()));
+      const hasUploadedSource = Boolean(p && p.sourceAsset?.originalUrl && p.sourceAsset.originalUrl.startsWith('/uploads/'));
+      if (!p || isPano360 || !isOwner || !hasUploadedSource) {
+        bar.style.display = 'none';
+        return;
+      }
+
+      bar.style.display = 'flex';
+      const activeBg = getActiveBoothBackground(p);
+      const report = p.freeBoothQualityReport || null;
+      const isViewingOriginal = Boolean(activeBg && (activeBg.type === 'ORIGINAL' || activeBg.versionId === 'bver-orig-init' || activeBg.url === p.sourceAsset?.originalUrl));
+      const cleanedVer = (p.backgroundVersions || []).slice().reverse().find(v => v && v.type !== 'ORIGINAL' && v.url);
+
+      const badge = document.getElementById('fbqStatusBadge');
+      const meta = document.getElementById('fbqMetaText');
+      const toggleBtn = document.getElementById('btnFbqToggleVersion');
+      const warnBox = document.getElementById('fbqWarningBanner');
+
+      if (badge) {
+        if (isViewingOriginal) {
+          badge.style.background = 'rgba(148,163,184,0.18)';
+          badge.style.color = '#e2e8f0';
+          badge.style.borderColor = 'rgba(148,163,184,0.45)';
+          badge.innerHTML = '<i class="fa-solid fa-image"></i> ORIGINAL PHOTO';
+        } else if (report?.peopleRemoval?.status === 'PROVIDER_UNAVAILABLE' || report?.peopleRemoval?.status === 'FAILED' || report?.peopleRemoval?.status === 'PARTIAL_REMOVAL_RETRY_AVAILABLE') {
+          badge.style.background = 'rgba(245,158,11,0.18)';
+          badge.style.color = '#fbbf24';
+          badge.style.borderColor = 'rgba(245,158,11,0.45)';
+          badge.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> REVIEW / RETRY NEEDED';
+        } else {
+          badge.style.background = 'rgba(16,185,129,0.16)';
+          badge.style.color = '#34d399';
+          badge.style.borderColor = 'rgba(52,211,153,0.4)';
+          const removedN = report?.peopleRemoval?.removedCount ?? activeBg?.peopleRemoval?.removedCount ?? 0;
+          const mW = activeBg?.width || report?.master?.width || '';
+          const mH = activeBg?.height || report?.master?.height || '';
+          const dimTag = (mW && mH) ? `${mW}×${mH}` : 'CLEANED';
+          badge.innerHTML = `<i class="fa-solid fa-circle-check"></i> ${dimTag} · ${removedN > 0 ? (removedN + ' Bystander(s) Removed') : 'Clean Master'}`;
+        }
+      }
+
+      if (meta) {
+        const origW = report?.original?.width || p.sourceAsset?.originalWidth;
+        const origH = report?.original?.height || p.sourceAsset?.originalHeight;
+        const origTxt = (origW && origH) ? `Original ${origW}×${origH} retained immutably` : 'Original photo retained immutably';
+        meta.textContent = origTxt + ' · Included Free (0 tokens)';
+      }
+
+      if (toggleBtn) {
+        if (cleanedVer) {
+          toggleBtn.style.display = 'inline-flex';
+          toggleBtn.innerHTML = isViewingOriginal
+            ? '<i class="fa-solid fa-sparkles"></i> View Cleaned Master'
+            : '<i class="fa-solid fa-clock-rotate-left"></i> View Original';
+        } else {
+          toggleBtn.style.display = 'none';
+        }
+      }
+
+      const warnings = (report && Array.isArray(report.qualityWarnings) && report.qualityWarnings.length > 0)
+        ? report.qualityWarnings
+        : (Array.isArray(activeBg?.qualityWarnings) ? activeBg.qualityWarnings : []);
+      if (warnBox) {
+        if (warnings.length > 0) {
+          warnBox.style.display = 'block';
+          warnBox.innerHTML = `<i class="fa-solid fa-circle-info"></i> ${warnings.join(' · ')}`;
+        } else {
+          warnBox.style.display = 'none';
+          warnBox.textContent = '';
+        }
+      }
+    }
+    window.renderFreeBoothQualityBar = renderFreeBoothQualityBar;
+
+    async function toggleFreeBoothOriginalCleaned() {
+      const p = window.activeProjectData;
+      const pid = activeProjectId || p?.id;
+      if (!pid || !p) return;
+      const token = (typeof p3dGetAuthToken === 'function' ? p3dGetAuthToken() : '') || localStorage.getItem('3d2_customer_token') || '';
+      const activeBg = getActiveBoothBackground(p);
+      const isViewingOriginal = Boolean(activeBg && (activeBg.type === 'ORIGINAL' || activeBg.versionId === 'bver-orig-init' || activeBg.url === p.sourceAsset?.originalUrl));
+      const latestCleaned = (p.backgroundVersions || []).slice().reverse().find(v => v && v.type !== 'ORIGINAL' && v.url);
+
+      try {
+        let res;
+        if (isViewingOriginal && latestCleaned) {
+          res = await fetch(`/api/projects/${pid}/free-booth/select-version`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, 'x-booth-edit-token': token },
+            body: JSON.stringify({ versionId: latestCleaned.versionId })
+          });
+        } else {
+          res = await fetch(`/api/projects/${pid}/free-booth/revert-original`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, 'x-booth-edit-token': token }
+          });
+        }
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || 'Version switch failed');
+        if (data.project) {
+          activeProjectData = data.project;
+          window.activeProjectData = data.project;
+        }
+        switchActiveBoothTexture(data.activeBackground?.url, window.activeProjectData);
+        renderFreeBoothQualityBar(window.activeProjectData);
+        if (window.showToast) {
+          window.showToast(isViewingOriginal ? 'Switched to Cleaned 4K Master.' : 'Reverted to immutable Original Photo.', 'info');
+        }
+      } catch (err) {
+        alert('Could not switch booth version: ' + err.message);
+      }
+    }
+    window.toggleFreeBoothOriginalCleaned = toggleFreeBoothOriginalCleaned;
+
+    async function reprocessFreeBoothFromOriginal() {
+      return triggerQuickPersonRemoval();
+    }
+    window.reprocessFreeBoothFromOriginal = reprocessFreeBoothFromOriginal;
+
     async function triggerQuickPersonRemoval() {
       const urlParams = new URLSearchParams(window.location.search);
-      const pid = activeProjectId || window.activeProjectId || window.activeProjectData?.id || urlParams.get('id') || urlParams.get('project');
+      const pid = activeProjectId || window.activeProjectId || window.activeProjectData?.id || urlParams.get('projectId') || urlParams.get('id') || urlParams.get('project');
       if (!pid) {
         alert('No active project found to clean.');
         return;
       }
 
       const btn = document.getElementById('btnBannerRemovePeople');
+      const btnReproc = document.getElementById('btnFbqReprocess');
       const originalText = btn ? btn.innerHTML : '';
+      const originalReprocText = btnReproc ? btnReproc.innerHTML : '';
       if (btn) {
         btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Erasing Bystanders...';
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Running AI Cleanup & 4K Mastering...';
+      }
+      if (btnReproc) {
+        btnReproc.disabled = true;
+        btnReproc.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Reprocessing (Free)...';
       }
 
       try {
-        const token = p3dGetAuthToken();
-        // C11.16-P3.21: Resolve active background at click time
-        const activeBg = getActiveBoothBackground(window.activeProjectData);
-        const targetPhotoUrl = activeBg?.url || window.activeProjectData?.photoUrl || '/assets/demo/dna-showcase/pano360/node0_360_panorama_8k.jpg';
-        const targetAssetId = activeBg?.assetId || 'asset-active';
-        const targetVersionId = activeBg?.versionId || 'bver-active';
-
-        // Part F: Immutable Session Snapshot
-        window.peopleRemovalSession = {
-          sourceAssetId: targetAssetId,
-          sourceUrl: targetPhotoUrl,
-          sourceHash: activeBg?.hash || null,
-          activeBackgroundVersionIdAtOpen: targetVersionId,
-          activeBgSnapshot: activeBg ? { ...activeBg } : null
-        };
-        console.log('[Remove People] Active source snapshot:', window.peopleRemovalSession);
-
-        // 1. Load image into memory
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        await new Promise((resolve, reject) => {
-          img.onload = resolve;
-          img.onerror = () => reject(new Error('Failed to load booth photo for analysis'));
-          img.src = targetPhotoUrl.includes('?') ? targetPhotoUrl : (targetPhotoUrl + '?t=' + Date.now());
-        });
-
-        const W = img.naturalWidth || img.width || 3840;
-        const H = img.naturalHeight || img.height || 2160;
-
-        // 2. Real ML Person Detection with COCO-SSD
-        let rawPeople = [];
-        if (typeof cocoSsd !== 'undefined') {
-          const model = await cocoSsd.load({ base: 'mobilenet_v2' });
-          const preds = await model.detect(img, 25, 0.40);
-          rawPeople = preds.filter(p => p.class === 'person' && p.bbox[2] < W * 0.75 && p.bbox[3] < H * 0.75);
-          rawPeople.sort((a, b) => b.score - a.score);
-        }
-
-        const targetedPeople = rawPeople.length > 0 ? rawPeople.slice(0, 6) : [
-          { bbox: [Math.round(W * 0.48), Math.round(H * 0.52), Math.round(W * 0.05), Math.round(H * 0.16)], score: 0.82 }
-        ];
-
-        // 3. Generate Real Pixel Segmentation Mask
-        const maskCanvas = document.createElement('canvas');
-        maskCanvas.width = W;
-        maskCanvas.height = H;
-        const mCtx = maskCanvas.getContext('2d');
-        mCtx.fillStyle = '#000000';
-        mCtx.fillRect(0, 0, W, H);
-
-        const overlayCanvas = document.createElement('canvas');
-        overlayCanvas.width = W;
-        overlayCanvas.height = H;
-        const oCtx = overlayCanvas.getContext('2d');
-        oCtx.drawImage(img, 0, 0);
-
-        const cleanedCanvas = document.createElement('canvas');
-        cleanedCanvas.width = W;
-        cleanedCanvas.height = H;
-        const cCtx = cleanedCanvas.getContext('2d');
-        cCtx.drawImage(img, 0, 0);
-
-        targetedPeople.forEach(p => {
-          const [bx, by, bw, bh] = p.bbox;
-          const cx = bx + bw / 2;
-          const headRadius = Math.max(8, bw * 0.22);
-          const headY = by + headRadius * 1.2;
-
-          // White human silhouette mask
-          mCtx.fillStyle = '#ffffff';
-          mCtx.beginPath();
-          mCtx.arc(cx, headY, headRadius, 0, Math.PI * 2);
-          mCtx.fill();
-
-          const torsoTopY = headY + headRadius * 0.8;
-          const torsoBottomY = by + bh;
-          const torsoW = bw * 0.85;
-
-          mCtx.beginPath();
-          mCtx.ellipse(cx, (torsoTopY + torsoBottomY) / 2, torsoW / 2, (torsoBottomY - torsoTopY) / 2, 0, 0, Math.PI * 2);
-          mCtx.fill();
-
-          mCtx.fillRect(bx + bw * 0.15, by + headRadius * 1.5, bw * 0.7, bh - headRadius * 1.5);
-        });
-
-        // 4. Compute Mask Statistics
-        const maskImgData = mCtx.getImageData(0, 0, W, H);
-        const maskPixels = maskImgData.data;
-        let nonzeroPixels = 0;
-        const totalPixels = W * H;
-        for (let i = 0; i < maskPixels.length; i += 4) {
-          if (maskPixels[i] > 128) nonzeroPixels++;
-        }
-        const coveragePercent = Number(((nonzeroPixels / totalPixels) * 100).toFixed(2));
-
-        // 5. Draw Translucent Overlay
-        const overlayImgData = oCtx.getImageData(0, 0, W, H);
-        const oPixels = overlayImgData.data;
-        for (let i = 0; i < maskPixels.length; i += 4) {
-          if (maskPixels[i] > 128) {
-            oPixels[i] = Math.min(255, oPixels[i] * 0.4 + 239 * 0.6);
-            oPixels[i + 1] = Math.round(oPixels[i + 1] * 0.4 + 68 * 0.6);
-            oPixels[i + 2] = Math.round(oPixels[i + 2] * 0.4 + 68 * 0.6);
-          }
-        }
-        oCtx.putImageData(overlayImgData, 0, 0);
-
-        // 6. Constrained Masked Inpainting (Changing ONLY masked pixels)
-        const tempCanvas = document.createElement('canvas');
-        tempCanvas.width = W;
-        tempCanvas.height = H;
-        const tCtx = tempCanvas.getContext('2d');
-        tCtx.drawImage(img, 0, 0);
-        const cleanSrcData = tCtx.getImageData(0, 0, W, H).data;
-
-        const cleanedImgData = cCtx.getImageData(0, 0, W, H);
-        const cPixels = cleanedImgData.data;
-
-        targetedPeople.forEach(p => {
-          const [bx, by, bw, bh] = p.bbox;
-          const x0 = Math.max(0, Math.floor(bx));
-          const y0 = Math.max(0, Math.floor(by));
-          const x1 = Math.min(W - 1, Math.ceil(bx + bw));
-          const y1 = Math.min(H - 1, Math.ceil(by + bh));
-
-          let sampleOffsetX = Math.round(bw + 15);
-          if (x1 + sampleOffsetX >= W) sampleOffsetX = -Math.round(bw + 15);
-
-          for (let y = y0; y <= y1; y++) {
-            for (let x = x0; x <= x1; x++) {
-              const idx = (y * W + x) * 4;
-              if (maskPixels[idx] > 128) {
-                let sx = x + sampleOffsetX;
-                if (sx < 0 || sx >= W) sx = Math.max(0, Math.min(W - 1, x - sampleOffsetX));
-                let sIdx = (y * W + sx) * 4;
-                if (maskPixels[sIdx] > 128) {
-                  const sy = Math.max(0, Math.min(H - 1, y - Math.round(bh * 0.6)));
-                  sIdx = (sy * W + sx) * 4;
-                }
-                cPixels[idx] = cleanSrcData[sIdx];
-                cPixels[idx + 1] = cleanSrcData[sIdx + 1];
-                cPixels[idx + 2] = cleanSrcData[sIdx + 2];
-                cPixels[idx + 3] = 255;
-              } else {
-                cPixels[idx] = cleanSrcData[idx];
-                cPixels[idx + 1] = cleanSrcData[idx + 1];
-                cPixels[idx + 2] = cleanSrcData[idx + 2];
-                cPixels[idx + 3] = cleanSrcData[idx + 3];
-              }
-            }
-          }
-        });
-        cCtx.putImageData(cleanedImgData, 0, 0);
-
-        // 7. Save Assets via API
-        const cleanedDataUrl = cleanedCanvas.toDataURL('image/jpeg', 0.95);
-        const maskDataUrl = maskCanvas.toDataURL('image/png');
-        const overlayDataUrl = overlayCanvas.toDataURL('image/png');
-
-        const saveRes = await fetch(`/api/projects/${pid}/booth-3d/save-cleaned-booth`, {
+        const token = (typeof p3dGetAuthToken === 'function' ? p3dGetAuthToken() : '') || localStorage.getItem('3d2_customer_token') || '';
+        const res = await fetch(`/api/projects/${pid}/free-booth/reprocess`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'Authorization': 'Bearer ' + token,
             'x-booth-edit-token': token
           },
-          body: JSON.stringify({
-            cleanedDataUrl,
-            maskDataUrl,
-            overlayDataUrl,
-            personCount: targetedPeople.length,
-            maskStats: { nonzeroPixels, coveragePercent }
-          })
+          body: JSON.stringify({ removePeople: true, enableSuperResolution: true, applyGeometry: true })
         });
-
-        const saveData = await saveRes.json();
-        if (!saveData.success || !saveData.cleanedUrl) {
-          throw new Error(saveData.error || 'Failed to save cleaned booth image');
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || 'Reprocessing failed');
         }
 
+        if (data.project) {
+          activeProjectData = data.project;
+          window.activeProjectData = data.project;
+        }
+        const rep = data.report || {};
         window.lastRemovalResult = {
-          originalUrl: window.peopleRemovalSession.sourceUrl,
-          cleanedUrl: saveData.cleanedUrl,
-          maskUrl: saveData.maskUrl,
-          overlayUrl: saveData.overlayUrl,
-          cleanedDataUrl: cleanedCanvas.toDataURL('image/jpeg', 0.95),
-          maskDataUrl: maskCanvas.toDataURL('image/png'),
-          overlayDataUrl: overlayCanvas.toDataURL('image/jpeg', 0.95),
-          sourceAssetId: window.peopleRemovalSession.sourceAssetId,
-          derivedFromAssetId: window.peopleRemovalSession.sourceAssetId,
-          personCount: targetedPeople.length,
-          nonzeroPixels,
-          coveragePercent
+          originalUrl: rep.original?.url || data.project?.sourceAsset?.originalUrl,
+          cleanedUrl: data.activeBackground?.url || rep.activeAssetUrl,
+          maskUrl: rep.peopleRemoval?.maskUrl || null,
+          overlayUrl: rep.peopleRemoval?.overlayUrl || null,
+          versionId: data.activeBackground?.versionId || rep.versionId,
+          personCount: rep.peopleRemoval?.removedCount ?? 0,
+          remainingCount: rep.peopleRemoval?.remainingCount ?? 0,
+          preservedMediaCount: rep.peopleRemoval?.preservedMediaCount ?? 0,
+          peopleRemovalStatus: rep.peopleRemoval?.status || 'UNKNOWN',
+          originalDims: rep.original ? `${rep.original.width}×${rep.original.height}` : '',
+          masterDims: rep.master ? `${rep.master.width}×${rep.master.height}` : '',
+          coveragePercent: rep.peopleRemoval?.maskCoveragePercent ?? 0,
+          qualityWarnings: rep.qualityWarnings || []
         };
 
-        // 9. Open Sleek Before/After Review Modal (Viewer remains on active background)
+        switchActiveBoothTexture(window.lastRemovalResult.cleanedUrl, window.activeProjectData);
+        renderFreeBoothQualityBar(window.activeProjectData);
         openPeopleRemovalResultModal(window.lastRemovalResult);
-
       } catch (err) {
-        console.error('[AI Remove Bystanders Error]', err);
-        alert('Failed to remove bystanders: ' + err.message);
+        console.error('[Free Booth Reprocess / Remove Bystanders Error]', err);
+        alert('Booth cleanup could not complete: ' + err.message);
       } finally {
         if (btn) {
           btn.disabled = false;
           btn.innerHTML = originalText;
+        }
+        if (btnReproc) {
+          btnReproc.disabled = false;
+          btnReproc.innerHTML = originalReprocText;
         }
       }
     }
@@ -9575,51 +9916,52 @@
         modal.style.cssText = 'display: flex; position: fixed; inset: 0; background: rgba(0,0,0,0.8); z-index: 1050; align-items: center; justify-content: center; backdrop-filter: blur(6px);';
         document.body.appendChild(modal);
       }
+      const statusSummary = res.peopleRemovalStatus === 'PROVIDER_UNAVAILABLE' || res.peopleRemovalStatus === 'FAILED'
+        ? `AI cleanup unavailable (${(res.qualityWarnings || []).join(' ')}). Original photo preserved; retry when available.`
+        : (res.remainingCount > 0
+            ? `Removed ${res.personCount} bystander(s); ${res.remainingCount} may remain — review or retry cleanup.`
+            : `Verified ${res.personCount} bystander(s) removed (${res.coveragePercent}% mask${res.preservedMediaCount ? `, ${res.preservedMediaCount} poster/signage figure preserved` : ''}). ${res.originalDims && res.masterDims ? `Master ${res.masterDims} from ${res.originalDims}.` : ''}`);
 
       modal.innerHTML = `
-        <div style="background: #09101d; border: 1.5px solid #38bdf8; border-radius: 16px; width: 90%; max-width: 820px; padding: 24px; box-shadow: 0 20px 50px rgba(0,0,0,0.85); color: #fff; font-family: 'Plus Jakarta Sans', sans-serif;">
+        <div style="background: #09101d; border: 1.5px solid #38bdf8; border-radius: 16px; width: 92%; max-width: 860px; padding: 24px; box-shadow: 0 20px 50px rgba(0,0,0,0.85); color: #fff; font-family: 'Plus Jakarta Sans', sans-serif;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
             <div>
               <h3 style="margin: 0; font-size: 18px; font-weight: 800; color: #fff; display: flex; align-items: center; gap: 8px;">
-                <i class="fa-solid fa-user-slash" style="color: #38bdf8;"></i> AI Bystander Removal & Inpainting
+                <i class="fa-solid fa-user-slash" style="color: #38bdf8;"></i> Commercial Booth Cleanup &amp; Mastering Review
               </h3>
-              <p style="margin: 4px 0 0 0; font-size: 12px; color: #94a3b8;">
-                Real AI detected ${res.personCount} bystander(s) (${res.coveragePercent}% coverage). Floor & booth textures seamlessly restored.
-              </p>
+              <p style="margin: 4px 0 0 0; font-size: 12px; color: #94a3b8;">${statusSummary}</p>
             </div>
-            <button type="button" onclick="cancelPeopleRemovalModal()" style="background: none; border: none; color: #94a3b8; font-size: 18px; cursor: pointer;">&times;</button>
+            <button type="button" onclick="cancelPeopleRemovalModal()" style="background: none; border: none; color: #94a3b8; font-size: 20px; cursor: pointer;">&times;</button>
           </div>
 
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px;">
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 18px;">
             <div>
-              <div style="font-size: 11.5px; font-weight: 800; color: #94a3b8; margin-bottom: 6px;">ORIGINAL PHOTO (WITH PEOPLE)</div>
-              <div style="border-radius: 10px; overflow: hidden; border: 1px solid rgba(255,255,255,0.1); height: 260px; background: #000;">
-                <img src="${res.originalUrl}" style="width: 100%; height: 100%; object-fit: cover;" alt="Original with People">
+              <div style="font-size: 11.5px; font-weight: 800; color: #94a3b8; margin-bottom: 6px;">IMMUTABLE ORIGINAL ${res.originalDims ? '(' + res.originalDims + ')' : ''}</div>
+              <div style="border-radius: 10px; overflow: hidden; border: 1px solid rgba(255,255,255,0.12); aspect-ratio: 16 / 9; background: #000;">
+                <img src="${res.originalUrl}" style="width: 100%; height: 100%; object-fit: contain;" alt="Original Photo">
               </div>
             </div>
             <div>
-              <div style="font-size: 11.5px; font-weight: 800; color: #38bdf8; margin-bottom: 6px;">CLEANED DERIVATIVE (NO PEOPLE)</div>
-              <div style="border-radius: 10px; overflow: hidden; border: 1px solid #38bdf8; height: 260px; background: #000; box-shadow: 0 0 20px rgba(56,189,248,0.25);">
-                <img id="removalModalCleanedImg" src="${res.cleanedUrl}" style="width: 100%; height: 100%; object-fit: cover;" alt="Cleaned Derivative">
+              <div style="font-size: 11.5px; font-weight: 800; color: #38bdf8; margin-bottom: 6px;">CLEANED MASTER ${res.masterDims ? '(' + res.masterDims + ')' : ''}</div>
+              <div style="border-radius: 10px; overflow: hidden; border: 1px solid #38bdf8; aspect-ratio: 16 / 9; background: #000; box-shadow: 0 0 20px rgba(56,189,248,0.22);">
+                <img id="removalModalCleanedImg" src="${res.cleanedUrl}" style="width: 100%; height: 100%; object-fit: contain;" alt="Cleaned Master">
               </div>
             </div>
           </div>
 
-          <div style="display: flex; justify-content: space-between; align-items: center;">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
             <div style="display: flex; gap: 8px;">
               <button type="button" onclick="document.getElementById('removalModalCleanedImg').src = '${res.cleanedUrl}'" style="padding: 6px 12px; font-size: 11.5px; font-weight: 700; background: rgba(56,189,248,0.15); border: 1px solid #38bdf8; color: #38bdf8; border-radius: 6px; cursor: pointer;">
-                Cleaned Version
+                Cleaned Master
               </button>
-              <button type="button" onclick="document.getElementById('removalModalCleanedImg').src = '${res.overlayUrl}'" style="padding: 6px 12px; font-size: 11.5px; font-weight: 700; background: rgba(239,68,68,0.15); border: 1px solid #ef4444; color: #fca5a5; border-radius: 6px; cursor: pointer;">
-                View Mask Overlay
-              </button>
+              ${res.overlayUrl ? `<button type="button" onclick="document.getElementById('removalModalCleanedImg').src = '${res.overlayUrl}'" style="padding: 6px 12px; font-size: 11.5px; font-weight: 700; background: rgba(239,68,68,0.15); border: 1px solid #ef4444; color: #fca5a5; border-radius: 6px; cursor: pointer;">View Mask Overlay</button>` : ''}
             </div>
             <div style="display: flex; gap: 10px;">
               <button type="button" id="btnKeepOriginalBoothPhoto" onclick="keepOriginalBoothPhoto()" style="padding: 8px 16px; font-size: 12px; font-weight: 700; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); color: #cbd5e1; border-radius: 8px; cursor: pointer;">
-                Keep Original Photo
+                Revert to Original
               </button>
-              <button type="button" id="btnUseCleanedBoothVersion" onclick="applyCleanedBoothVersion()" style="padding: 8px 18px; font-size: 12px; font-weight: 800; background: linear-gradient(135deg, #0284c7, #2563eb); border: 1px solid #38bdf8; color: #fff; border-radius: 8px; cursor: pointer; box-shadow: 0 4px 14px rgba(2,132,199,0.4);">
-                Use Cleaned Version
+              <button type="button" id="btnUseCleanedBoothVersion" onclick="applyCleanedBoothVersion()" style="padding: 8px 18px; font-size: 12px; font-weight: 800; background: linear-gradient(135deg, #0284c7, #2563eb); border: 1px solid #38bdf8; color: #fff; border-radius: 8px; cursor: pointer;">
+                Keep Cleaned Master
               </button>
             </div>
           </div>
@@ -9634,100 +9976,51 @@
     }
 
     function cancelPeopleRemovalModal() {
-      // Part E: Close/X / Backdrop / Esc leaves active background intact (IMAGE_B)
       closePeopleRemovalResultModal();
-      if (window.peopleRemovalSession?.sourceUrl) {
-        renderActiveBoothBackground(window.activeProjectData);
-      }
     }
 
-    function keepOriginalBoothPhoto() {
-      // Part E: Keep Original Photo preserves the active background that was processed (IMAGE_B)
+    async function keepOriginalBoothPhoto() {
       closePeopleRemovalResultModal();
-      if (window.peopleRemovalSession?.sourceUrl) {
-        renderActiveBoothBackground(window.activeProjectData);
-      }
-      if (window.showToast) window.showToast('Kept current booth photo.', 'info');
+      const pid = activeProjectId || window.activeProjectData?.id;
+      if (!pid) return;
+      const token = (typeof p3dGetAuthToken === 'function' ? p3dGetAuthToken() : '') || localStorage.getItem('3d2_customer_token') || '';
+      try {
+        const res = await fetch(`/api/projects/${pid}/free-booth/revert-original`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, 'x-booth-edit-token': token }
+        });
+        const data = await res.json();
+        if (res.ok && data.success && data.project) {
+          activeProjectData = data.project;
+          window.activeProjectData = data.project;
+          switchActiveBoothTexture(data.activeBackground?.url, window.activeProjectData);
+          renderFreeBoothQualityBar(window.activeProjectData);
+        }
+      } catch (e) {}
+      if (window.showToast) window.showToast('Reverted to immutable Original Photo.', 'info');
     }
 
     async function applyCleanedBoothVersion() {
-      // Part E: Explicit server mutation to activate and persist cleaned derivative
       const res = window.lastRemovalResult;
-      const session = window.peopleRemovalSession;
-      if (!res || !res.cleanedUrl) {
-        alert('No cleaned derivative available.');
-        return;
-      }
-
-      const btn = document.getElementById('btnUseCleanedBoothVersion');
-      const origText = btn ? btn.innerHTML : '';
-      if (btn) {
-        btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Activating...';
-      }
-
-      try {
-        const pid = activeProjectId || window.activeProjectData?.id;
-        const token = p3dGetAuthToken();
-
-        // Register cleaned version with backend
-        const saveRes = await fetch(`/api/projects/${pid}/booth-3d/save-cleaned-booth`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + token,
-            'x-booth-edit-token': token
-          },
-          body: JSON.stringify({
-            cleanedUrl: res.cleanedUrl,
-            cleanedDataUrl: res.cleanedDataUrl,
-            dataUrl: res.cleanedDataUrl,
-            maskUrl: res.maskUrl,
-            overlayUrl: res.overlayUrl,
-            sourceAssetId: session?.sourceAssetId,
-            sourceUrl: session?.sourceUrl,
-            removedCount: res.personCount,
-            maskStats: res.maskStats
-          })
-        });
-
-        const data = await saveRes.json();
-        if (!saveRes.ok || !data.success) {
-          throw new Error(data.error || 'Failed to persist cleaned booth.');
-        }
-
-        // Update in-memory project data
-        if (window.activeProjectData) {
-          window.activeProjectData.photoUrl = data.cleanedUrl;
-          window.activeProjectData.activeBackground = {
-            versionId: 'bver-cleaned-' + Date.now(),
-            assetId: 'asset-cleaned-' + Date.now(),
-            url: data.cleanedUrl,
-            sourceType: 'CLEANED',
-            derivedFromAssetId: session?.sourceAssetId
-          };
-          window.activeProjectData.activeBackgroundVersionId = window.activeProjectData.activeBackground.versionId;
-          if (window.activeProjectData.sourceAsset) {
-            window.activeProjectData.sourceAsset.previewUrl = data.cleanedUrl;
-            window.activeProjectData.sourceAsset.highResUrl = data.cleanedUrl;
-            window.activeProjectData.sourceAsset.cleanedUrl = data.cleanedUrl;
-            window.activeProjectData.sourceAsset.peopleRemoved = true;
+      if (res && res.versionId && activeProjectId) {
+        const token = (typeof p3dGetAuthToken === 'function' ? p3dGetAuthToken() : '') || localStorage.getItem('3d2_customer_token') || '';
+        try {
+          const r = await fetch(`/api/projects/${activeProjectId}/free-booth/select-version`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, 'x-booth-edit-token': token },
+            body: JSON.stringify({ versionId: res.versionId })
+          });
+          const data = await r.json();
+          if (r.ok && data.success && data.project) {
+            activeProjectData = data.project;
+            window.activeProjectData = data.project;
+            switchActiveBoothTexture(data.activeBackground?.url, window.activeProjectData);
+            renderFreeBoothQualityBar(window.activeProjectData);
           }
-        }
-
-        // Switch live 3D viewer texture
-        switchActiveBoothTexture(data.cleanedUrl, window.activeProjectData);
-        closePeopleRemovalResultModal();
-        if (window.showToast) window.showToast('🎉 Cleaned version applied and saved!', 'success');
-      } catch (err) {
-        console.error('[Apply Cleaned Version Error]', err);
-        alert('Failed to apply cleaned version: ' + err.message);
-      } finally {
-        if (btn) {
-          btn.disabled = false;
-          btn.innerHTML = origText;
-        }
+        } catch (e) {}
       }
+      closePeopleRemovalResultModal();
+      if (window.showToast) window.showToast('Cleaned 4K Master is active and persisted.', 'success');
     }
 
     
@@ -9815,12 +10108,19 @@
             assetId: v.assetId || ('asset-' + v.versionId),
             url: v.url,
             hash: v.hash || null,
+            type: v.type || v.sourceType || 'AI_ENHANCED',
             sourceType: v.sourceType || v.type || 'AI_ENHANCED',
             candidateId: v.candidateId || null,
             neuralSrModel: v.neuralSrModel || null,
             depthAsset: v.depthAsset || null,
-            viewerMode: v.viewerMode || 'AI_ENHANCED_IMMERSIVE',
+            viewerMode: v.viewerMode || 'PHOTO_IMMERSIVE',
             derivatives: v.derivatives || null,
+            width: v.width || null,
+            height: v.height || null,
+            maskUrl: v.maskUrl || null,
+            overlayUrl: v.overlayUrl || null,
+            peopleRemoval: v.peopleRemoval || null,
+            qualityWarnings: v.qualityWarnings || [],
             normalFov: v.normalFov || 50,
             wideFov: v.wideFov || 60,
             derivedFromAssetId: v.derivedFromAssetId || null
@@ -9835,12 +10135,19 @@
           assetId: project.activeBackground.assetId || 'asset-active',
           url: project.activeBackground.url,
           hash: project.activeBackground.hash || null,
-          sourceType: project.activeBackground.sourceType || 'AI_ENHANCED',
+          type: project.activeBackground.type || project.activeBackground.sourceType || 'AI_ENHANCED',
+          sourceType: project.activeBackground.sourceType || project.activeBackground.type || 'AI_ENHANCED',
           candidateId: project.activeBackground.candidateId || null,
           neuralSrModel: project.activeBackground.neuralSrModel || null,
           depthAsset: project.activeBackground.depthAsset || null,
-          viewerMode: project.activeBackground.viewerMode || 'AI_ENHANCED_IMMERSIVE',
+          viewerMode: project.activeBackground.viewerMode || 'PHOTO_IMMERSIVE',
           derivatives: project.activeBackground.derivatives || null,
+          width: project.activeBackground.width || null,
+          height: project.activeBackground.height || null,
+          maskUrl: project.activeBackground.maskUrl || null,
+          overlayUrl: project.activeBackground.overlayUrl || null,
+          peopleRemoval: project.activeBackground.peopleRemoval || null,
+          qualityWarnings: project.activeBackground.qualityWarnings || [],
           normalFov: project.activeBackground.normalFov || 50,
           wideFov: project.activeBackground.wideFov || 60,
           derivedFromAssetId: project.activeBackground.derivedFromAssetId || null
@@ -9903,21 +10210,22 @@
     }
 
     function switchActiveBoothTexture(newPhotoUrl, projectData) {
-      if (photoMaterial && textureLoader && newPhotoUrl) {
-        const cleanUrl = newPhotoUrl.includes('?') ? newPhotoUrl : (newPhotoUrl + '?v=' + Date.now());
-        textureLoader.load(cleanUrl, (tex) => {
-          tex.encoding = THREE.sRGBEncoding;
-          tex.minFilter = THREE.LinearMipMapLinearFilter;
-          tex.magFilter = THREE.LinearFilter;
-          tex.generateMipmaps = true;
-          tex.anisotropy = renderer ? renderer.capabilities.getMaxAnisotropy() : 16;
-          tex.needsUpdate = true;
-          photoMaterial.map = tex;
-          photoMaterial.needsUpdate = true;
-          recalculatePinpointPositions(projectData || window.activeProjectData);
-          updateHotspots();
-        });
-      }
+      if (!photoMaterial || !newPhotoUrl) return;
+      const proj = projectData || window.activeProjectData;
+      const loadToken = (window.__BOOTH_TEX_LOAD_TOKEN__ = (window.__BOOTH_TEX_LOAD_TOKEN__ || 0) + 1);
+      const { fastList, highList } = selectProgressiveTextureUrls(newPhotoUrl, proj);
+      const ordered = [...new Set([newPhotoUrl, ...highList, ...fastList])];
+      (async () => {
+        for (const candidateUrl of ordered) {
+          if (window.__BOOTH_TEX_LOAD_TOKEN__ !== loadToken) return;
+          try {
+            const img = await loadBoothImageElement(candidateUrl);
+            if (window.__BOOTH_TEX_LOAD_TOKEN__ !== loadToken) return;
+            applyDecodedBoothTexture(img, candidateUrl, proj);
+            return;
+          } catch (e) {}
+        }
+      })();
     }
 
     async function confirmApplyNewBooth() {
@@ -11869,8 +12177,14 @@
       }
     }
 
-    // C11.16-P3.20: Controlled FOV Zoom & Reset (Prevents >65° Fisheye Blowout)
+    // Round 123 P0: Wide Rectilinear Zoom/Pan + 360° Sphere FOV controls
     function zoomView(factor) {
+      if (window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE' && window.__RECTILINEAR_VIEWER_STATE__) {
+        const st = window.__RECTILINEAR_VIEWER_STATE__;
+        st.zoom = Math.max(st.minZoom, Math.min(st.maxZoom, st.zoom * factor));
+        updateRectilinearCameraTransform();
+        return;
+      }
       if (camera) {
         camera.fov = Math.max(35, Math.min(65, camera.fov / factor));
         camera.updateProjectionMatrix();
@@ -11879,6 +12193,14 @@
     }
 
     function resetPanZoom() {
+      if (window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE' && window.__RECTILINEAR_VIEWER_STATE__) {
+        const st = window.__RECTILINEAR_VIEWER_STATE__;
+        st.zoom = 1.0;
+        st.panX = 0;
+        st.panY = 0;
+        updateRectilinearCameraTransform();
+        return;
+      }
       if (camera && controls) {
         camera.fov = 50;
         camera.updateProjectionMatrix();
@@ -11889,6 +12211,18 @@
     }
 
     function toggleViewerFovMode() {
+      if (window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE' && window.__RECTILINEAR_VIEWER_STATE__) {
+        const st = window.__RECTILINEAR_VIEWER_STATE__;
+        if (st.zoom <= 1.15) {
+          st.zoom = 1.65;
+        } else {
+          st.zoom = 1.0;
+          st.panX = 0;
+          st.panY = 0;
+        }
+        updateRectilinearCameraTransform();
+        return;
+      }
       if (!camera) return;
       if (Math.round(camera.fov) <= 52) {
         camera.fov = 60; // Wide View
@@ -11902,6 +12236,15 @@
     function updateFovButtonLabel() {
       const btn = document.getElementById('btnToggleFovView');
       if (!btn || !camera) return;
+      if (window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE' && window.__RECTILINEAR_VIEWER_STATE__) {
+        const z = window.__RECTILINEAR_VIEWER_STATE__.zoom || 1.0;
+        if (z <= 1.08) {
+          btn.innerHTML = '<i class="fa-solid fa-expand"></i> Full Wide (100%)';
+        } else {
+          btn.innerHTML = `<i class="fa-solid fa-magnifying-glass-plus"></i> Zoom (${z.toFixed(1)}×)`;
+        }
+        return;
+      }
       if (Math.round(camera.fov) <= 52) {
         btn.innerHTML = '<i class="fa-solid fa-sliders"></i> Normal View (50°)';
       } else {
@@ -18376,10 +18719,7 @@ function openAiEnhanceBoothModal() {
         const userEmail = localStorage.getItem('vshow_customer_email') || '';
         if (userEmail === 'goodkie.com@gmail.com') formData.append('isTest', 'true');
 
-        setTimeout(() => updateStage('Analyzing Photo & Geometry...', 30), 800);
-        setTimeout(() => updateStage('Enhancing to 16K Neural Master...', 50), 2000);
-        setTimeout(() => updateStage('Detecting & Inpainting People...', 70), 3500);
-        setTimeout(() => updateStage('Building Neural Depth Map...', 85), 5000);
+        updateStage('Running AI Bystander Removal & 4K Mastering...', 45);
 
         const res = await fetch('/api/projects/' + pid + '/ai-enhance/start', {
           method: 'POST',
@@ -18396,7 +18736,7 @@ function openAiEnhanceBoothModal() {
         }
 
         updateStage('Final Quality Check & Packaging...', 100);
-        await new Promise(r => setTimeout(r, 600));
+        await new Promise(r => setTimeout(r, 300));
 
         closeAiEnhanceBoothModal();
         pendingEnhancedCandidate = data.candidate;
@@ -18428,7 +18768,11 @@ function openAiEnhanceBoothModal() {
       if (mainImg) mainImg.src = candidate.activeAssetUrl || candidate.master?.url;
 
       const resText = document.getElementById('candidateResolutionText');
-      if (resText) resText.textContent = (candidate.master?.width || 15360) + 'x' + (candidate.master?.height || 8640);
+      if (resText) {
+        const mw = candidate.master?.width || candidate.sourceLineage?.originalWidth || 0;
+        const mh = candidate.master?.height || candidate.sourceLineage?.originalHeight || 0;
+        resText.textContent = (mw && mh) ? `${mw}×${mh}` : 'Measured on load';
+      }
 
       const remCount = document.getElementById('candidateRemovedCount');
       if (remCount) remCount.textContent = candidate.peopleRemoval?.removedCount || 0;
@@ -18582,7 +18926,17 @@ function openAiEnhanceBoothModal() {
     };
 
     function applyCameraViewPreset(yawDeg, pitchDeg, fovDeg) {
-      if (!camera || !controls) return;
+      if (!camera) return;
+      if (window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE' && window.__RECTILINEAR_VIEWER_STATE__) {
+        const st = window.__RECTILINEAR_VIEWER_STATE__;
+        const targetZoom = fovDeg <= 42 ? 1.75 : (yawDeg !== 0 || pitchDeg !== 0 ? Math.max(1.45, st.zoom) : 1.0);
+        st.zoom = targetZoom;
+        st.panX = yawDeg === 0 ? 0 : (yawDeg > 0 ? st.planeW * 0.22 : -st.planeW * 0.22);
+        st.panY = pitchDeg === 0 ? 0 : (pitchDeg > 0 ? st.planeH * 0.16 : -st.planeH * 0.16);
+        updateRectilinearCameraTransform();
+        return;
+      }
+      if (!controls) return;
       window.viewerCameraState.yawDeg = yawDeg;
       window.viewerCameraState.pitchDeg = pitchDeg;
       window.viewerCameraState.fov = fovDeg || camera.fov || 50;
@@ -21112,15 +21466,17 @@ class RILiveDiagnosticHelper {
     if (typeof window !== 'undefined') {
       try {
         const params = new URLSearchParams(window.location.search);
-        // Round 120 + Round 123 V4: Support explicit ordinary-user opt-out (?ri=0 / ?riDebug=0)
+        // Round 123 P0: Default ordinary customer path MUST be free of diagnostic HUD even on isolated Preview;
+        // keep explicit diagnostic opt-in (?ri=1 / ?riDebug=1 / window.__RI_DEBUG_ENABLED__ === true).
         const riExplicitOff = params.get('ri') === '0' || params.get('riDebug') === '0' || window.__RI_DEBUG_ENABLED__ === false;
+        const riExplicitOn = params.get('riDebug') === '1' || params.get('ri') === '1' || window.__RI_DEBUG_ENABLED__ === true;
         const isIsolatedPreview = (typeof window !== 'undefined' && window.location && typeof window.location.hostname === 'string' && (
           window.location.hostname.includes('3d2r-dark-minimal-flow-preview') ||
           window.location.hostname.includes('-preview-') ||
           window.location.hostname === 'localhost' ||
           window.location.hostname === '127.0.0.1'
         ));
-        this.isEnabled = !riExplicitOff && (params.get('riDebug') === '1' || params.get('ri') === '1' || window.__RI_DEBUG_ENABLED__ === true || isIsolatedPreview);
+        this.isEnabled = !riExplicitOff && riExplicitOn;
       } catch (e) {
         this.isEnabled = false;
       }

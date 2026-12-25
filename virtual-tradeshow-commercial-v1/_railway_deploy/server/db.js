@@ -13560,11 +13560,23 @@ return event;
           url: v.url,
           hash: v.hash || null,
           sourceType: v.sourceType || v.type || 'AI_ENHANCED',
+          type: v.type || v.sourceType || 'AI_ENHANCED',
           candidateId: v.candidateId || null,
           neuralSrModel: v.neuralSrModel || null,
           depthAsset: v.depthAsset || null,
-          viewerMode: v.viewerMode || 'AI_ENHANCED_IMMERSIVE',
+          viewerMode: v.viewerMode || 'PHOTO_IMMERSIVE',
           derivatives: v.derivatives || null,
+          width: v.width || null,
+          height: v.height || null,
+          originalWidth: v.originalWidth || null,
+          originalHeight: v.originalHeight || null,
+          maskUrl: v.maskUrl || null,
+          overlayUrl: v.overlayUrl || null,
+          peopleRemoval: v.peopleRemoval || null,
+          superResolution: v.superResolution || null,
+          geometryCorrection: v.geometryCorrection || null,
+          qualityWarnings: v.qualityWarnings || [],
+          includedInFreeBooth: Boolean(v.includedInFreeBooth),
           normalFov: v.normalFov || 50,
           wideFov: v.wideFov || 60,
           derivedFromAssetId: v.derivedFromAssetId || null
@@ -13579,12 +13591,24 @@ return event;
         assetId: project.activeBackground.assetId || 'asset-active',
         url: project.activeBackground.url,
         hash: project.activeBackground.hash || null,
-        sourceType: project.activeBackground.sourceType || 'AI_ENHANCED',
+        sourceType: project.activeBackground.sourceType || project.activeBackground.type || 'AI_ENHANCED',
+        type: project.activeBackground.type || project.activeBackground.sourceType || 'AI_ENHANCED',
         candidateId: project.activeBackground.candidateId || null,
         neuralSrModel: project.activeBackground.neuralSrModel || null,
         depthAsset: project.activeBackground.depthAsset || null,
-        viewerMode: project.activeBackground.viewerMode || 'AI_ENHANCED_IMMERSIVE',
+        viewerMode: project.activeBackground.viewerMode || 'PHOTO_IMMERSIVE',
         derivatives: project.activeBackground.derivatives || null,
+        width: project.activeBackground.width || null,
+        height: project.activeBackground.height || null,
+        originalWidth: project.activeBackground.originalWidth || null,
+        originalHeight: project.activeBackground.originalHeight || null,
+        maskUrl: project.activeBackground.maskUrl || null,
+        overlayUrl: project.activeBackground.overlayUrl || null,
+        peopleRemoval: project.activeBackground.peopleRemoval || null,
+        superResolution: project.activeBackground.superResolution || null,
+        geometryCorrection: project.activeBackground.geometryCorrection || null,
+        qualityWarnings: project.activeBackground.qualityWarnings || [],
+        includedInFreeBooth: Boolean(project.activeBackground.includedInFreeBooth),
         normalFov: project.activeBackground.normalFov || 50,
         wideFov: project.activeBackground.wideFov || 60,
         derivedFromAssetId: project.activeBackground.derivedFromAssetId || null
@@ -13647,16 +13671,20 @@ return event;
 
       project.backgroundVersions = project.backgroundVersions || [];
 
-      // If backgroundVersions is empty, seed original default version
+      // Always preserve immutable original as bver-orig-init when backgroundVersions is empty
       if (project.backgroundVersions.length === 0) {
-        const origUrl = project.sourceAsset?.originalUrl || project.photoUrl || '/assets/demo/dna-showcase/pano360/node0_360_panorama_8k.jpg';
+        const origUrl = bgData.originalUrl || project.sourceAsset?.originalUrl || project.photoUrl || '/assets/demo/dna-showcase/pano360/node0_360_panorama_8k.jpg';
         project.backgroundVersions.push({
           versionId: 'bver-orig-init',
           assetId: 'asset-orig-init',
           url: origUrl,
           type: 'ORIGINAL',
+          sourceType: 'ORIGINAL',
+          viewerMode: 'PHOTO_IMMERSIVE',
+          width: bgData.originalWidth || project.sourceAsset?.originalWidth || null,
+          height: bgData.originalHeight || project.sourceAsset?.originalHeight || null,
           derivedFromAssetId: null,
-          hash: null,
+          hash: bgData.originalSha256 || project.sourceAsset?.sha256 || null,
           createdAt: project.createdAt || new Date().toISOString()
         });
       }
@@ -13669,29 +13697,82 @@ return event;
         url: bgData.url,
         hash: bgData.hash || null,
         type: bgData.type || 'UPLOADED',
+        sourceType: bgData.sourceType || bgData.type || 'UPLOADED',
+        viewerMode: bgData.viewerMode || 'PHOTO_IMMERSIVE',
+        width: bgData.width || null,
+        height: bgData.height || null,
+        originalWidth: bgData.originalWidth || null,
+        originalHeight: bgData.originalHeight || null,
+        derivatives: bgData.derivatives || null,
+        maskUrl: bgData.maskUrl || null,
+        overlayUrl: bgData.overlayUrl || null,
+        peopleRemoval: bgData.peopleRemoval || null,
+        superResolution: bgData.superResolution || null,
+        geometryCorrection: bgData.geometryCorrection || null,
+        colorCorrection: bgData.colorCorrection || null,
+        qualityWarnings: Array.isArray(bgData.qualityWarnings) ? bgData.qualityWarnings : [],
+        includedInFreeBooth: Boolean(bgData.includedInFreeBooth),
         derivedFromAssetId: bgData.derivedFromAssetId || null,
         createdAt: new Date().toISOString()
       };
 
       project.backgroundVersions.push(newVersion);
-      if (project.backgroundVersions.length > 50) project.backgroundVersions.shift();
+      if (project.backgroundVersions.length > 50) {
+        // Never evict immutable original at index 0
+        project.backgroundVersions.splice(1, 1);
+      }
 
       project.activeBackgroundVersionId = versionId;
       project.activeBackground = newVersion;
 
-      // Sync legacy and viewer fields
+      // Preserve existing pins & consistently transform normalized (u, v) when geometry crop/straighten applied
+      if (Array.isArray(project.pinpoints) && project.pinpoints.length > 0 && bgData.geometryCorrection) {
+        const tf = bgData.geometryCorrection;
+        for (const pin of project.pinpoints) {
+          if (typeof pin.u !== 'number' || typeof pin.v !== 'number') continue;
+          if (typeof pin.originalU !== 'number') pin.originalU = pin.u;
+          if (typeof pin.originalV !== 'number') pin.originalV = pin.v;
+          if (tf.applied && Array.isArray(tf.affine2x3)) {
+            const x = pin.originalU * tf.origW;
+            const y = pin.originalV * tf.origH;
+            const [[a00, a01, a02], [a10, a11, a12]] = tf.affine2x3;
+            const nx = a00 * x + a01 * y + a02;
+            const ny = a10 * x + a11 * y + a12;
+            pin.u = Number(Math.max(0.01, Math.min(0.99, nx / Math.max(1, tf.cropW))).toFixed(4));
+            pin.v = Number(Math.max(0.01, Math.min(0.99, ny / Math.max(1, tf.cropH))).toFixed(4));
+          } else {
+            pin.u = pin.originalU;
+            pin.v = pin.originalV;
+          }
+        }
+      }
+
+      // Sync active viewer fields WITHOUT ever overwriting immutable project.sourceAsset.originalUrl
       project.photoUrl = bgData.url;
       project.sourceAsset = project.sourceAsset || {};
+      if (!project.sourceAsset.originalUrl && bgData.originalUrl) {
+        project.sourceAsset.originalUrl = bgData.originalUrl;
+      }
+      if (bgData.originalWidth) project.sourceAsset.originalWidth = bgData.originalWidth;
+      if (bgData.originalHeight) project.sourceAsset.originalHeight = bgData.originalHeight;
       project.sourceAsset.previewUrl = bgData.url;
-      project.sourceAsset.highResUrl = bgData.highResUrl || bgData.url;
-      if (bgData.type === 'CLEANED') {
-        project.sourceAsset.peopleRemoved = true;
+      project.sourceAsset.processedUrl = bgData.url;
+      project.sourceAsset.highResUrl = bgData.highResUrl || bgData.derivatives?.master?.url || bgData.url;
+      if (bgData.type === 'CLEANED' || bgData.type === 'FREE_BOOTH_MASTER') {
+        project.sourceAsset.peopleRemoved = Boolean(bgData.peopleRemoval ? (bgData.peopleRemoval.removedCount > 0 || bgData.peopleRemoval.verificationPassed) : true);
         project.sourceAsset.cleanedUrl = bgData.url;
+      }
+      if (bgData.qualityReport) {
+        project.freeBoothQualityReport = bgData.qualityReport;
+      }
+      if (Array.isArray(project.views) && project.views.length > 0) {
+        project.views[0].previewUrl = bgData.url;
+        project.views[0].highResUrl = bgData.highResUrl || bgData.derivatives?.master?.url || bgData.url;
       }
       if (project.booth3d) {
         project.booth3d.previewUrl = bgData.url;
-        project.booth3d.highResUrl = bgData.highResUrl || bgData.url;
-        if (bgData.type === 'CLEANED') {
+        project.booth3d.highResUrl = bgData.highResUrl || bgData.derivatives?.master?.url || bgData.url;
+        if (bgData.type === 'CLEANED' || bgData.type === 'FREE_BOOTH_MASTER') {
           project.booth3d.cleanedUrl = bgData.url;
           project.booth3d.peopleRemoved = true;
         }
@@ -13706,7 +13787,85 @@ return event;
       return {
         success: true,
         activeBackground: newVersion,
-        backgroundVersions: project.backgroundVersions
+        backgroundVersions: project.backgroundVersions,
+        project
+      };
+    });
+  }
+
+  async selectProjectBackgroundVersion(projectId, targetVersionId) {
+    return this.mutate((db) => {
+      const project = (db.projects || []).find(p => p.id === projectId);
+      if (!project) {
+        const err = new Error('Project not found');
+        err.status = 404;
+        throw err;
+      }
+      project.backgroundVersions = project.backgroundVersions || [];
+      let chosen = null;
+      if (targetVersionId === 'ORIGINAL' || targetVersionId === 'bver-orig-init') {
+        chosen = project.backgroundVersions.find(v => v.type === 'ORIGINAL' || v.versionId === 'bver-orig-init') || null;
+        if (!chosen && project.sourceAsset?.originalUrl) {
+          chosen = {
+            versionId: 'bver-orig-init',
+            assetId: 'asset-orig-init',
+            url: project.sourceAsset.originalUrl,
+            type: 'ORIGINAL',
+            sourceType: 'ORIGINAL',
+            viewerMode: 'PHOTO_IMMERSIVE',
+            width: project.sourceAsset.originalWidth || null,
+            height: project.sourceAsset.originalHeight || null,
+            createdAt: project.createdAt || new Date().toISOString()
+          };
+          project.backgroundVersions.unshift(chosen);
+        }
+      } else {
+        chosen = project.backgroundVersions.find(v => v.versionId === targetVersionId) || null;
+      }
+      if (!chosen) {
+        const err = new Error('Background version not found');
+        err.status = 404;
+        throw err;
+      }
+
+      project.activeBackgroundVersionId = chosen.versionId;
+      project.activeBackground = chosen;
+      project.photoUrl = chosen.url;
+      project.sourceAsset = project.sourceAsset || {};
+      project.sourceAsset.previewUrl = chosen.url;
+      project.sourceAsset.processedUrl = chosen.url;
+      project.sourceAsset.highResUrl = chosen.derivatives?.master?.url || chosen.url;
+      if (Array.isArray(project.views) && project.views.length > 0) {
+        project.views[0].previewUrl = chosen.url;
+        project.views[0].highResUrl = chosen.derivatives?.master?.url || chosen.url;
+      }
+
+      // Restore original pin coordinates on ORIGINAL or re-apply chosen version's geometry transform
+      if (Array.isArray(project.pinpoints)) {
+        const tf = chosen.type === 'ORIGINAL' ? null : chosen.geometryCorrection;
+        for (const pin of project.pinpoints) {
+          if (typeof pin.originalU !== 'number' || typeof pin.originalV !== 'number') continue;
+          if (tf && tf.applied && Array.isArray(tf.affine2x3)) {
+            const x = pin.originalU * tf.origW;
+            const y = pin.originalV * tf.origH;
+            const [[a00, a01, a02], [a10, a11, a12]] = tf.affine2x3;
+            const nx = a00 * x + a01 * y + a02;
+            const ny = a10 * x + a11 * y + a12;
+            pin.u = Number(Math.max(0.01, Math.min(0.99, nx / Math.max(1, tf.cropW))).toFixed(4));
+            pin.v = Number(Math.max(0.01, Math.min(0.99, ny / Math.max(1, tf.cropH))).toFixed(4));
+          } else {
+            pin.u = pin.originalU;
+            pin.v = pin.originalV;
+          }
+        }
+      }
+
+      project.updatedAt = new Date().toISOString();
+      return {
+        success: true,
+        activeBackground: chosen,
+        backgroundVersions: project.backgroundVersions,
+        project
       };
     });
   }
