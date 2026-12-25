@@ -5661,7 +5661,8 @@
       const urlProjectId = urlParams.get('projectId');
       if (urlProjectId) {
         try {
-          const res = await fetch(`/api/free-funnel/projects/${urlProjectId}`);
+          const bootHeaders = (typeof window.getGuidedAuthHeaders === 'function' ? window.getGuidedAuthHeaders(urlProjectId) : {});
+          const res = await fetch(`/api/free-funnel/projects/${encodeURIComponent(urlProjectId)}`, { headers: bootHeaders });
           if (res.ok) {
             const data = await res.json();
             if (data && data.project) {
@@ -5692,7 +5693,8 @@
         async function resumeBoothFromSession(projectId) {
       if (!projectId) return;
       try {
-        const res = await fetch('/api/free-funnel/projects/' + encodeURIComponent(projectId));
+        const resumeHeaders = (typeof window.getGuidedAuthHeaders === 'function' ? window.getGuidedAuthHeaders(projectId) : {});
+        const res = await fetch('/api/free-funnel/projects/' + encodeURIComponent(projectId), { headers: resumeHeaders });
         if (res.ok) {
           const data = await res.json();
           if (data && data.project) {
@@ -6415,9 +6417,9 @@
 
       // C11.27-R1 Priority 0: Active Panoramic Immersive Resolution
       // ACTIVE_RENDER_RESOLUTION_ORDER: PANORAMIC_IMMERSIVE -> MULTI_VIEW_SPATIAL -> PHOTO_IMMERSIVE -> PANORAMA -> LEGACY_BACKGROUND -> DEFAULT_IMAGE
-      if (projectData?.viewerMode === 'PANORAMIC_IMMERSIVE' || projectData?.activePanoramaVersionId) {
+      if (projectData?.viewerMode === 'PANORAMIC_IMMERSIVE' || projectData?.viewerMode === 'MULTI_POINT_PANORAMA' || projectData?.activePanoramaVersionId) {
         const activeBg = getActiveBoothBackground(projectData);
-        if (activeBg && (activeBg.sourceType === 'PANORAMIC_IMMERSIVE' || activeBg.viewerMode === 'PANORAMIC_IMMERSIVE' || projectData.viewerMode === 'PANORAMIC_IMMERSIVE')) {
+        if (activeBg && (activeBg.sourceType === 'PANORAMIC_IMMERSIVE' || activeBg.viewerMode === 'PANORAMIC_IMMERSIVE' || projectData.viewerMode === 'PANORAMIC_IMMERSIVE' || projectData.viewerMode === 'MULTI_POINT_PANORAMA')) {
           if (typeof emitSpatialTextureLifecycle === 'function') {
             emitSpatialTextureLifecycle('PANORAMA_ACTIVE_RESOLVER_ENTER', {
               projectId: projectData.id,
@@ -20024,7 +20026,8 @@ class MultiPointTourController {
     if (!this.projectId) return;
     try {
       if (!this.tour || !this.tour.viewpoints || !this.tour.viewpoints.length) {
-        const res = await fetch('/api/projects/' + this.projectId + '/tour');
+        const tourHeaders = (typeof window.getGuidedAuthHeaders === 'function' ? window.getGuidedAuthHeaders(this.projectId) : {});
+        const res = await fetch('/api/projects/' + this.projectId + '/tour', { headers: tourHeaders });
         if (res.ok) {
           const data = await res.json();
           if (data.tour) {
@@ -24945,9 +24948,23 @@ class SetupWizardController {
       body: JSON.stringify(payload)
     });
 
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.jobId) {
-      throw new Error(data.message || data.error || ('Panorama start failed with status ' + res.status));
+      const errMsg = data.userMessage || data.message || data.error || ('Panorama start failed with status ' + res.status);
+      this.state.panoramaJobStatus = 'FAILED';
+      this.state.panoramaJobError = errMsg;
+      if (helper && typeof helper.recordMilestone === 'function') {
+        helper.recordMilestone('PANORAMA_START_FAILED', { status: res.status, code: data.code || null, error: errMsg });
+      }
+      this.currentStep = 7;
+      if (typeof this.renderPanoramaJobFailed === 'function') {
+        this.renderPanoramaJobFailed({
+          jobId: data.jobId || null,
+          errorCode: data.code || ('HTTP_' + res.status),
+          userMessage: errMsg
+        });
+      }
+      return { ok: false, status: res.status, code: data.code || null, error: errMsg };
     }
 
     console.log('[SetupWizard] Panorama job successfully created:', data.jobId);
@@ -25427,10 +25444,21 @@ class SetupWizardController {
         });
       }
 
+      const panoJobId = this.state.currentPanoramaJobId || this.state.currentPanoramaJob?.jobId || null;
+      const panoCandId = activeCand?.candidateId || this.state.currentPanoramaJob?.candidateId || null;
+      const panoAssetUrl = activeCand?.stitchedPanoramaUrl || activeCand?.masterUrl || this.state.viewpoints?.[0]?.panoramaUrl || null;
+      const panoVersionId = window.activeProjectData?.activePanoramaVersionId || (panoCandId ? ('pano-ver-' + panoCandId) : null);
+
       const applyRes = await fetch('/api/projects/' + projectId + '/tour/apply', {
         method: 'POST',
         headers: authHeaders,
-        body: JSON.stringify({ tourId })
+        body: JSON.stringify({
+          tourId,
+          panoramaJobId: panoJobId,
+          panoramaCandidateId: panoCandId,
+          panoramaVersionId: panoVersionId,
+          stitchedPanoramaUrl: panoAssetUrl
+        })
       });
       const applied = await applyRes.json();
 
@@ -25859,9 +25887,10 @@ window.saveBoothMapEditorChanges = async function() {
   try {
     for (const vp of vps) {
       if (vp.id) {
+        const mapHeaders = (typeof window.getGuidedAuthHeaders === 'function' ? window.getGuidedAuthHeaders(projectId) : { 'Content-Type': 'application/json' });
         await fetch('/api/projects/' + projectId + '/tour/viewpoints/' + vp.id, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: mapHeaders,
           body: JSON.stringify({ x: vp.x, y: vp.y })
         });
       }

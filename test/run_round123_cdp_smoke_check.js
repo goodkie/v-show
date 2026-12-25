@@ -1,26 +1,26 @@
 /**
- * Round 123 P0 Comprehensive End-to-End CDP Browser Verification (Audit Enhanced V4)
+ * Round 123 P0 Comprehensive End-to-End CDP Browser Verification (Audit Enhanced V5 — Security Closure)
  *
- * Addresses ChatGPT Directive #8052839848 (ROUND123-VIEWER-REPAIR-V4):
- * 1. Dedicated Preview customer accounts (Tenant A & Tenant B) via standard password auth
- *    (NO dev_bypass_token, NO internal_dev_pass) + negative auth & cross-tenant 401/403 proofs.
- * 2. Diagnostic mode (?guided=1&ri=1): ?guided=1 Step 6 routing, 1920x1080 camera dimension
+ * Addresses ChatGPT Directive #8055389535 (ROUND123-VIEWER-REPAIR-V5):
+ * 1. Verifies public Preview security posture: unverified public registration rejected (403),
+ *    privileged pre-registration rejected (403), legacy OTP bypasses ('123456'/'internal_dev_pass') rejected (400),
+ *    isolated authenticated QA provisioner strictly gated to secret + synthetic @vshow-qa.invalid domain,
+ *    and full cross-tenant / cross-project / cross-session negative 401/403 isolation proofs.
+ * 2. Real Customer Portal UI Sign-In flow (/portal -> trusted CDP click on Password tab -> Input.insertText
+ *    -> trusted CDP click Sign In -> organic 3d2_customer_token storage & booth list load; ZERO localStorage seeding).
+ * 3. Diagnostic mode (?guided=1&ri=1): ?guided=1 Step 6 routing, 1920x1080 camera dimension
  *    retention across teardown, trusted CDP click on #ri-dl-btn & #ri-toggle-btn collapse.
- * 3. Ordinary customer view (?guided=1&ri=0&projectId=<A>): RI DIAG disabled (not in DOM),
+ * 4. Ordinary customer view (?guided=1&ri=0&projectId=<A>): RI DIAG disabled (not in DOM),
  *    8 physical Samsung Galaxy S23 Ultra frames uploaded with Tenant A Bearer auth,
  *    natural wizard completion (startPanoramaFromGuidedCapture -> Step 7 polling -> auto-mount)
- *    with ZERO direct wizard.state injection and ZERO manual renderStep7ViewpointReady call.
- * 4. Natural trusted CDP Input.dispatchMouseEvent clicks through Steps 7->8->9->10->11->12->View Live Booth.
- * 5. Exact Job ID / Candidate ID / Asset URL / Panorama Version ID identity & decoded texture
- *    verification at both Step 7 Preview and Official Viewer, plus 5-region spatial WebGL RGB
- *    sampling (excluding alpha, rejecting blank/uniform false passes).
- * 6. Mobile Portrait (344x801) & Landscape (801x344) strict full-viewport containment
- *    (rect.top >= 0, rect.bottom <= innerHeight, rect.left >= 0, rect.right <= innerWidth),
- *    ZERO horizontal overflow, ZERO Booth Map occlusion, hit-testable controls via elementFromPoint.
- * 7. Trusted CDP Input.dispatchMouseEvent drag (measured yaw & pitch delta) and TRUE two-touch
- *    CDP Input.dispatchTouchEvent pinch (measured camera FOV delta, NO WheelEvent substitute),
- *    plus trusted [Landscape] click fullscreen/orientation-lock or usable fallback + orientation return.
- * 8. Viewer reopen/retry and actionable load/generation error overlay with correlated diagnostics.
+ *    with ZERO direct wizard.state injection and ZERO manual renderStep7ViewpointReady call,
+ *    plus trusted CDP click on Step 7 orientation controls (#step7ViewerContainer .viewer-landscape-btn).
+ * 5. Natural trusted CDP Input.dispatchMouseEvent clicks through Steps 7->8->9->10->11->12->View Live Booth,
+ *    exact Job ID / Candidate ID / Asset URL / Panorama Version ID identity & decoded texture + 5-region spatial RGB.
+ * 6. Mobile Portrait (344x801) & Landscape (801x344) strict containment, ZERO horizontal overflow,
+ *    ZERO Booth Map occlusion, hit-testable controls, trusted drag & TRUE two-touch CDP pinch (FOV delta).
+ * 7. Ordinary user-driven reopen via full browser navigation (/?projectId=<A>&ri=0) restoring persisted server
+ *    panorama version, actionable texture load error + trusted retry recovery, and real server-rejected generation error flow.
  */
 
 const fs = require('fs');
@@ -39,6 +39,7 @@ const USER_DATA_DIR = path.resolve(__dirname, 'chrome_tmp_profile_r123v4_' + RUN
 const DOWNLOAD_DIR = path.resolve(__dirname, 'browser_downloads_r123v4_' + RUN_TIMESTAMP);
 const EVIDENCE_DIR = path.resolve(__dirname, '../virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence');
 const PORT = Number(process.env.CDP_PORT || 9226);
+const PREVIEW_QA_PROVISION_SECRET = process.env.PREVIEW_QA_PROVISION_SECRET || '';
 
 let CURRENT_GIT_HEAD = 'unknown';
 try {
@@ -283,11 +284,12 @@ const SPATIAL_RGB_SAMPLER_JS = `
 `;
 
 async function runCdpSmokeCheck() {
-  console.log('=== RUNNING ROUND 123 P0 ENHANCED CDP BROWSER VERIFICATION (AUDIT V4) ===');
+  console.log('=== RUNNING ROUND 123 P0 ENHANCED CDP BROWSER VERIFICATION (AUDIT V5) ===');
   console.log('Target Origin:', BASE_ORIGIN);
   console.log('Local HEAD:   ', CURRENT_GIT_HEAD);
   console.log('Download Dir: ', DOWNLOAD_DIR);
   console.log('Evidence Dir: ', EVIDENCE_DIR);
+  assert(Boolean(PREVIEW_QA_PROVISION_SECRET), 'PREVIEW_QA_PROVISION_SECRET environment variable is required for isolated synthetic QA tenant provisioning');
 
   fs.mkdirSync(DOWNLOAD_DIR, { recursive: true });
   fs.mkdirSync(USER_DATA_DIR, { recursive: true });
@@ -299,21 +301,69 @@ async function runCdpSmokeCheck() {
   const deployedCommitSha = buildInfoRes.body?.gitCommit || 'unknown';
   console.log('Deployed /api/build-info:', JSON.stringify(buildInfoRes.body));
 
-  // 1. Dedicated Preview Customer Accounts (Normal Customer Auth — Zero Dev Bypass) & Tenant Isolation
-  console.log('\nStep 1: Creating Dedicated Preview Customer Accounts (Tenant A & Tenant B) & Verifying Auth/Tenant Isolation...');
+  // 1. Verify Public Security Closure & Provision Isolated Synthetic Preview QA Accounts (Tenant A & Tenant B)
+  console.log('\nStep 1: Verifying Public Auth Hardening, Isolated QA Provisioning & Tenant Isolation...');
   const suffix = String(RUN_TIMESTAMP) + '_' + crypto.randomBytes(3).toString('hex');
   const tenantAEmail = `preview-tenant-a-${suffix}@vshow-qa.invalid`;
   const tenantBEmail = `preview-tenant-b-${suffix}@vshow-qa.invalid`;
   const tenantAPassword = 'PreviewCustA!' + crypto.randomBytes(8).toString('hex');
   const tenantBPassword = 'PreviewCustB!' + crypto.randomBytes(8).toString('hex');
 
-  const regA = await apiRequest('POST', '/api/customer/auth/register', {
+  // 1A. Verify public unverified registration, privileged pre-registration, legacy OTP bypasses & unauthenticated provisioner are ALL BLOCKED!
+  const negPublicUnverifiedReg = await apiRequest('POST', '/api/customer/auth/register', {
+    email: `unverified-probe-${suffix}@vshow-qa.invalid`,
+    password: 'ProbePassword!12345'
+  });
+  assert.strictEqual(negPublicUnverifiedReg.status, 403, `Public unverified register must be 403, got ${negPublicUnverifiedReg.status}`);
+
+  const negPrivilegedReg = await apiRequest('POST', '/api/customer/auth/register', {
+    email: 'goodkie.com@gmail.com',
+    password: 'ProbePassword!12345'
+  });
+  assert.strictEqual(negPrivilegedReg.status, 403, `Privileged register must be 403, got ${negPrivilegedReg.status}`);
+
+  const negLegacyOtp123 = await apiRequest('POST', '/api/customer/auth/verify-otp', {
+    email: 'goodkie.com@gmail.com',
+    code: '123456',
+    verificationToken: 'internal_dev_pass'
+  });
+  assert.strictEqual(negLegacyOtp123.status, 400, `Legacy OTP bypass must be 400, got ${negLegacyOtp123.status}`);
+  assert(!negLegacyOtp123.body?.token, 'Legacy OTP bypass must never return a token');
+
+  const negProvisionNoSecret = await apiRequest('POST', '/api/internal-qa/preview-tenants/provision', {
+    email: tenantAEmail,
+    password: tenantAPassword
+  });
+  assert.strictEqual(negProvisionNoSecret.status, 403, `QA provisioner without secret must be 403, got ${negProvisionNoSecret.status}`);
+
+  const negProvisionNonSynthetic = await apiRequest('POST', '/api/internal-qa/preview-tenants/provision', {
+    email: 'real-user@example.com',
+    password: tenantAPassword
+  }, { 'x-preview-qa-secret': PREVIEW_QA_PROVISION_SECRET });
+  assert.strictEqual(negProvisionNonSynthetic.status, 403, `QA provisioner for non-synthetic domain must be 403, got ${negProvisionNonSynthetic.status}`);
+
+  // 1B. Provision isolated synthetic @vshow-qa.invalid Tenant A & Tenant B via authenticated QA provisioner (ordinary FREE_BOOTH privilege, zero token issued)
+  const provA = await apiRequest('POST', '/api/internal-qa/preview-tenants/provision', {
     email: tenantAEmail,
     password: tenantAPassword,
     displayName: 'Preview Tenant A',
     businessName: 'Preview Tenant A Booth'
-  });
-  assert.strictEqual(regA.status, 201, `Tenant A register failed (${regA.status}): ${regA.raw}`);
+  }, { 'x-preview-qa-secret': PREVIEW_QA_PROVISION_SECRET });
+  assert.strictEqual(provA.status, 201, `Tenant A provision failed (${provA.status}): ${provA.raw}`);
+  assert.strictEqual(provA.body.account.entitlement, 'FREE BOOTH');
+  assert(!provA.body.token, 'Provisioner must not issue a bypass token');
+
+  const provB = await apiRequest('POST', '/api/internal-qa/preview-tenants/provision', {
+    email: tenantBEmail,
+    password: tenantBPassword,
+    displayName: 'Preview Tenant B',
+    businessName: 'Preview Tenant B Booth'
+  }, { 'x-preview-qa-secret': PREVIEW_QA_PROVISION_SECRET });
+  assert.strictEqual(provB.status, 201, `Tenant B provision failed (${provB.status}): ${provB.raw}`);
+  assert.strictEqual(provB.body.account.entitlement, 'FREE BOOTH');
+  assert(!provB.body.token, 'Provisioner must not issue a bypass token');
+
+  // Normal login via /api/customer/auth/login (used for API setup & Tenant B cross-tenant negative probes; browser will log in through real /portal UI!)
   const loginA = await apiRequest('POST', '/api/customer/auth/login', {
     email: tenantAEmail,
     password: tenantAPassword
@@ -322,15 +372,8 @@ async function runCdpSmokeCheck() {
   const tokenA = loginA.body.token;
   assert(tokenA && tokenA.startsWith('cust-sess-'), 'Tenant A must receive a real customer session token');
   assert.strictEqual(loginA.body.authMethod, 'CUSTOMER_PASSWORD');
-  assert.notStrictEqual(loginA.body.account?.role, 'INTERNAL_DEV');
+  assert.strictEqual(loginA.body.account?.entitlement, 'FREE BOOTH');
 
-  const regB = await apiRequest('POST', '/api/customer/auth/register', {
-    email: tenantBEmail,
-    password: tenantBPassword,
-    displayName: 'Preview Tenant B',
-    businessName: 'Preview Tenant B Booth'
-  });
-  assert.strictEqual(regB.status, 201, `Tenant B register failed (${regB.status}): ${regB.raw}`);
   const loginB = await apiRequest('POST', '/api/customer/auth/login', {
     email: tenantBEmail,
     password: tenantBPassword
@@ -341,20 +384,20 @@ async function runCdpSmokeCheck() {
 
   // Create isolated booths for Tenant A and Tenant B
   const boothARes = await apiRequest('POST', '/api/customer/booths/create', {
-    boothName: `Isolated R123V4 Booth A ${suffix}`,
+    boothName: `Isolated R123V5 Booth A ${suffix}`,
     companyName: 'Preview QA Tenant A'
   }, { Authorization: `Bearer ${tokenA}` });
   assert.strictEqual(boothARes.status, 200, `Create Booth A failed (${boothARes.status}): ${boothARes.raw}`);
   const projectAId = boothARes.body.booth.id;
 
   const boothBRes = await apiRequest('POST', '/api/customer/booths/create', {
-    boothName: `Isolated R123V4 Booth B ${suffix}`,
+    boothName: `Isolated R123V5 Booth B ${suffix}`,
     companyName: 'Preview QA Tenant B'
   }, { Authorization: `Bearer ${tokenB}` });
   assert.strictEqual(boothBRes.status, 200, `Create Booth B failed (${boothBRes.status}): ${boothBRes.raw}`);
   const projectBId = boothBRes.body.booth.id;
 
-  // Negative Auth & Cross-Tenant Isolation Proofs (must all fail closed with 401/403!)
+  // Negative Auth & Cross-Tenant Isolation Proofs across ALL private routes (must all fail closed with 401/403!)
   const negUnauthFrame = await apiRequest('POST', `/api/projects/${projectAId}/guided-capture/candidate-frame`, {
     captureSessionId: 'neg_sess_unauth',
     candidateId: 'neg_c1',
@@ -375,6 +418,36 @@ async function runCdpSmokeCheck() {
     dataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg=='
   }, { Authorization: `Bearer ${tokenB}` });
   assert.strictEqual(negCrossTenantFrame.status, 403, `Cross-tenant B candidate-frame on Project A must be 403, got ${negCrossTenantFrame.status}`);
+
+  const negUnauthKeyframes = await apiRequest('POST', `/api/projects/${projectAId}/guided-capture/keyframes`, {
+    captureSessionId: 'neg_sess_kf',
+    keyframes: []
+  });
+  assert.strictEqual(negUnauthKeyframes.status, 401, `Unauth keyframes must be 401, got ${negUnauthKeyframes.status}`);
+
+  const negCrossTenantKeyframes = await apiRequest('POST', `/api/projects/${projectAId}/guided-capture/keyframes`, {
+    captureSessionId: 'neg_sess_kf',
+    keyframes: []
+  }, { Authorization: `Bearer ${tokenB}` });
+  assert.strictEqual(negCrossTenantKeyframes.status, 403, `Cross-tenant B keyframes must be 403, got ${negCrossTenantKeyframes.status}`);
+
+  const negUnauthDraftTour = await apiRequest('GET', `/api/projects/${projectAId}/tour`);
+  assert.strictEqual(negUnauthDraftTour.status, 401, `Unauth GET draft tour must be 401, got ${negUnauthDraftTour.status}`);
+
+  const negCrossTenantDraftTour = await apiRequest('GET', `/api/projects/${projectAId}/tour`, null, { Authorization: `Bearer ${tokenB}` });
+  assert.strictEqual(negCrossTenantDraftTour.status, 403, `Cross-tenant B GET draft tour must be 403, got ${negCrossTenantDraftTour.status}`);
+
+  const negUnauthWizardState = await apiRequest('GET', `/api/projects/${projectAId}/wizard-state`);
+  assert.strictEqual(negUnauthWizardState.status, 401, `Unauth GET wizard-state must be 401, got ${negUnauthWizardState.status}`);
+
+  const negUnauthPrivateFreeFunnel = await apiRequest('GET', `/api/free-funnel/projects/${projectAId}`);
+  assert.strictEqual(negUnauthPrivateFreeFunnel.status, 401, `Unauth GET private free-funnel project must be 401, got ${negUnauthPrivateFreeFunnel.status}`);
+
+  const negCrossTenantPrivateFreeFunnel = await apiRequest('GET', `/api/free-funnel/projects/${projectAId}`, null, { Authorization: `Bearer ${tokenB}` });
+  assert.strictEqual(negCrossTenantPrivateFreeFunnel.status, 403, `Cross-tenant B GET private free-funnel project must be 403, got ${negCrossTenantPrivateFreeFunnel.status}`);
+
+  const negUnauthStorageAudit = await apiRequest('GET', '/api/internal-qa/guided-capture/storage-audit');
+  assert.strictEqual(negUnauthStorageAudit.status, 401, `Unauth storage-audit must be 401, got ${negUnauthStorageAudit.status}`);
 
   const negUnauthStart = await apiRequest('POST', `/api/projects/${projectAId}/panorama/start`, {
     captureSessionId: 'neg_sess_unauth',
@@ -405,16 +478,32 @@ async function runCdpSmokeCheck() {
   assert.strictEqual(posOwnerProjectGet.status, 200, `Owner Tenant A GET Project A must be 200, got ${posOwnerProjectGet.status}`);
 
   const authIsolationEvidence = {
-    authMethod: 'CUSTOMER_PASSWORD',
+    authMethod: 'CUSTOMER_PASSWORD_VIA_PORTAL_UI',
+    provisioningMode: 'ISOLATED_AUTHENTICATED_PREVIEW_QA_PROVISIONER',
     tenantAAccountId: loginA.body.account.id,
     tenantBAccountId: loginB.body.account.id,
+    tenantAEntitlement: loginA.body.account.entitlement,
+    tenantBEntitlement: loginB.body.account.entitlement,
     projectAId,
     projectBId,
     devBypassUsed: false,
     negativeChecks: {
+      publicUnverifiedRegisterStatus: negPublicUnverifiedReg.status,
+      privilegedIdentityRegisterStatus: negPrivilegedReg.status,
+      legacyOtpBypassStatus: negLegacyOtp123.status,
+      provisionerNoSecretStatus: negProvisionNoSecret.status,
+      provisionerNonSyntheticEmailStatus: negProvisionNonSynthetic.status,
       unauthCandidateFrameStatus: negUnauthFrame.status,
       devBypassCandidateFrameStatus: negBypassFrame.status,
       crossTenantCandidateFrameStatus: negCrossTenantFrame.status,
+      unauthKeyframesStatus: negUnauthKeyframes.status,
+      crossTenantKeyframesStatus: negCrossTenantKeyframes.status,
+      unauthDraftTourReadStatus: negUnauthDraftTour.status,
+      crossTenantDraftTourReadStatus: negCrossTenantDraftTour.status,
+      unauthWizardStateStatus: negUnauthWizardState.status,
+      unauthPrivateProjectReadStatus: negUnauthPrivateFreeFunnel.status,
+      crossTenantPrivateProjectReadStatus: negCrossTenantPrivateFreeFunnel.status,
+      unauthInternalStorageAuditStatus: negUnauthStorageAudit.status,
       unauthPanoramaStartStatus: negUnauthStart.status,
       devBypassPanoramaStartStatus: negBypassStart.status,
       crossTenantPanoramaStartStatus: negCrossTenantStart.status,
@@ -422,7 +511,7 @@ async function runCdpSmokeCheck() {
     },
     positiveOwnerProjectGetStatus: posOwnerProjectGet.status
   };
-  console.log('  [PASS] Step 1: Normal customer auth & tenant isolation strictly verified (401/403 enforced, zero dev_bypass_token).');
+  console.log('  [PASS] Step 1: Public auth hardening, gated synthetic QA provisioning & full 401/403 isolation verified.');
 
   // Load 8 retained physical Samsung Galaxy S23 Ultra candidate frames (LLST42 C001..C008)
   const candBaseDir = path.resolve(__dirname, '../virtual-tradeshow-commercial-v1/production_artifacts/mobile_runtime_inspector/LLST42/candidates');
@@ -551,6 +640,59 @@ async function runCdpSmokeCheck() {
     assert.strictEqual(hudCollapsed, true, '#ri-toggle-btn trusted click must collapse RI DIAG HUD');
     console.log('  [PASS] Step 2: ?guided=1 router, 1920x1080 retention, trusted #ri-dl-btn download & HUD collapse verified.');
 
+    // 2.5 Real Customer Portal Authentication UI Flow (/portal -> ZERO localStorage.setItem seeding!)
+    console.log('\nStep 2.5: Verifying Real Customer Portal Sign-In UI End-to-End (/portal, ZERO localStorage seeding)...');
+    await client.evaluate(`(() => { localStorage.removeItem('3d2_customer_token'); localStorage.removeItem('customerToken'); localStorage.removeItem('token'); })()`);
+    await client.send('Page.navigate', { url: `${BASE_ORIGIN}/portal` });
+    let portalAuthModalReady = false;
+    for (let i = 0; i < 40; i++) {
+      await sleep(250);
+      portalAuthModalReady = await client.evaluate(`(() => {
+        const m = document.getElementById('authModal');
+        return Boolean(m && window.getComputedStyle(m).display !== 'none' && !localStorage.getItem('3d2_customer_token') && document.getElementById('btnAuthModePassword'));
+      })()`);
+      if (portalAuthModalReady) break;
+    }
+    assert.strictEqual(portalAuthModalReady, true, '/portal must display #authModal with empty localStorage before login');
+
+    // Trusted CDP click to switch to Password Sign-In tab
+    await client.trustedClickSelector('#btnAuthModePassword');
+    await sleep(150);
+    // Focus & type synthetic Tenant A credentials via CDP Input.insertText (credentials never logged!)
+    await client.trustedClickSelector('#authPasswordEmailInput');
+    await client.send('Input.insertText', { text: tenantAEmail });
+    await client.trustedClickSelector('#authPasswordInput');
+    await client.send('Input.insertText', { text: tenantAPassword });
+    await client.trustedClickSelector('#btnPasswordLogin');
+
+    let portalSignedInState = null;
+    for (let i = 0; i < 40; i++) {
+      await sleep(250);
+      portalSignedInState = await client.evaluate(`(() => {
+        const m = document.getElementById('authModal');
+        const tok = localStorage.getItem('3d2_customer_token');
+        const authModalHidden = !m || window.getComputedStyle(m).display === 'none';
+        const bodyText = document.body ? document.body.innerText : '';
+        return {
+          signedIn: Boolean(tok && tok.startsWith('cust-sess-') && authModalHidden),
+          authModalHidden,
+          tokenPrefixValid: Boolean(tok && tok.startsWith('cust-sess-')),
+          boothVisibleInPortal: bodyText.includes('Isolated R123V5 Booth A') || bodyText.includes('Preview QA Tenant A')
+        };
+      })()`);
+      if (portalSignedInState && portalSignedInState.signedIn && portalSignedInState.boothVisibleInPortal) break;
+    }
+    assert(portalSignedInState && portalSignedInState.signedIn, `Real /portal UI sign-in failed: ${JSON.stringify(portalSignedInState)}`);
+    assert.strictEqual(portalSignedInState.boothVisibleInPortal, true, 'Tenant A booth must load organically in /portal after UI sign-in');
+    authIsolationEvidence.portalUiAuth = {
+      verified: true,
+      seededLocalStorageUsed: false,
+      authModalHidden: portalSignedInState.authModalHidden,
+      tokenPrefixValid: portalSignedInState.tokenPrefixValid,
+      boothVisibleInPortal: portalSignedInState.boothVisibleInPortal
+    };
+    console.log('  [PASS] Step 2.5: Real /portal UI authentication completed organically (zero localStorage seeding).');
+
     // 3. Switch to Ordinary Customer View (?guided=1&ri=0&projectId=<A>, RI DIAG DISABLED!) on Mobile Portrait (344x801)
     console.log('\nStep 3: Ordinary Customer View (?ri=0, Mobile 344x801) -> Natural Capture-to-Step-7 Pipeline (NO wizard.state injection)...');
     await client.send('Emulation.setDeviceMetricsOverride', {
@@ -560,14 +702,6 @@ async function runCdpSmokeCheck() {
       mobile: true
     });
     await client.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-
-    // Inject Tenant A's REAL customer session token into localStorage (same as normal customer portal login)
-    await client.evaluate(`
-      (() => {
-        localStorage.setItem('3d2_customer_token', ${JSON.stringify(tokenA)});
-        localStorage.removeItem('token');
-      })()
-    `);
 
     const ordinaryUrl = `${BASE_ORIGIN}/?guided=1&ri=0&projectId=${encodeURIComponent(projectAId)}`;
     await client.send('Page.navigate', { url: ordinaryUrl });
@@ -589,7 +723,7 @@ async function runCdpSmokeCheck() {
     assert.strictEqual(ordinaryCheck.riHelperEnabled, false, 'RI helper must be disabled when ri=0');
 
     // Upload 8 real physical S23 Ultra frames via Tenant A's normal Bearer auth (NO dev_bypass_token!)
-    const captureSessionId = 'sess_r123v4_' + RUN_TIMESTAMP;
+    const captureSessionId = 'sess_r123v5_' + RUN_TIMESTAMP;
     const frameStatuses = [];
     for (const f of physicalFrames) {
       const r = await apiRequest('POST', `/api/projects/${projectAId}/guided-capture/candidate-frame`, {
@@ -604,6 +738,19 @@ async function runCdpSmokeCheck() {
       assert.strictEqual(r.status, 200, `Upload ${f.candidateId} failed (${r.status}): ${r.raw}`);
       frameStatuses.push({ candidateId: f.candidateId, status: r.status, sha256: r.body?.sha256 });
     }
+
+    // Cross-tenant capture-pool read on Tenant A's REAL active capture session must fail closed (403)!
+    const negCrossTenantPool = await apiRequest('GET', `/api/projects/${projectAId}/guided-capture/candidate-pool/${captureSessionId}`, null, {
+      Authorization: `Bearer ${tokenB}`
+    });
+    assert.strictEqual(negCrossTenantPool.status, 403, `Cross-tenant B candidate-pool read must be 403, got ${negCrossTenantPool.status}`);
+    // Cross-project capture-pool read (Tenant B using Project B's URL with Tenant A's captureSessionId!) must fail closed (403)!
+    const negCrossProjectSession = await apiRequest('GET', `/api/projects/${projectBId}/guided-capture/candidate-pool/${captureSessionId}`, null, {
+      Authorization: `Bearer ${tokenB}`
+    });
+    assert.strictEqual(negCrossProjectSession.status, 403, `Cross-project session read via Project B must be 403, got ${negCrossProjectSession.status}`);
+    authIsolationEvidence.negativeChecks.crossTenantCapturePoolReadStatus = negCrossTenantPool.status;
+    authIsolationEvidence.negativeChecks.crossProjectSessionReadStatus = negCrossProjectSession.status;
 
     const finRes = await apiRequest('POST', `/api/projects/${projectAId}/guided-capture/finalize-capture`, {
       projectId: projectAId,
@@ -724,7 +871,25 @@ async function runCdpSmokeCheck() {
 
     const ssStep7 = await client.send('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(path.join(EVIDENCE_DIR, 'preview_step7_mobile_portrait.png'), Buffer.from(ssStep7.data, 'base64'));
-    console.log(`  [PASS] Step 3: Natural Step 7 auto-mount verified (job=${expectedJobId}, asset=${expectedAssetUrl}, RGB=${step7State.rgb.nonZeroRgbCount}/${step7State.rgb.totalSampled}, stdDev=${step7State.rgb.lumStdDev}).`);
+
+    // Verify Step 7 orientation controls via trusted CDP click on #step7ViewerContainer .viewer-landscape-btn!
+    await client.evaluate(`window.__VIEWER_LANDSCAPE_STATE__ = null;`);
+    await client.trustedClickSelector('#step7ViewerContainer .viewer-landscape-btn');
+    let step7LandscapeState = null;
+    for (let i = 0; i < 20; i++) {
+      step7LandscapeState = await client.evaluate(`window.__VIEWER_LANDSCAPE_STATE__`);
+      if (step7LandscapeState && step7LandscapeState.trigger === 'PREVIEW_STEP7') break;
+      await sleep(150);
+    }
+    assert(step7LandscapeState && step7LandscapeState.trigger === 'PREVIEW_STEP7', `Step 7 [Landscape] button click did not trigger PREVIEW_STEP7: ${JSON.stringify(step7LandscapeState)}`);
+    assert.strictEqual(step7LandscapeState.trustedActivation, true, 'Step 7 [Landscape] click must record trustedActivation=true');
+    assert(
+      step7LandscapeState.fullscreenResult === 'ENTERED' ||
+      step7LandscapeState.orientationLockResult === 'LOCKED' ||
+      step7LandscapeState.fallbackMode === 'CSS_LANDSCAPE_CONTAINED',
+      `Step 7 [Landscape] click must activate fullscreen/lock or CSS_LANDSCAPE_CONTAINED fallback: ${JSON.stringify(step7LandscapeState)}`
+    );
+    console.log(`  [PASS] Step 3: Natural Step 7 auto-mount + trusted Step 7 [Landscape] control verified (job=${expectedJobId}, asset=${expectedAssetUrl}, RGB=${step7State.rgb.nonZeroRgbCount}/${step7State.rgb.totalSampled}, stdDev=${step7State.rgb.lumStdDev}).`);
 
     // 4. Natural Trusted CDP Click Progression (Steps 7 -> 8 -> 9 -> 10 -> 11 -> 12 -> View Live Booth) -> Official Viewer Portrait
     console.log('\nStep 4: Trusted CDP Click Progression (Steps 7 -> 12 -> View Live Booth) -> Official Viewer Portrait (344x801)...');
@@ -951,24 +1116,40 @@ async function runCdpSmokeCheck() {
     `);
     assert(returnPortrait.right <= 344 && returnPortrait.scrollWidth <= 344, `Portrait return overflow: ${JSON.stringify(returnPortrait)}`);
 
-    // Reopen Official Viewer cleanly
-    await client.evaluate(`
-      (() => {
-        const bg = getActiveBoothBackground(window.activeProjectData);
-        window.mountActivePanoramicBoothViewer(window.activeProjectData, bg);
-      })()
-    `);
+    // Ordinary User-Driven Reopen via Full Browser Navigation (/?projectId=<A>&ri=0, NO manual mountActivePanoramicBoothViewer call!)
+    console.log('  Verifying ordinary user-driven booth reopen via full page reload (/?projectId=<A>&ri=0)...');
+    await client.send('Page.navigate', { url: `${BASE_ORIGIN}/?projectId=${encodeURIComponent(projectAId)}&ri=0` });
     let reopenState = null;
-    for (let i = 0; i < 30; i++) {
-      await sleep(200);
-      reopenState = await client.evaluate(`window.activeSpatialBoothRenderer?.getViewState()`);
-      if (reopenState && reopenState.textureDecoded) break;
+    for (let i = 0; i < 60; i++) {
+      await sleep(250);
+      reopenState = await client.evaluate(`
+        (() => {
+          ${SPATIAL_RGB_SAMPLER_JS}
+          if (location.search.includes('guided=1')) return null;
+          const r = window.activeSpatialBoothRenderer;
+          if (!r || !r.textureDecoded) return null;
+          const studio = document.getElementById('freeStudioSection');
+          const vs = r.getViewState();
+          return {
+            studioVisible: Boolean(studio && window.getComputedStyle(studio).display !== 'none'),
+            persistedServerVersionId: window.activeProjectData?.activePanoramaVersionId || null,
+            viewState: vs,
+            rgb: sampleSpatialWebglRgb(document.getElementById('three-canvas'), r)
+          };
+        })()
+      `);
+      if (reopenState && reopenState.studioVisible && reopenState.viewState.textureDecoded) break;
     }
-    assert(reopenState && reopenState.textureDecoded && reopenState.loadedTextureUrl === expectedAssetUrl && reopenState.panoramaVersionId === expectedVersionId,
-      `Reopen failed identity/decode check: ${JSON.stringify(reopenState)}`);
+    assert(reopenState && reopenState.studioVisible, 'Ordinary user page reload reopen must render #freeStudioSection automatically');
+    assert.strictEqual(reopenState.persistedServerVersionId, expectedVersionId, `Reopen persisted server activePanoramaVersionId mismatch: ${reopenState.persistedServerVersionId} !== ${expectedVersionId}`);
+    assert.strictEqual(reopenState.viewState.loadedTextureUrl, expectedAssetUrl, `Reopen loadedTextureUrl mismatch: ${reopenState.viewState.loadedTextureUrl}`);
+    assert.strictEqual(reopenState.viewState.panoramaVersionId, expectedVersionId);
+    assert.strictEqual(reopenState.viewState.jobId, expectedJobId);
+    assert(reopenState.rgb.nonZeroRgbCount >= 50 && reopenState.rgb.regionsWithContent >= 3 && reopenState.rgb.lumStdDev > 2.0,
+      `Reopen spatial WebGL RGB check failed: ${JSON.stringify(reopenState.rgb)}`);
 
     // Trigger actionable texture load failure -> verify alert overlay + correlated IDs -> click Retry Load -> verify recovery!
-    await client.evaluate(`window.activeSpatialBoothRenderer.loadPanoTexture('/uploads/intentional-missing-r123v4-error-probe.jpg')`);
+    await client.evaluate(`window.activeSpatialBoothRenderer.loadPanoTexture('/uploads/intentional-missing-r123v5-error-probe.jpg')`);
     let errOverlay = null;
     for (let i = 0; i < 30; i++) {
       await sleep(200);
@@ -1006,27 +1187,41 @@ async function runCdpSmokeCheck() {
     assert.strictEqual(recoveredState.viewState.loadedTextureUrl, expectedAssetUrl);
     assert.strictEqual(recoveredState.overlayStillPresent, false, 'Error overlay must clear after retry recovery');
 
-    // Actionable Generation Error verification on Wizard
+    // Real Server-Rejected Generation Error & Wizard Error UI Recovery Verification
+    const serverGenErrRes = await apiRequest('POST', `/api/projects/${projectAId}/panorama/start`, {
+      captureSessionId: 'sess_nonexistent_err_probe_' + RUN_TIMESTAMP,
+      closureConfirmed: true
+    }, { Authorization: `Bearer ${tokenA}` });
+    assert.strictEqual(serverGenErrRes.status, 404, `Nonexistent capture session panorama/start must fail closed 404, got ${serverGenErrRes.status}`);
+
     const genErrCheck = await client.evaluate(`
-      (() => {
+      (async () => {
         const w = window.setupWizard;
-        w.renderPanoramaJobFailed({ jobId: 'job-err-probe', userMessage: 'Stitching overlap insufficient for test probe.' });
+        w.open(7);
+        await w.startPanoramaFromGuidedCapture({
+          captureSessionId: 'sess_nonexistent_err_probe_' + ${RUN_TIMESTAMP},
+          canonicalKeyframeCount: 0,
+          closureConfirmed: true,
+          keyframes: []
+        });
         return {
+          status: w.state.panoramaJobStatus,
           hasErrorBadge: w.content.textContent.includes('PROCESSING ERROR'),
-          hasSessionRef: w.content.textContent.includes(w.state.activeCaptureSessionId || ''),
+          hasSessionRef: w.content.textContent.includes('sess_nonexistent_err_probe_'),
           hasRetryPrimary: w.btnPrimary.textContent.includes('Retry Stitch') && !w.btnPrimary.disabled
         };
       })()
     `);
+    assert.strictEqual(genErrCheck.status, 'FAILED');
     assert.strictEqual(genErrCheck.hasErrorBadge, true);
     assert.strictEqual(genErrCheck.hasSessionRef, true);
     assert.strictEqual(genErrCheck.hasRetryPrimary, true);
-    console.log('  [PASS] Step 6: Orientation return, viewer reopen, actionable texture load error + retry recovery, and generation error UI verified.');
+    console.log('  [PASS] Step 6: Orientation return, user-driven full-reload reopen with persisted version, actionable load error + retry recovery, and real server-rejected generation error UI verified.');
 
     // Publish sanitized durable evidence JSON (ZERO credentials, ZERO session tokens!)
     const evidenceReport = {
       protocol: 'OCA-DEV-1.4',
-      phase: 'ROUND123-VIEWER-REPAIR-V4',
+      phase: 'ROUND123-VIEWER-REPAIR-V5',
       timestamp: new Date().toISOString(),
       targetOrigin: BASE_ORIGIN,
       localHeadAtRun: CURRENT_GIT_HEAD,
@@ -1059,6 +1254,7 @@ async function runCdpSmokeCheck() {
         loadedTextureUrl: step7State.viewState.loadedTextureUrl,
         spatialRgb: step7State.rgb,
         lsBtnHitTestable: step7State.lsBtnHitTestable,
+        step7LandscapeActivationState: step7LandscapeState,
         rotatePromptVisible: step7State.rotatePromptVisible,
         riHudPresent: step7State.riHudPresent
       },
@@ -1109,16 +1305,28 @@ async function runCdpSmokeCheck() {
       },
       orientationReturnReopenAndErrors: {
         portraitReturn: returnPortrait,
-        reopenDecoded: reopenState.textureDecoded,
-        reopenLoadedUrl: reopenState.loadedTextureUrl,
-        reopenVersionId: reopenState.panoramaVersionId,
+        userDrivenFullReloadReopen: {
+          method: 'FULL_PAGE_NAVIGATION_PERSISTED_SERVER_PROJECT',
+          directRemountUsed: false,
+          studioVisible: reopenState.studioVisible,
+          persistedServerVersionId: reopenState.persistedServerVersionId,
+          reopenDecoded: reopenState.viewState.textureDecoded,
+          reopenLoadedUrl: reopenState.viewState.loadedTextureUrl,
+          reopenVersionId: reopenState.viewState.panoramaVersionId,
+          reopenJobId: reopenState.viewState.jobId,
+          spatialRgb: reopenState.rgb
+        },
         loadErrorOverlayVerified: {
           code: errOverlay.lastLoadError.code,
           correlatedJobId: errOverlay.lastLoadError.jobId,
           correlatedVersionId: errOverlay.lastLoadError.versionId,
           recoveredAfterTrustedRetryClick: recoveredState.viewState.textureDecoded && !recoveredState.overlayStillPresent
         },
-        generationErrorUiVerified: genErrCheck
+        realServerGenerationErrorVerified: {
+          serverRejectStatus: serverGenErrRes.status,
+          serverRejectCode: serverGenErrRes.body?.code || null,
+          wizardErrorUi: genErrCheck
+        }
       },
       screenshots: [
         'virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/preview_step7_mobile_portrait.png',
@@ -1129,8 +1337,8 @@ async function runCdpSmokeCheck() {
 
     const reportPath = path.join(EVIDENCE_DIR, 'round123_preview_e2e_evidence.json');
     fs.writeFileSync(reportPath, JSON.stringify(evidenceReport, null, 2) + '\n', 'utf8');
-    console.log(`\nPublished sanitized V4 evidence report: ${reportPath}`);
-    console.log('\n=== ALL ROUND 123 P0 V4 ENHANCED CDP E2E CHECKS PASSED (100%) ===');
+    console.log(`\nPublished sanitized V5 evidence report: ${reportPath}`);
+    console.log('\n=== ALL ROUND 123 P0 V5 ENHANCED CDP E2E CHECKS PASSED (100%) ===');
   } finally {
     if (client) client.close();
     try { chromeProc.kill(); } catch (e) {}
@@ -1141,6 +1349,6 @@ async function runCdpSmokeCheck() {
 }
 
 runCdpSmokeCheck().catch(err => {
-  console.error('\n[ROUND 123 V4 CDP E2E FAILED]:', err);
+  console.error('\n[ROUND 123 V5 CDP E2E FAILED]:', err);
   process.exit(1);
 });

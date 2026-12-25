@@ -9272,6 +9272,9 @@ return event;
     if (!project) return false;
     this.ensureProjectToken(project);
     if (!token) return false;
+    if (token === 'dev_bypass_token' || String(token).startsWith('dev_bypass_token_') || token === 'internal_dev_pass') {
+      return false;
+    }
     if (process.env.INTERNAL_DEV_TOKEN && token === process.env.INTERNAL_DEV_TOKEN) return true;
     if (token === project.editToken) return true;
 
@@ -9279,14 +9282,18 @@ return event;
     if (typeof token === 'string' && (token.startsWith('cust-sess-') || token.startsWith('Bearer cust-sess-'))) {
       const cleanToken = token.replace(/^Bearer\s+/i, '').trim();
       const sessData = this.verifyCustomerSession(cleanToken);
-      if (sessData && sessData.account) {
+      if (sessData && sessData.account && sessData.account.emailVerified === true && sessData.account.status !== 'SUSPENDED') {
         const norm = this.normalizeEmail(sessData.account.emailNormalized || sessData.account.email);
         const pEmail = this.normalizeEmail(project.contactEmail || project.customerEmail || project.email);
-        const isOwner = (project.accountId && project.accountId === sessData.account.id) || (pEmail && pEmail === norm);
+        const isOwner = (project.accountId && project.accountId === sessData.account.id) ||
+                        (!project.accountId && pEmail && pEmail === norm);
         if (isOwner) return true;
 
-        const isDev = this.isInternalQaEmail(norm) || sessData.account.entitlement === 'INTERNAL_FULL_ACCESS' || sessData.account.environment === 'INTERNAL_DEV';
-        if (isDev) {
+        const isVerifiedInternalDev = !sessData.account.isSyntheticQaTenant &&
+                                      this.isInternalQaEmail(norm) &&
+                                      sessData.account.entitlement === 'INTERNAL_FULL_ACCESS' &&
+                                      sessData.account.environment === 'INTERNAL_DEV';
+        if (isVerifiedInternalDev) {
           const isStudioBerry = project.id === 'prj-free-14e56240' || (pEmail && pEmail.includes('studioberry'));
           if (!isStudioBerry) return true;
         }
@@ -10822,7 +10829,7 @@ return event;
     return (email || '').toLowerCase().trim();
   }
 
-  // Canonical Server-Side Internal QA Identity Allowlist (C11.16-P3.3)
+  // Canonical Server-Side Internal QA / Privileged Identity Allowlist (C11.16-P3.3 + R123 V5)
   isInternalQaEmail(email) {
     const norm = this.normalizeEmail(email);
     if (!norm) return false;
@@ -10835,11 +10842,161 @@ return event;
     return false;
   }
 
+  isPrivilegedEmail(email) {
+    const norm = this.normalizeEmail(email);
+    if (!norm) return false;
+    if (this.isInternalQaEmail(norm)) return true;
+    if (process.env.DNA_SPECIAL_DEVELOPER_EMAILS) {
+      const list = process.env.DNA_SPECIAL_DEVELOPER_EMAILS.split(',').map(e => this.normalizeEmail(e)).filter(Boolean);
+      if (list.includes(norm)) return true;
+    }
+    return false;
+  }
+
+  // Round 123 V5: Atomic, Fail-Closed Password Account Enrollment (Prevents Takeover, Privilege Escalation & Race Conditions)
+  async enrollPasswordAccount({
+    email,
+    passwordHash,
+    passwordSalt,
+    displayName,
+    businessName,
+    verifiedEmailProof = false,
+    viaOtpProof = false,
+    authenticatedAccountId = null,
+    isSyntheticQaTenant = false,
+    source = 'CUSTOMER_PASSWORD_REGISTER'
+  }) {
+    const emailNorm = this.normalizeEmail(email);
+    if (!emailNorm || !emailNorm.includes('@')) {
+      const err = new Error('Valid email address is required.');
+      err.status = 400;
+      err.code = 'INVALID_EMAIL';
+      throw err;
+    }
+    if (this.isPrivilegedEmail(emailNorm)) {
+      const err = new Error('Forbidden: privileged/internal identities cannot enroll via password registration.');
+      err.status = 403;
+      err.code = 'FORBIDDEN_PRIVILEGED_IDENTITY';
+      throw err;
+    }
+    if (verifiedEmailProof !== true) {
+      const err = new Error('Forbidden: verified email ownership proof is required before password enrollment.');
+      err.status = 403;
+      err.code = 'EMAIL_OWNERSHIP_VERIFICATION_REQUIRED';
+      throw err;
+    }
+
+    return this.mutate((db) => {
+      db.accounts = db.accounts || [];
+      const existing = db.accounts.find(a => a.emailNormalized === emailNorm);
+
+      if (existing) {
+        if (existing.passwordHash) {
+          const err = new Error('An account with this email already exists.');
+          err.status = 409;
+          err.code = 'ACCOUNT_EXISTS';
+          throw err;
+        }
+        // Existing passwordless account: MUST prove ownership via freshly verified OTP OR matching authenticated verified session
+        const isAuthenticatedOwner = Boolean(
+          authenticatedAccountId &&
+          existing.id === authenticatedAccountId &&
+          existing.emailVerified === true
+        );
+        if (!viaOtpProof && !isAuthenticatedOwner) {
+          const err = new Error('Forbidden: existing passwordless account requires verified email ownership or active owner session to link a password.');
+          err.status = 409;
+          err.code = 'EXISTING_PASSWORDLESS_ACCOUNT_REQUIRES_VERIFICATION';
+          throw err;
+        }
+        if (isSyntheticQaTenant) {
+          const err = new Error('Synthetic QA provisioner cannot overwrite or link any existing account.');
+          err.status = 409;
+          err.code = 'SYNTHETIC_ACCOUNT_CONFLICT';
+          throw err;
+        }
+
+        existing.passwordHash = passwordHash;
+        existing.passwordSalt = passwordSalt;
+        existing.authMethod = 'PASSWORD';
+        existing.emailVerified = true;
+        existing.updatedAt = new Date().toISOString();
+        if (displayName && !existing.displayName) existing.displayName = displayName;
+        if (businessName && (!existing.businessName || existing.businessName === 'My Exhibition Company')) {
+          existing.businessName = businessName;
+        }
+
+        db.accountAuditLogs = db.accountAuditLogs || [];
+        db.accountAuditLogs.push({
+          id: `log-${uuidv4().substring(0, 8)}`,
+          accountId: existing.id,
+          email: emailNorm,
+          action: 'PASSWORD_LINKED_VERIFIED',
+          source,
+          timestamp: new Date().toISOString()
+        });
+        return existing;
+      }
+
+      // Create brand-new ordinary customer account (NEVER grants internal/admin entitlement)
+      const nowIso = new Date().toISOString();
+      const account = {
+        id: `acc-${uuidv4().substring(0, 8)}`,
+        email: emailNorm,
+        emailNormalized: emailNorm,
+        displayName: displayName || emailNorm.split('@')[0],
+        businessName: businessName || 'My Exhibition Company',
+        phone: '',
+        website: '',
+        status: 'ACTIVE',
+        emailVerified: true,
+        passwordHash,
+        passwordSalt,
+        authMethod: 'PASSWORD',
+        entitlement: 'FREE BOOTH',
+        planCode: 'FREE_BOOTH',
+        entitlementStatus: 'ACTIVE',
+        isSyntheticQaTenant: isSyntheticQaTenant === true ? true : undefined,
+        customerAnalyticsExcluded: isSyntheticQaTenant === true ? true : undefined,
+        termsAcknowledged: false,
+        termsVersion: null,
+        privacyVersion: null,
+        termsAcknowledgedAt: null,
+        termsSource: null,
+        marketingEmailConsent: false,
+        marketingConsentChangedAt: null,
+        marketingConsentSource: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        lastLoginAt: nowIso
+      };
+      db.accounts.push(account);
+
+      db.accountAuditLogs = db.accountAuditLogs || [];
+      db.accountAuditLogs.push({
+        id: `log-${uuidv4().substring(0, 8)}`,
+        accountId: account.id,
+        email: emailNorm,
+        action: isSyntheticQaTenant ? 'SYNTHETIC_QA_ACCOUNT_CREATED' : 'PASSWORD_ACCOUNT_CREATED_VERIFIED',
+        source,
+        timestamp: nowIso
+      });
+      return account;
+    });
+  }
+
   async findOrCreateAccountByEmail(email, profileData = {}) {
     const emailNorm = this.normalizeEmail(email);
     if (!emailNorm || !emailNorm.includes('@')) {
       throw new Error('Valid email address is required.');
     }
+
+    const hasVerifiedEmailProof = profileData.verifiedEmailProof === true;
+    const grantPrivileged = Boolean(
+      hasVerifiedEmailProof &&
+      profileData.allowPrivilegedEntitlement === true &&
+      this.isInternalQaEmail(emailNorm)
+    );
 
     return this.mutate((db) => {
       const d = db;
@@ -10856,14 +11013,14 @@ return event;
           phone: profileData.phone || '',
           website: profileData.website || '',
           status: 'ACTIVE',
-          emailVerified: true,
-          entitlement: this.isInternalQaEmail(emailNorm) ? 'INTERNAL_FULL_ACCESS' : 'FREE BOOTH',
-          planCode: this.isInternalQaEmail(emailNorm) ? 'INTERNAL_FULL_ACCESS' : 'FREE_BOOTH',
+          emailVerified: hasVerifiedEmailProof,
+          entitlement: grantPrivileged ? 'INTERNAL_FULL_ACCESS' : 'FREE BOOTH',
+          planCode: grantPrivileged ? 'INTERNAL_FULL_ACCESS' : 'FREE_BOOTH',
           entitlementStatus: 'ACTIVE',
-          accountPurpose: this.isInternalQaEmail(emailNorm) ? 'INTERNAL_FULL_FEATURE_QA' : undefined,
-          environment: this.isInternalQaEmail(emailNorm) ? 'INTERNAL_DEV' : undefined,
-          isTest: this.isInternalQaEmail(emailNorm) ? true : undefined,
-          customerAnalyticsExcluded: this.isInternalQaEmail(emailNorm) ? true : undefined,
+          accountPurpose: grantPrivileged ? 'INTERNAL_FULL_FEATURE_QA' : undefined,
+          environment: grantPrivileged ? 'INTERNAL_DEV' : undefined,
+          isTest: grantPrivileged ? true : undefined,
+          customerAnalyticsExcluded: grantPrivileged ? true : undefined,
           termsAcknowledged: profileData.termsAcknowledged === true,
           termsVersion: profileData.termsAcknowledged === true ? '2026-v1' : null,
           privacyVersion: profileData.termsAcknowledged === true ? '2026-v1' : null,
@@ -10889,7 +11046,10 @@ return event;
         });
       } else {
         account.lastLoginAt = new Date().toISOString();
-        if (emailNorm === 'goodkie.com@gmail.com') {
+        if (hasVerifiedEmailProof) {
+          account.emailVerified = true;
+        }
+        if (grantPrivileged && emailNorm === 'goodkie.com@gmail.com') {
           account.entitlement = 'INTERNAL_FULL_ACCESS';
           account.planCode = 'INTERNAL_FULL_ACCESS';
           account.entitlementStatus = 'ACTIVE';
@@ -13973,6 +14133,16 @@ return event;
     return (data.tours || []).find(t => t.id === tourId) || null;
   }
 
+  getViewpointById(viewpointId) {
+    const data = this.read();
+    return (data.viewpoints || []).find(v => v.id === viewpointId) || null;
+  }
+
+  getTourConnectionById(connId) {
+    const data = this.read();
+    return (data.tourConnections || []).find(c => c.id === connId) || null;
+  }
+
   getToursForProject(projectId) {
     const data = this.read();
     return (data.tours || []).filter(t => t.projectId === projectId);
@@ -14242,17 +14412,32 @@ return event;
     });
   }
 
-  async applyTour(projectId, tourId, token) {
+  async applyTour(projectId, tourId, token, panoMeta = null) {
     return this.mutate(async (db) => {
       const project = (db.projects || []).find(p => p.id === projectId);
-      if (!project) throw new Error(`Project ${projectId} not found`);
+      if (!project) {
+        const err = new Error(`Project ${projectId} not found`);
+        err.status = 404;
+        throw err;
+      }
 
       const tour = (db.tours || []).find(t => t.id === tourId);
-      if (!tour) throw new Error(`Tour ${tourId} not found`);
+      if (!tour) {
+        const err = new Error(`Tour ${tourId} not found`);
+        err.status = 404;
+        throw err;
+      }
+      if (tour.projectId !== projectId) {
+        const err = new Error(`Forbidden: tour ${tourId} belongs to project ${tour.projectId}, not ${projectId}`);
+        err.status = 403;
+        throw err;
+      }
 
       const viewpoints = (db.viewpoints || []).filter(v => v.tourId === tourId);
       if (viewpoints.length === 0) {
-        throw new Error('Cannot apply tour: tour must contain at least 1 Viewpoint.');
+        const err = new Error('Cannot apply tour: tour must contain at least 1 Viewpoint.');
+        err.status = 400;
+        throw err;
       }
 
       // Validate default viewpoint
@@ -14270,12 +14455,42 @@ return event;
         vp.updatedAt = new Date().toISOString();
       });
 
+      // Persist verified panorama version metadata for ordinary user page reload / reopen
+      const primaryPanoUrl = (panoMeta && panoMeta.stitchedPanoramaUrl) ||
+                             defaultVp.panoramaUrl ||
+                             defaultVp.panorama?.url ||
+                             defaultVp.panorama?.previewUrl ||
+                             project.activePanoramaAssetUrl ||
+                             null;
+      if (panoMeta && panoMeta.panoramaVersionId && primaryPanoUrl) {
+        project.activePanoramaVersionId = panoMeta.panoramaVersionId;
+        if (panoMeta.jobId) project.activePanoramaJobId = panoMeta.jobId;
+        if (panoMeta.candidateId) project.activePanoramaCandidateId = panoMeta.candidateId;
+        project.activePanoramaAssetUrl = primaryPanoUrl;
+        project.panoramaVersions = Array.isArray(project.panoramaVersions) ? project.panoramaVersions : [];
+        const existingIdx = project.panoramaVersions.findIndex(v => v.id === panoMeta.panoramaVersionId);
+        const verRecord = {
+          id: panoMeta.panoramaVersionId,
+          versionId: panoMeta.panoramaVersionId,
+          jobId: panoMeta.jobId || null,
+          candidateId: panoMeta.candidateId || null,
+          stitchedPanoramaUrl: primaryPanoUrl,
+          activeBackgroundUrl: primaryPanoUrl,
+          textureUrl: primaryPanoUrl,
+          sourceType: 'PANORAMIC_IMMERSIVE',
+          viewerMode: 'PANORAMIC_IMMERSIVE',
+          appliedAt: new Date().toISOString()
+        };
+        if (existingIdx >= 0) project.panoramaVersions[existingIdx] = verRecord;
+        else project.panoramaVersions.unshift(verRecord);
+      }
+
       // Update project
-      project.viewerMode = 'MULTI_POINT_PANORAMA';
-      project.activeViewerMode = 'MULTI_POINT_PANORAMA';
+      project.viewerMode = (panoMeta && panoMeta.panoramaVersionId) ? 'PANORAMIC_IMMERSIVE' : 'MULTI_POINT_PANORAMA';
+      project.activeViewerMode = project.viewerMode;
       project.activeTourId = tourId;
       project.defaultViewpointId = defaultVp.id;
-      project.photoUrl = defaultVp.panorama?.url || defaultVp.panorama?.previewUrl || project.photoUrl;
+      project.photoUrl = primaryPanoUrl || project.photoUrl;
       project.updatedAt = new Date().toISOString();
 
       // Update wizard state to COMPLETED

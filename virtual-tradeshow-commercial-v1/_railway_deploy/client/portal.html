@@ -676,6 +676,16 @@
       
       <div id="authStatusBanner" style="display: none; padding: 10px 14px; border-radius: 8px; font-size: 13px; margin-bottom: 16px; font-weight: 600; text-align: left;"></div>
 
+      <!-- Auth Mode Toggle (Official Email OTP default + Verified Password Sign In) -->
+      <div style="display: flex; gap: 6px; margin-bottom: 16px; background: rgba(15, 23, 42, 0.7); padding: 4px; border-radius: 10px; border: 1px solid var(--border);">
+        <button type="button" id="btnAuthModeOtp" onclick="switchAuthLoginMode('otp')" style="flex: 1; padding: 8px 10px; border-radius: 7px; border: none; font-size: 12px; font-weight: 700; cursor: pointer; background: rgba(56,189,248,0.2); color: #38bdf8;">
+          <i class="fa-solid fa-envelope"></i> Email Code
+        </button>
+        <button type="button" id="btnAuthModePassword" onclick="switchAuthLoginMode('password')" style="flex: 1; padding: 8px 10px; border-radius: 7px; border: none; font-size: 12px; font-weight: 700; cursor: pointer; background: transparent; color: #94a3b8;">
+          <i class="fa-solid fa-lock"></i> Password
+        </button>
+      </div>
+
       <!-- Step 1: Request OTP -->
       <form id="formSendOtp" onsubmit="handleSendOtp(event)">
         <div class="form-group" style="text-align: left; margin-bottom: 16px;">
@@ -731,6 +741,21 @@
             Use Different Email
           </button>
         </div>
+      </form>
+
+      <!-- Standard Password Sign-In Form (For Verified Password-Enrolled Accounts) -->
+      <form id="formPasswordLogin" onsubmit="handlePasswordLogin(event)" style="display: none;">
+        <div class="form-group" style="text-align: left; margin-bottom: 12px;">
+          <label style="display: block; font-size: 12px; font-weight: 700; color: #94a3b8; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.05em;">Work Email</label>
+          <input type="email" id="authPasswordEmailInput" class="form-input" placeholder="name@company.com" required autocomplete="username" style="font-size: 15px; padding: 12px 14px; width: 100%;">
+        </div>
+        <div class="form-group" style="text-align: left; margin-bottom: 16px;">
+          <label style="display: block; font-size: 12px; font-weight: 700; color: #94a3b8; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.05em;">Password</label>
+          <input type="password" id="authPasswordInput" class="form-input" placeholder="Enter your password" required autocomplete="current-password" style="font-size: 15px; padding: 12px 14px; width: 100%;">
+        </div>
+        <button type="submit" class="btn-action primary" id="btnPasswordLogin" style="width: 100%; padding: 12px; font-size: 14px; justify-content: center;">
+          <i class="fa-solid fa-right-to-bracket"></i> Sign In
+        </button>
       </form>
     </div>
   </div>
@@ -1484,6 +1509,73 @@
         if (btn) {
           btn.disabled = false;
           btn.innerHTML = '<i class="fa-solid fa-check"></i> Verify &amp; Sign In';
+        }
+      }
+    }
+
+    function switchAuthLoginMode(mode) {
+      const formSend = document.getElementById('formSendOtp');
+      const formVerify = document.getElementById('formVerifyOtp');
+      const formPwd = document.getElementById('formPasswordLogin');
+      const btnOtp = document.getElementById('btnAuthModeOtp');
+      const btnPwd = document.getElementById('btnAuthModePassword');
+      const desc = document.getElementById('authModalDesc');
+      hideAuthBanner();
+      if (mode === 'password') {
+        if (formSend) formSend.style.display = 'none';
+        if (formVerify) formVerify.style.display = 'none';
+        if (formPwd) formPwd.style.display = 'block';
+        if (btnOtp) { btnOtp.style.background = 'transparent'; btnOtp.style.color = '#94a3b8'; }
+        if (btnPwd) { btnPwd.style.background = 'rgba(56,189,248,0.2)'; btnPwd.style.color = '#38bdf8'; }
+        if (desc) desc.innerText = 'Sign in with your verified email and password.';
+      } else {
+        if (formPwd) formPwd.style.display = 'none';
+        if (formSend) formSend.style.display = 'block';
+        if (formVerify) formVerify.style.display = 'none';
+        if (btnOtp) { btnOtp.style.background = 'rgba(56,189,248,0.2)'; btnOtp.style.color = '#38bdf8'; }
+        if (btnPwd) { btnPwd.style.background = 'transparent'; btnPwd.style.color = '#94a3b8'; }
+        if (desc) desc.innerText = 'Enter your verified work email to receive a one-time code.';
+      }
+    }
+
+    async function handlePasswordLogin(e) {
+      if (e) e.preventDefault();
+      const emailInput = document.getElementById('authPasswordEmailInput');
+      const pwdInput = document.getElementById('authPasswordInput');
+      const email = emailInput ? emailInput.value.trim() : '';
+      const password = pwdInput ? pwdInput.value : '';
+      const btn = document.getElementById('btnPasswordLogin');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Signing in...';
+      }
+      hideAuthBanner();
+      try {
+        const res = await fetch('/api/customer/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password })
+        });
+        const data = await res.json();
+        if (res.ok && data.success && data.token) {
+          customerToken = data.token;
+          localStorage.setItem('3d2_customer_token', customerToken);
+          currentAccount = data.account;
+          setAuthState(AUTH_STATE_AUTHENTICATED);
+          loadCustomerBooths();
+          loadCustomerAnalytics();
+          const authModal = document.getElementById('authModal');
+          if (authModal) authModal.style.display = 'none';
+          if (pwdInput) pwdInput.value = '';
+        } else {
+          showAuthBanner(data.error || 'Invalid email or password.', 'error');
+        }
+      } catch (err) {
+        showAuthBanner('Network error signing in.', 'error');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<i class="fa-solid fa-right-to-bracket"></i> Sign In';
         }
       }
     }
