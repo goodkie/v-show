@@ -1,121 +1,324 @@
 {
-  "timestamp": "2026-10-07T15:35:41.935Z",
-  "targetUrl": "https://3d2r-dark-minimal-flow-preview-production.up.railway.app/?guided=1&ri=1",
-  "remoteHead": "869adbad37325a600020d86c7dc86c4a49a4d76f",
-  "steps": {
-    "step1_router": {
-      "currentStep": 6,
-      "hasController": false,
-      "isRouterActive": false
+  "protocol": "OCA-DEV-1.4",
+  "phase": "ROUND123-VIEWER-REPAIR-V4",
+  "timestamp": "2026-12-25T03:19:40.511Z",
+  "targetOrigin": "https://3d2r-dark-minimal-flow-preview-production.up.railway.app",
+  "localHeadAtRun": "db9181dc463d7b97ea2a67c45340b585d5d74247",
+  "deployedBuildInfo": {
+    "ok": true,
+    "service": "virtual-tradeshow-commercial-v1",
+    "gitCommit": "db9181dc463d7b97ea2a67c45340b585d5d74247",
+    "schemaVersion": 5,
+    "uiVersion": "3D2-C12.9-P2R15",
+    "timestamp": "2026-12-25T03:17:16.078Z"
+  },
+  "authAndTenantIsolation": {
+    "authMethod": "CUSTOMER_PASSWORD",
+    "tenantAAccountId": "acc-4e7ee39a",
+    "tenantBAccountId": "acc-7141b92b",
+    "projectAId": "prj-free-f1857cb1",
+    "projectBId": "prj-free-11bb2060",
+    "devBypassUsed": false,
+    "negativeChecks": {
+      "unauthCandidateFrameStatus": 401,
+      "devBypassCandidateFrameStatus": 403,
+      "crossTenantCandidateFrameStatus": 403,
+      "unauthPanoramaStartStatus": 401,
+      "devBypassPanoramaStartStatus": 403,
+      "crossTenantPanoramaStartStatus": 403,
+      "crossTenantProjectGetStatus": 403,
+      "unauthJobPollStatus": 401,
+      "crossTenantJobPollStatus": 403
     },
-    "step2_camera_retention": {
-      "dimsActive": {
-        "width": 1920,
-        "height": 1080
-      },
-      "dimsAfterTeardown": {
-        "width": 0,
-        "height": 0
-      },
-      "dumpCameraDims": {
-        "width": 1920,
-        "height": 1080
-      },
-      "dumpMeasuredDims": {
-        "width": 1920,
-        "height": 1080
-      },
-      "milestonesCount": 1
+    "positiveOwnerProjectGetStatus": 200
+  },
+  "diagnosticMode": {
+    "routerStep": 6,
+    "cameraDimensionsRetained": {
+      "width": 1920,
+      "height": 1080
     },
-    "step3_diagnostic_json": {
-      "downloaded": true,
-      "cameraDimensions": {
-        "width": 1920,
-        "height": 1080
-      },
-      "commitSha": "869adbad37325a600020d86c7dc86c4a49a4d76f"
+    "measuredCaptureDimensions": {
+      "width": 1920,
+      "height": 1080
     },
-    "step4_landscape_controls": {
-      "hasRequestViewerLandscape": true,
-      "hasSetupViewerLandscapeSupport": true,
-      "s7ContainerFound": true,
-      "s7LandscapeBtnFound": true,
-      "officialContainerFound": true,
-      "officialLandscapeBtnFound": true,
-      "gestureTriggered": true
+    "downloadedFileName": "RI-DIAG-1798168669252-VFRR4F.json",
+    "hudCollapsedOnTrustedClick": true
+  },
+  "naturalPipelineAndIdentity": {
+    "captureSessionId": "sess_r123v4_1798168633888",
+    "physicalFramesUploaded": 8,
+    "finalizeStatus": 200,
+    "jobId": "job-pano-1798168721759-c8xyp",
+    "candidateId": "cand-panorama-1798168721763",
+    "stitchedPanoramaUrl": "/uploads/cand-panorama-1798168721763_native.jpg",
+    "panoramaVersionId": "pano-ver-cand-panorama-1798168721763",
+    "wizardStepHistory": [
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "directStateInjectionUsed": false,
+    "manualRendererMountUsed": false
+  },
+  "step7PreviewPortrait": {
+    "viewport": {
+      "w": 344,
+      "h": 801,
+      "scrollWidth": 344
     },
-    "step5_real_pipeline": {
-      "frame1Status": 200,
-      "frame2Status": 200,
-      "frame3Status": 200,
-      "finalizeStatus": 200,
-      "startStatus": 202,
-      "jobId": "job-pano-1791387304576-3lo5u",
-      "jobStatus": "READY",
-      "stitchedUrl": "/uploads/cand-panorama-1791387304580_native.jpg",
-      "activePanoramaVersionId": "pano-ver-job-pano-1791387304576-3lo5u",
-      "step7Mounted": true,
-      "canvasFound": true,
-      "canvasWidth": 267,
-      "canvasHeight": 149,
-      "containerAspectRatio": "16 / 9",
-      "hasRotatePrompt": true,
-      "rotatePromptDisplay": "flex",
-      "hasLandscapeBtn": true,
-      "nonZeroRgbPixelCount": 100,
-      "totalSampledPixels": 100,
+    "containerRect": {
+      "left": 38,
+      "top": 382,
+      "right": 306,
+      "bottom": 533,
+      "width": 269,
+      "height": 151
+    },
+    "textureDecoded": true,
+    "textureDimensions": [
+      3368,
+      1087
+    ],
+    "loadedTextureUrl": "/uploads/cand-panorama-1798168721763_native.jpg",
+    "spatialRgb": {
+      "ok": true,
+      "drawingBufferWidth": 534,
+      "drawingBufferHeight": 298,
+      "totalSampled": 125,
+      "nonZeroRgbCount": 90,
+      "regionsWithContent": 4,
+      "lumStdDev": 67.52,
       "avgRgb": [
-        51,
-        9,
-        15
+        98,
+        69,
+        60
       ],
-      "hasRenderedRgbPixels": true,
-      "screenshot": "preview_step7_mobile_portrait.png"
+      "regionSummary": [
+        {
+          "region": "center",
+          "nonZero": 0,
+          "sampled": 25
+        },
+        {
+          "region": "topLeft",
+          "nonZero": 25,
+          "sampled": 25
+        },
+        {
+          "region": "topRight",
+          "nonZero": 25,
+          "sampled": 25
+        },
+        {
+          "region": "bottomLeft",
+          "nonZero": 15,
+          "sampled": 25
+        },
+        {
+          "region": "bottomRight",
+          "nonZero": 25,
+          "sampled": 25
+        }
+      ]
     },
-    "step6_official_handoff": {
-      "stepHistory": [
-        7,
-        8,
-        9,
-        10,
-        11,
-        11,
-        12
-      ],
-      "studioVisible": true,
-      "heroHidden": true,
-      "officialContainerVisible": true,
-      "officialAspectRatio": "16 / 9",
-      "hasOfficialRenderer": true,
-      "officialCanvasWidth": 326,
-      "officialCanvasHeight": 183,
-      "officialNonZeroRgbPixels": 100,
-      "officialTotalSampled": 100,
-      "officialAvgRgb": [
-        47,
-        8,
-        13
-      ],
-      "officialHasRenderedRgbPixels": true,
-      "activePanoramaVersionId": "pano-ver-cand-panorama-1791387304580",
-      "activeViewerMode": "PANORAMIC_IMMERSIVE",
-      "screenshot": "official_viewer_mobile_portrait.png"
+    "lsBtnHitTestable": true,
+    "rotatePromptVisible": true,
+    "riHudPresent": false
+  },
+  "officialViewerPortrait": {
+    "viewport": {
+      "w": 344,
+      "h": 801,
+      "scrollWidth": 344
     },
-    "step7_landscape_containment_and_interaction": {
-      "windowWidth": 801,
-      "windowHeight": 344,
-      "containerWidth": 538,
-      "containerHeight": 290,
-      "promptDisplay": "none",
-      "withinWidthBounds": true,
-      "withinHeightBounds": true,
-      "lsBtnClicked": true,
-      "lsBtnReachable": true,
-      "dragDispatched": true,
-      "pinchDispatched": true,
-      "lsNonZeroRgb": 73,
-      "screenshot": "official_viewer_mobile_landscape.png"
+    "containerRect": {
+      "left": 8,
+      "top": 279,
+      "right": 336,
+      "bottom": 464,
+      "width": 328,
+      "height": 185
+    },
+    "studioVisible": true,
+    "heroHidden": true,
+    "activeViewerMode": "PANORAMIC_IMMERSIVE",
+    "activePanoramaVersionId": "pano-ver-cand-panorama-1798168721763",
+    "viewerVersionId": "pano-ver-cand-panorama-1798168721763",
+    "viewerJobId": "job-pano-1798168721759-c8xyp",
+    "loadedTextureUrl": "/uploads/cand-panorama-1798168721763_native.jpg",
+    "textureDecoded": true,
+    "textureDimensions": [
+      3368,
+      1087
+    ],
+    "spatialRgb": {
+      "ok": true,
+      "drawingBufferWidth": 652,
+      "drawingBufferHeight": 366,
+      "totalSampled": 125,
+      "nonZeroRgbCount": 82,
+      "regionsWithContent": 4,
+      "lumStdDev": 69.58,
+      "avgRgb": [
+        95,
+        68,
+        60
+      ],
+      "regionSummary": [
+        {
+          "region": "center",
+          "nonZero": 0,
+          "sampled": 25
+        },
+        {
+          "region": "topLeft",
+          "nonZero": 25,
+          "sampled": 25
+        },
+        {
+          "region": "topRight",
+          "nonZero": 25,
+          "sampled": 25
+        },
+        {
+          "region": "bottomLeft",
+          "nonZero": 7,
+          "sampled": 25
+        },
+        {
+          "region": "bottomRight",
+          "nonZero": 25,
+          "sampled": 25
+        }
+      ]
+    },
+    "desktopMapDisplay": "none",
+    "mobileMapBtnHitTestable": true,
+    "lsBtnHitTestable": true,
+    "presetsWithinContainer": true,
+    "riHudPresent": false
+  },
+  "officialViewerLandscape": {
+    "viewport": {
+      "w": 801,
+      "h": 344,
+      "scrollWidth": 801
+    },
+    "containerRect": {
+      "left": 168,
+      "top": 75,
+      "right": 633,
+      "bottom": 337,
+      "width": 466,
+      "height": 262
+    },
+    "strictlyWithinViewport": true,
+    "desktopMapDisplay": "none",
+    "rotatePromptDisplay": "none",
+    "lsBtnHitTestable": true,
+    "mobileMapBtnHitTestable": true,
+    "landscapeActivationState": {
+      "trigger": "OFFICIAL_ACTIVE",
+      "trustedActivation": true,
+      "viewportBefore": {
+        "w": 801,
+        "h": 344
+      },
+      "fullscreenResult": "REJECTED_FALLBACK",
+      "fullscreenError": "not granted",
+      "orientationLockResult": "REJECTED_FALLBACK",
+      "orientationLockError": "screen.orientation.lock() is not available on this device.",
+      "fallbackMode": "CSS_LANDSCAPE_CONTAINED",
+      "timestamp": 1798168761882
+    },
+    "trustedDrag": {
+      "yawBefore": 0,
+      "yawAfter": -0.4025,
+      "yawDelta": 0.4025,
+      "pitchBefore": 0,
+      "pitchAfter": 0.09,
+      "pitchDelta": 0.09
+    },
+    "trustedTwoTouchPinch": {
+      "method": "CDP_INPUT_DISPATCH_TOUCH_EVENT_TWO_FINGER",
+      "fovBefore": 55,
+      "fovAfter": 30,
+      "fovDelta": 25
+    },
+    "spatialRgb": {
+      "ok": true,
+      "drawingBufferWidth": 928,
+      "drawingBufferHeight": 520,
+      "totalSampled": 125,
+      "nonZeroRgbCount": 100,
+      "regionsWithContent": 4,
+      "lumStdDev": 69.58,
+      "avgRgb": [
+        118,
+        96,
+        85
+      ],
+      "regionSummary": [
+        {
+          "region": "center",
+          "nonZero": 25,
+          "sampled": 25
+        },
+        {
+          "region": "topLeft",
+          "nonZero": 25,
+          "sampled": 25
+        },
+        {
+          "region": "topRight",
+          "nonZero": 25,
+          "sampled": 25
+        },
+        {
+          "region": "bottomLeft",
+          "nonZero": 25,
+          "sampled": 25
+        },
+        {
+          "region": "bottomRight",
+          "nonZero": 0,
+          "sampled": 25
+        }
+      ]
+    },
+    "riHudPresent": false
+  },
+  "orientationReturnReopenAndErrors": {
+    "portraitReturn": {
+      "width": 328,
+      "height": 185,
+      "left": 8,
+      "right": 336,
+      "scrollWidth": 344,
+      "innerWidth": 344
+    },
+    "reopenDecoded": true,
+    "reopenLoadedUrl": "/uploads/cand-panorama-1798168721763_native.jpg",
+    "reopenVersionId": "pano-ver-cand-panorama-1798168721763",
+    "loadErrorOverlayVerified": {
+      "code": "PANORAMA_TEXTURE_LOAD_FAILED",
+      "correlatedJobId": "job-pano-1798168721759-c8xyp",
+      "correlatedVersionId": "pano-ver-cand-panorama-1798168721763",
+      "recoveredAfterTrustedRetryClick": true
+    },
+    "generationErrorUiVerified": {
+      "hasErrorBadge": true,
+      "hasSessionRef": true,
+      "hasRetryPrimary": true
     }
   },
-  "verdict": "ALL_PASS"
+  "screenshots": [
+    "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/preview_step7_mobile_portrait.png",
+    "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/official_viewer_mobile_portrait.png",
+    "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/official_viewer_mobile_landscape.png"
+  ]
 }
