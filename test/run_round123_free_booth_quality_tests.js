@@ -189,15 +189,16 @@ print(json.dumps({"diffOutside": diff_outside, "meanInsideG": mean_inside[1]}))
         PREVIEW_QA_PROVISIONING_ENABLED: 'true',
         PREVIEW_QA_PROVISION_SECRET: qaSecret,
         REPLICATE_API_TOKEN: '', // Force provider unavailable path deterministically!
+        FREE_BOOTH_DISABLE_LOCAL_ONNX: 'true',
         NODE_ENV: 'test'
       },
       stdio: ['ignore', 'pipe', 'pipe']
     });
 
     try {
-      // Wait for server healthy
+      // Wait for server healthy (allow up to 30s on busy Windows filesystem)
       let healthy = false;
-      for (let i = 0; i < 40; i++) {
+      for (let i = 0; i < 120; i++) {
         await new Promise(r => setTimeout(r, 250));
         try {
           const h = await httpRequest(serverPort, 'GET', '/api/build-info');

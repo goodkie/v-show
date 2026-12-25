@@ -19,7 +19,7 @@ const path = require('path');
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
+const { execFileSync, execFile } = require('child_process');
 const { v4: uuidv4 } = require('uuid');
 
 const REPLICATE_MODELS = {
@@ -65,13 +65,38 @@ function findPythonExecutable() {
   return 'python3';
 }
 
+function getPythonWorkerEnv() {
+  const env = { ...process.env };
+  const sep = process.platform === 'win32' ? ';' : ':';
+  const pyLibs = [];
+  if (fs.existsSync('/app/.pylibs')) pyLibs.push('/app/.pylibs');
+  if (process.env.FREE_BOOTH_PYLIBS_DIR && fs.existsSync(process.env.FREE_BOOTH_PYLIBS_DIR)) {
+    pyLibs.push(process.env.FREE_BOOTH_PYLIBS_DIR);
+  }
+  if (pyLibs.length > 0) {
+    env.PYTHONPATH = env.PYTHONPATH ? `${pyLibs.join(sep)}${sep}${env.PYTHONPATH}` : pyLibs.join(sep);
+  }
+  if (process.platform === 'linux') {
+    const ldExtra = '/usr/lib/x86_64-linux-gnu';
+    env.LD_LIBRARY_PATH = env.LD_LIBRARY_PATH ? `${ldExtra}:${env.LD_LIBRARY_PATH}` : ldExtra;
+  }
+  return env;
+}
+
+function getDefaultModelCacheDir() {
+  if (process.env.FREE_BOOTH_MODEL_CACHE_DIR) return process.env.FREE_BOOTH_MODEL_CACHE_DIR;
+  const dataRoot = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
+  return path.join(dataRoot, 'free_booth_models');
+}
+
 function runPythonWorker(args, timeoutMs = 120000) {
   const pyExe = findPythonExecutable();
   const scriptPath = path.join(__dirname, 'free_booth_mastering_worker.py');
   const stdout = execFileSync(pyExe, [scriptPath, ...args], {
     encoding: 'utf8',
     timeout: timeoutMs,
-    maxBuffer: 20 * 1024 * 1024
+    maxBuffer: 20 * 1024 * 1024,
+    env: getPythonWorkerEnv()
   });
   const lines = stdout.trim().split(/\r?\n/).filter(Boolean);
   const lastJson = lines[lines.length - 1];
@@ -80,6 +105,62 @@ function runPythonWorker(args, timeoutMs = 120000) {
     throw new Error(parsed?.error || 'Python mastering worker returned failure');
   }
   return parsed;
+}
+
+function runPythonWorkerAsync(args, timeoutMs = 300000) {
+  return new Promise((resolve, reject) => {
+    const pyExe = findPythonExecutable();
+    const scriptPath = path.join(__dirname, 'free_booth_mastering_worker.py');
+    execFile(pyExe, [scriptPath, ...args], {
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      maxBuffer: 25 * 1024 * 1024,
+      env: getPythonWorkerEnv()
+    }, (err, stdout, stderr) => {
+      if (err) {
+        const msg = (stderr || err.message || 'Python worker async error').trim().slice(-400);
+        return reject(new Error(msg));
+      }
+      try {
+        const lines = String(stdout || '').trim().split(/\r?\n/).filter(Boolean);
+        const lastJson = lines[lines.length - 1];
+        const parsed = JSON.parse(lastJson);
+        if (!parsed || parsed.ok !== true) {
+          return reject(new Error(parsed?.error || 'Python mastering worker returned failure'));
+        }
+        resolve(parsed);
+      } catch (parseErr) {
+        reject(new Error(`Python worker JSON parse error: ${parseErr.message}`));
+      }
+    });
+  });
+}
+
+let _cachedLocalOnnxAvailable = null;
+function isLocalOnnxAvailable() {
+  if (_cachedLocalOnnxAvailable !== null) return _cachedLocalOnnxAvailable;
+  try {
+    const res = runPythonWorker(['--mode', 'local-onnx-health', '--model-cache-dir', getDefaultModelCacheDir()], 15000);
+    _cachedLocalOnnxAvailable = Boolean(res && res.available === true);
+  } catch (e) {
+    _cachedLocalOnnxAvailable = false;
+  }
+  return _cachedLocalOnnxAvailable;
+}
+
+async function warmLocalOnnxModelCache() {
+  if (process.env.FREE_BOOTH_DISABLE_LOCAL_ONNX === 'true') return { ok: false, skipped: true };
+  if (!isLocalOnnxAvailable()) return { ok: false, available: false };
+  try {
+    return await runPythonWorkerAsync([
+      '--mode', 'local-onnx-health',
+      '--model-cache-dir', getDefaultModelCacheDir(),
+      '--warm-models', 'true'
+    ], 300000);
+  } catch (err) {
+    console.warn('[FreeBoothQuality] Background ONNX model warmup warning:', err.message);
+    return { ok: false, error: err.message };
+  }
 }
 
 function sleep(ms) {
@@ -241,7 +322,8 @@ function containmentRatio(inner, outer) {
 /**
  * Separate real standing/walking bystanders from printed persons on posters/banners/screens & mannequins.
  */
-function classifyDetections(rawDetections, imgW, imgH) {
+function classifyDetections(rawDetections, imgW, imgH, inheritedPreserveBoxes = [], opts = {}) {
+  const minPersonConfidence = Number(opts && opts.minPersonConfidence !== undefined ? opts.minPersonConfidence : 0.25);
   const normalized = [];
   for (const d of (Array.isArray(rawDetections) ? rawDetections : [])) {
     const box = d.bbox || d.box || null;
@@ -257,7 +339,7 @@ function classifyDetections(rawDetections, imgW, imgH) {
     y2 = Math.max(y1 + 1, Math.min(imgH, y2));
     const label = String(d.label || '').toLowerCase().trim();
     const confidence = Number(d.confidence ?? d.score ?? 0);
-    if (confidence < 0.25) continue;
+    if (confidence < 0.24) continue;
     normalized.push({ x1, y1, x2, y2, label, confidence });
   }
 
@@ -265,7 +347,7 @@ function classifyDetections(rawDetections, imgW, imgH) {
   const personKeywords = ['person', 'visitor', 'bystander', 'human', 'man', 'woman', 'people', 'staff', 'pedestrian'];
   const carriedKeywords = ['bag', 'tote', 'backpack', 'handbag', 'purse', 'briefcase', 'luggage', 'suitcase'];
 
-  const preserveBoxes = [];
+  const preserveBoxes = Array.isArray(inheritedPreserveBoxes) ? [...inheritedPreserveBoxes] : [];
   const rawPersonBoxes = [];
   const rawCarriedBoxes = [];
 
@@ -281,7 +363,7 @@ function classifyDetections(rawDetections, imgW, imgH) {
     } else if (isPerson) {
       // Reject degenerate full-frame detections (> 68% of image area); include small background aisle bystanders (>= 0.04%)
       const areaRatio = boxArea(det) / (imgW * imgH);
-      if (areaRatio <= 0.68 && areaRatio >= 0.0004) {
+      if (det.confidence >= minPersonConfidence && areaRatio <= 0.68 && areaRatio >= 0.0004) {
         rawPersonBoxes.push(det);
       }
     } else if (isCarried) {
@@ -381,7 +463,7 @@ class FreeBoothQualityPipeline {
     if (!fs.existsSync(this.uploadsDir)) fs.mkdirSync(this.uploadsDir, { recursive: true });
   }
 
-  async detectPeople(token, imagePath, imgW, imgH, providerHook = null) {
+  async detectPeople(token, imagePath, imgW, imgH, providerHook = null, inheritedPreserveBoxes = [], opts = {}) {
     if (providerHook && typeof providerHook.detectPeople === 'function') {
       return providerHook.detectPeople(imagePath, imgW, imgH);
     }
@@ -395,7 +477,7 @@ class FreeBoothQualityPipeline {
     }, { maxWaitMs: 90000 });
 
     const rawDetections = pred.output?.detections || (Array.isArray(pred.output) ? pred.output : []);
-    const classified = classifyDetections(rawDetections, imgW, imgH);
+    const classified = classifyDetections(rawDetections, imgW, imgH, inheritedPreserveBoxes, opts);
     return {
       ...classified,
       rawCount: rawDetections.length,
@@ -413,8 +495,8 @@ class FreeBoothQualityPipeline {
     const dataUri = fileToDataUri(imagePath);
     const pred = await runReplicatePrediction(token, REPLICATE_MODELS.groundedSam, {
       image: dataUri,
-      mask_prompt: 'real person, standing person, walking person, visitor, bystander, tote bag, backpack, handbag',
-      negative_mask_prompt: 'mannequin, poster, banner, printed photo, television screen, monitor, logo, sign',
+      mask_prompt: 'person',
+      negative_mask_prompt: 'mannequin, poster, banner, screen, monitor, logo, sign',
       adjustment_factor: 8
     }, { maxWaitMs: 100000 });
 
@@ -436,15 +518,15 @@ class FreeBoothQualityPipeline {
     };
   }
 
-  async runInpainting(token, imagePath, maskPath, destPath, providerHook = null) {
+  async runInpainting(token, imagePath, maskPath, destPath, providerHook = null, options = {}) {
     if (providerHook && typeof providerHook.runInpainting === 'function') {
-      return providerHook.runInpainting(imagePath, maskPath, destPath);
+      return providerHook.runInpainting(imagePath, maskPath, destPath, options);
     }
+    const preferLama = Boolean(options && options.preferLama);
     const imageUri = fileToDataUri(imagePath);
     const maskUri = fileToDataUri(maskPath, 'image/png');
 
-    // Primary: Bria Eraser (commercial-licensed clean object/bystander removal)
-    try {
+    const tryBria = async () => {
       const pred = await runReplicatePrediction(token, REPLICATE_MODELS.briaEraser, {
         image: imageUri,
         mask: maskUri,
@@ -453,39 +535,57 @@ class FreeBoothQualityPipeline {
         content_moderation: false
       }, { maxWaitMs: 120000 });
       const outUri = Array.isArray(pred.output) ? pred.output[0] : pred.output;
-      if (outUri && typeof outUri === 'string') {
-        await downloadFile(outUri, destPath);
-        return {
-          ok: true,
-          path: destPath,
-          provider: 'REPLICATE',
-          model: REPLICATE_MODELS.briaEraser.name,
-          predictionId: pred.id,
-          latencyMs: pred.latencyMs
-        };
+      if (!outUri || typeof outUri !== 'string') {
+        throw new Error('Bria Eraser returned empty output URI');
       }
-    } catch (briaErr) {
-      console.warn('[FreeBoothQuality] bria/eraser fallback to allenhooo/lama:', briaErr.message);
+      await downloadFile(outUri, destPath);
+      return {
+        ok: true,
+        path: destPath,
+        provider: 'REPLICATE',
+        model: REPLICATE_MODELS.briaEraser.name,
+        predictionId: pred.id,
+        latencyMs: pred.latencyMs
+      };
+    };
+
+    const tryLama = async () => {
+      const lamaPred = await runReplicatePrediction(token, REPLICATE_MODELS.lama, {
+        image: imageUri,
+        mask: maskUri
+      }, { maxWaitMs: 120000 });
+      const lamaUri = Array.isArray(lamaPred.output) ? lamaPred.output[0] : lamaPred.output;
+      if (!lamaUri || typeof lamaUri !== 'string') {
+        throw new Error('LaMa returned empty output URI');
+      }
+      await downloadFile(lamaUri, destPath);
+      return {
+        ok: true,
+        path: destPath,
+        provider: 'REPLICATE',
+        model: REPLICATE_MODELS.lama.name,
+        predictionId: lamaPred.id,
+        latencyMs: lamaPred.latencyMs
+      };
+    };
+
+    if (preferLama) {
+      // Deterministic Fourier inpainting for Pass 2 residual/edge refinement (never hallucinates figures)
+      try {
+        return await tryLama();
+      } catch (lamaErr) {
+        console.warn('[FreeBoothQuality] allenhooo/lama fallback to bria/eraser:', lamaErr.message);
+        return await tryBria();
+      }
     }
 
-    // Fallback: LaMa Fourier-convolution large-mask inpainting (zero hallucinated objects/text)
-    const lamaPred = await runReplicatePrediction(token, REPLICATE_MODELS.lama, {
-      image: imageUri,
-      mask: maskUri
-    }, { maxWaitMs: 120000 });
-    const lamaUri = Array.isArray(lamaPred.output) ? lamaPred.output[0] : lamaPred.output;
-    if (!lamaUri || typeof lamaUri !== 'string') {
-      throw new Error('Inpainting provider returned empty output URI');
+    // Primary Pass 1: Bria Eraser (photorealistic architectural wall/slat/carpet reconstruction) -> LaMa fallback
+    try {
+      return await tryBria();
+    } catch (briaErr) {
+      console.warn('[FreeBoothQuality] bria/eraser fallback to allenhooo/lama:', briaErr.message);
+      return await tryLama();
     }
-    await downloadFile(lamaUri, destPath);
-    return {
-      ok: true,
-      path: destPath,
-      provider: 'REPLICATE',
-      model: REPLICATE_MODELS.lama.name,
-      predictionId: lamaPred.id,
-      latencyMs: lamaPred.latencyMs
-    };
   }
 
   async runSuperResolution(token, imagePath, longestEdge, destPath, providerHook = null) {
@@ -530,13 +630,107 @@ class FreeBoothQualityPipeline {
       ? options.replicateToken
       : (process.env.REPLICATE_API_TOKEN || '');
     const providerHook = options.providerHook || null;
-    const hasAiProvider = Boolean(replicateToken || providerHook);
+    const explicitUnavailable = options.disableLocalOnnx === true || (options.replicateToken === '' && !providerHook);
+    const preferCloudAi = process.env.FREE_BOOTH_PREFER_CLOUD_AI === 'true';
+    const allowLocalOnnx = !explicitUnavailable && !providerHook && process.env.FREE_BOOTH_DISABLE_LOCAL_ONNX !== 'true' && isLocalOnnxAvailable();
+    const hasAiProvider = !explicitUnavailable && Boolean(replicateToken || providerHook || allowLocalOnnx);
 
     const ts = Date.now();
     const tag = uuidv4().substring(0, 6);
     const baseName = `booth_free_master_${projectId}_${ts}_${tag}`;
     const tmpDir = path.join(this.uploadsDir, '_tmp_fbq_' + ts + '_' + tag);
     fs.mkdirSync(tmpDir, { recursive: true });
+
+    // ── FAST ZERO-COST PATH: Built-In Permissive Open-Weight Local ONNX Engine (MaskRCNN-10 + LaMa FP32 + RealESRGAN-x4v3) ──
+    if (allowLocalOnnx && !preferCloudAi) {
+      try {
+        const localRes = await runPythonWorkerAsync([
+          '--mode', 'local-onnx-pipeline',
+          '--original', sourcePath,
+          '--output-dir', this.uploadsDir,
+          '--base-name', baseName,
+          '--remove-people', removePeople ? 'true' : 'false',
+          '--enable-sr', enableSuperResolution ? 'true' : 'false',
+          '--apply-geometry', applyGeometry ? 'true' : 'false',
+          '--model-cache-dir', options.modelCacheDir || getDefaultModelCacheDir()
+        ], 300000);
+
+        const forensics = localRes.forensics;
+        const pr = {
+          ...localRes.peopleRemoval,
+          maskUrl: localRes.peopleRemoval?.maskFilename ? `/uploads/${localRes.peopleRemoval.maskFilename}` : null,
+          overlayUrl: localRes.peopleRemoval?.overlayFilename ? `/uploads/${localRes.peopleRemoval.overlayFilename}` : null
+        };
+        delete pr.maskFilename;
+        delete pr.overlayFilename;
+
+        const derivMap = {};
+        const registeredUploadUrls = [];
+        for (const key of ['master', 'desktop4k', 'standard2k', 'mobile1080p']) {
+          const d = localRes.derivatives[key];
+          if (!d) continue;
+          const url = `/uploads/${d.filename}`;
+          derivMap[key] = {
+            url,
+            filename: d.filename,
+            width: d.width,
+            height: d.height,
+            bytes: d.bytes,
+            sha256: d.sha256
+          };
+          if (!registeredUploadUrls.includes(url)) registeredUploadUrls.push(url);
+        }
+        if (pr.maskUrl && !registeredUploadUrls.includes(pr.maskUrl)) registeredUploadUrls.push(pr.maskUrl);
+        if (pr.overlayUrl && !registeredUploadUrls.includes(pr.overlayUrl)) registeredUploadUrls.push(pr.overlayUrl);
+
+        let overallStatus = 'COMPLETED_CLEAN';
+        if (pr.status === 'PROVIDER_UNAVAILABLE') overallStatus = 'DEGRADED_PROVIDER_UNAVAILABLE';
+        else if (pr.status === 'FAILED') overallStatus = 'DEGRADED_CLEANUP_FAILED';
+        else if (pr.status === 'PARTIAL_REMOVAL_RETRY_AVAILABLE') overallStatus = 'PARTIAL_REMOVAL_REVIEW_NEEDED';
+        else if (forensics.isLowResolution || forensics.isBlurry) overallStatus = 'COMPLETED_WITH_SOURCE_QUALITY_WARNING';
+
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}
+        return {
+          ok: true,
+          status: overallStatus,
+          versionId: `bver-free-${ts}-${tag}`,
+          assetId: `asset-free-${ts}-${tag}`,
+          includedInFreeBooth: true,
+          commercialTokensCharged: 0,
+          totalLatencyMs: Date.now() - tStart,
+          original: {
+            url: options.originalUrl || `/uploads/${path.basename(sourcePath)}`,
+            width: forensics.width,
+            height: forensics.height,
+            aspectRatio: forensics.aspectRatio,
+            bytes: forensics.fileBytes,
+            sha256: forensics.sha256,
+            qualityTier: forensics.qualityTier,
+            isLowResolution: forensics.isLowResolution,
+            isBlurry: forensics.isBlurry
+          },
+          master: derivMap.master,
+          derivatives: derivMap,
+          activeAssetUrl: derivMap.desktop4k?.url || derivMap.master.url,
+          peopleRemoval: pr,
+          superResolution: localRes.superResolution,
+          geometryCorrection: localRes.pinTransform,
+          colorCorrection: localRes.colorCorrection,
+          sharpnessBefore: localRes.sharpnessBefore,
+          sharpnessAfter: localRes.sharpnessAfter,
+          qualityWarnings: localRes.warnings || [],
+          registeredUploadUrls,
+          stages: localRes.stages || [],
+          createdAt: new Date().toISOString()
+        };
+      } catch (localErr) {
+        console.warn('[FreeBoothQuality] Local ONNX engine error, checking cloud fallback:', localErr.message);
+        if (!replicateToken) {
+          // Proceed below with hasAiProvider=false so we fail closed honestly instead of faking success!
+          options = { ...options, disableLocalOnnx: true };
+        }
+      }
+    }
 
     const stages = [];
     const recordStage = (stage, status, detail = {}) => {
@@ -663,31 +857,34 @@ class FreeBoothQualityPipeline {
               ]);
               cleanedWorkingPath = comp1Path;
 
-              // Post-Removal Verification Pass (re-detect to ensure NO bystanders silently remain!)
-              const ver1 = await this.detectPeople(replicateToken, comp1Path, forensics.width, forensics.height, providerHook);
+              // Post-Removal Verification Pass (inherit confirmed poster/mannequin protect boxes from Pass 1!)
+              const inheritedPreserve = [...det1.preserveBoxes, ...det1.preservedPeople];
+              const ver1 = await this.detectPeople(replicateToken, comp1Path, forensics.width, forensics.height, providerHook, inheritedPreserve, { minPersonConfidence: 0.28 });
               peopleRemoval.remainingCount = ver1.removeBoxes.length;
               recordStage('POST_REMOVAL_VERIFICATION', ver1.removeBoxes.length === 0 ? 'PASSED' : 'RESIDUAL_DETECTED', {
                 remainingBystanders: ver1.removeBoxes.length,
                 latencyMs: ver1.latencyMs
               });
 
-              // Targeted 2nd-pass refinement if any residual bystander remains
+              // Targeted 2nd-pass deterministic LaMa refinement if any residual or newly-exposed edge bystander remains
               if (ver1.removeBoxes.length > 0) {
                 peopleRemoval.refinementPasses = 1;
                 const boxes2Path = path.join(tmpDir, 'boxes_pass2.json');
                 fs.writeFileSync(boxes2Path, JSON.stringify({
-                  removeBoxes: ver1.removeBoxes,
-                  preserveBoxes: [...det1.preserveBoxes, ...det1.preservedPeople]
+                  removeBoxes: [...ver1.removeBoxes, ...(ver1.carriedRemoveBoxes || [])],
+                  preserveBoxes: inheritedPreserve
                 }));
                 const mask2Path = path.join(tmpDir, 'mask_pass2.png');
                 runPythonWorker([
                   '--mode', 'refine-mask',
                   '--image', comp1Path,
                   '--boxes-json', boxes2Path,
+                  '--full-box-mask',
                   '--output-mask', mask2Path
                 ]);
                 const inpaint2Path = path.join(tmpDir, 'inpainted_pass2.png');
-                const inp2 = await this.runInpainting(replicateToken, comp1Path, mask2Path, inpaint2Path, providerHook);
+                const inp2 = await this.runInpainting(replicateToken, comp1Path, mask2Path, inpaint2Path, providerHook, { preferLama: true });
+                if (!peopleRemoval.modelsUsed.includes(inp2.model)) peopleRemoval.modelsUsed.push(inp2.model);
                 const comp2Path = path.join(tmpDir, 'composited_pass2.jpg');
                 runPythonWorker([
                   '--mode', 'composite-only',
@@ -698,7 +895,7 @@ class FreeBoothQualityPipeline {
                 ]);
                 cleanedWorkingPath = comp2Path;
 
-                const ver2 = await this.detectPeople(replicateToken, comp2Path, forensics.width, forensics.height, providerHook);
+                const ver2 = await this.detectPeople(replicateToken, comp2Path, forensics.width, forensics.height, providerHook, inheritedPreserve, { minPersonConfidence: 0.30 });
                 peopleRemoval.remainingCount = ver2.removeBoxes.length;
                 recordStage('REFINEMENT_PASS_VERIFICATION', ver2.removeBoxes.length === 0 ? 'PASSED' : 'PARTIAL', {
                   model: inp2.model,
@@ -874,5 +1071,7 @@ module.exports = {
   defaultFreeBoothQualityPipeline,
   classifyDetections,
   transformPinpointUv,
+  isLocalOnnxAvailable,
+  warmLocalOnnxModelCache,
   REPLICATE_MODELS
 };

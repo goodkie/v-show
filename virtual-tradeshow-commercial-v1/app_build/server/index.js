@@ -12,7 +12,7 @@ const db = require('./db');
 const { runProduct3dJob, PRODUCT_3D_SINGLE_IMAGE_TOKEN_COST, PRODUCT_3D_REGEN_TOKEN_COST } = require('./product3d-worker');
 const mailer = require('./mailer');
 const emailService = mailer;
-const { defaultFreeBoothQualityPipeline } = require('./free_booth_quality_pipeline');
+const { defaultFreeBoothQualityPipeline, warmLocalOnnxModelCache } = require('./free_booth_quality_pipeline');
 
 const app = express();
 // ── MASTER ADMIN CONTROL CENTER (C11.18) ──
@@ -9242,7 +9242,8 @@ app.post('/api/projects/:id/free-booth/reprocess', upload.single('photo'), async
       removePeople: removePeopleFlag,
       enableSuperResolution: enableSrFlag,
       applyGeometry: applyGeomFlag,
-      replicateToken: simulateUnavailable ? '' : undefined
+      replicateToken: simulateUnavailable ? '' : undefined,
+      disableLocalOnnx: simulateUnavailable
     });
 
     for (const derivedUrl of (report.registeredUploadUrls || [])) {
@@ -14055,6 +14056,16 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(` Organizer Admin: http://localhost:${PORT}/organizer.html`);
   console.log(` Exhibitor Admin: http://localhost:${PORT}/admin.html`);
   console.log(`=======================================================`);
+  if (
+    process.env.FREE_BOOTH_AUTO_WARM_MODELS !== 'false' &&
+    (STORAGE_ROOT_IS_PERSISTENT_VOLUME || process.env.FREE_BOOTH_AUTO_WARM_MODELS === 'true')
+  ) {
+    setTimeout(() => {
+      warmLocalOnnxModelCache().then((w) => {
+        console.log('[FreeBoothQuality] Local ONNX model cache status:', JSON.stringify(w));
+      }).catch(() => {});
+    }, 3000);
+  }
 });
 
 module.exports = { app, server, db };

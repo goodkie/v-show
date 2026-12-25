@@ -9,13 +9,50 @@ Outputs strictly measured pixel dimensions, SHA-256 hashes, and exact pin transf
 """
 
 import argparse
+import gc
 import hashlib
 import json
 import math
 import os
 import sys
+import time
+import urllib.request
+
+# Ensure Nixpacks prebuilt onnxruntime wheel directory is importable when present
+for _pylib_dir in ("/app/.pylibs", os.environ.get("FREE_BOOTH_PYLIBS_DIR", "")):
+    if _pylib_dir and os.path.isdir(_pylib_dir) and _pylib_dir not in sys.path:
+        sys.path.insert(0, _pylib_dir)
+
 import cv2
 import numpy as np
+
+# Permissive open-weight ONNX model catalog (cached on persistent /data volume; ZERO per-call API cost)
+LOCAL_ONNX_MODELS = {
+    "maskrcnn": {
+        "filename": "MaskRCNN-10.onnx",
+        "label": "onnxmodelzoo/MaskRCNN-10 (Apache-2.0)",
+        "url": "https://huggingface.co/onnxmodelzoo/MaskRCNN-10/resolve/main/MaskRCNN-10.onnx",
+        "min_bytes": 100_000_000,
+    },
+    "lama": {
+        "filename": "lama_fp32.onnx",
+        "label": "Carve/LaMa-ONNX lama_fp32 (Apache-2.0)",
+        "url": "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx",
+        "min_bytes": 150_000_000,
+    },
+    "realesrgan": {
+        "filename": "realesr-general-x4v3.onnx",
+        "label": "CoderViking/realesr-general-x4v3-onnx (BSD-3-Clause)",
+        "url": "https://huggingface.co/CoderViking/realesr-general-x4v3-onnx/resolve/main/realesr-general-x4v3.onnx",
+        "min_bytes": 2_000_000,
+    },
+}
+
+# Exact 1-indexed 80-class COCO mapping for ONNX Model Zoo MaskRCNN-10
+COCO_80_NAMES = {
+    1: "person", 25: "backpack", 26: "umbrella", 27: "handbag", 28: "tie", 29: "suitcase",
+    57: "chair", 63: "tv", 64: "laptop", 68: "cell_phone",
+}
 
 
 def sha256_file(path: str) -> str:
@@ -203,22 +240,53 @@ def mode_refine_mask(args):
     if sam_mask is not None and len(remove_boxes) > 0:
         # Intersect SAM silhouette with confirmed real-person ROIs so SAM never erases posters/mannequins!
         combined = cv2.bitwise_and(sam_mask, box_mask)
-        # Ensure every confirmed real-person box actually got mask coverage; if SAM missed one, add GrabCut/ellipse silhouette
+        # Ensure every confirmed real-person and carried-item box gets complete coverage (including profile heads & carried bags)
         for b in remove_boxes:
             x1 = max(0, min(w - 1, int(round(b["x1"]))))
             y1 = max(0, min(h - 1, int(round(b["y1"]))))
             x2 = max(x1 + 1, min(w, int(round(b["x2"]))))
             y2 = max(y1 + 1, min(h, int(round(b["y2"]))))
-            roi_cov = float(np.count_nonzero(combined[y1:y2, x1:x2])) / float(max(1, (x2 - x1) * (y2 - y1)))
+            bw = x2 - x1
+            bh = y2 - y1
+            cls = str(b.get("classification", ""))
+            if cls == "CARRIED_BYSTANDER_ITEM":
+                # Always mask confirmed carried bags/backpacks cleanly so they never float behind
+                pad = max(6, int(round(min(bw, bh) * 0.10)))
+                cv2.rectangle(combined, (max(0, x1 - pad), max(0, y1 - pad)), (min(w, x2 + pad), min(h, y2 + pad)), 255, -1)
+                continue
+            roi_cov = float(np.count_nonzero(combined[y1:y2, x1:x2])) / float(max(1, bw * bh))
             if roi_cov < 0.08:
-                # SAM missed this detected person; fall back to conservative padded human hull inside detected box
-                cx = (x1 + x2) // 2
-                bw = x2 - x1
-                bh = y2 - y1
-                cv2.ellipse(combined, (cx, y1 + int(bh * 0.14)), (max(6, int(bw * 0.24)), max(6, int(bh * 0.14))), 0, 0, 360, 255, -1)
-                cv2.rectangle(combined, (x1 + int(bw * 0.08), y1 + int(bh * 0.16)), (x2 - int(bw * 0.08), y2), 255, -1)
+                # SAM missed this detected person; use a full-width profile-safe rounded hull inside detected box
+                r_top = max(6, min(int(bw * 0.22), int(bh * 0.12)))
+                cv2.rectangle(combined, (x1 + r_top, y1), (max(x1 + r_top + 1, x2 - r_top), y2), 255, -1)
+                cv2.rectangle(combined, (x1, y1 + r_top), (x2, y2), 255, -1)
+                cv2.circle(combined, (x1 + r_top, y1 + r_top), r_top, 255, -1)
+                cv2.circle(combined, (max(x1 + r_top, x2 - r_top), y1 + r_top), r_top, 255, -1)
+            else:
+                # Guard against SAM clipping a profile head/hair/glasses in the top 25% of a detected bystander box
+                hy2 = min(y2, y1 + max(12, int(round(bh * 0.26))))
+                head_cov = float(np.count_nonzero(combined[y1:hy2, x1:x2])) / float(max(1, bw * max(1, hy2 - y1)))
+                if head_cov < 0.22:
+                    cv2.rectangle(combined, (x1, y1), (x2, hy2), 255, -1)
     elif sam_mask is not None:
         combined = sam_mask.copy()
+    elif getattr(args, "full_box_mask", False):
+        combined = np.zeros((h, w), dtype=np.uint8)
+        edge_snap = max(14, int(round(min(w, h) * 0.025)))
+        for b in remove_boxes:
+            x1 = max(0, min(w - 1, int(round(b["x1"]))))
+            y1 = max(0, min(h - 1, int(round(b["y1"]))))
+            x2 = max(x1 + 1, min(w, int(round(b["x2"]))))
+            y2 = max(y1 + 1, min(h, int(round(b["y2"]))))
+            bw = x2 - x1
+            bh = y2 - y1
+            pad_x = max(12, int(round(bw * 0.18)))
+            pad_y = max(10, int(round(bh * 0.14)))
+            rx1 = 0 if (x1 - pad_x) <= edge_snap else (x1 - pad_x)
+            ry1 = 0 if (y1 - pad_y) <= edge_snap else (y1 - pad_y)
+            rx2 = w if (x2 + pad_x) >= (w - edge_snap) else (x2 + pad_x)
+            ry2 = h if (y2 + pad_y) >= (h - edge_snap) else (y2 + pad_y)
+            cv2.rectangle(combined, (rx1, ry1), (rx2, ry2), 255, thickness=-1)
     else:
         combined = np.zeros((h, w), dtype=np.uint8)
         for b in remove_boxes:
@@ -232,8 +300,8 @@ def mode_refine_mask(args):
             cv2.ellipse(combined, (cx, y1 + int(bh * 0.14)), (max(6, int(bw * 0.24)), max(6, int(bh * 0.14))), 0, 0, 360, 255, -1)
             cv2.rectangle(combined, (x1 + int(bw * 0.06), y1 + int(bh * 0.14)), (x2 - int(bw * 0.06), y2), 255, -1)
 
-    # Dilate person mask cleanly to cover hair/clothing fringes & merge floor shadow apron without spilling onto adjacent signage
-    dilate_px = max(7, min(18, int(round(min(w, h) * 0.011))))
+    # Dilate person mask cleanly to cover hair/shoe/clothing fringes & merge floor shadow apron without spilling onto adjacent signage
+    dilate_px = max(8, min(20, int(round(min(w, h) * 0.014))))
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dilate_px * 2 + 1, dilate_px * 2 + 1))
     refined = cv2.dilate(combined, k, iterations=1)
     refined = cv2.bitwise_or(refined, shadow_mask)
@@ -718,12 +786,604 @@ def mode_composite_and_master(args):
     }))
 
 
+def _ensure_onnx_model(cache_dir: str, key: str) -> str:
+    spec = LOCAL_ONNX_MODELS[key]
+    os.makedirs(cache_dir, exist_ok=True)
+    dst = os.path.join(cache_dir, spec["filename"])
+    if os.path.exists(dst) and os.path.getsize(dst) >= spec["min_bytes"]:
+        return dst
+    tmp_path = f"{dst}.tmp.{os.getpid()}"
+    req = urllib.request.Request(spec["url"], headers={"User-Agent": "3d2-free-booth-onnx/1.0"})
+    with urllib.request.urlopen(req, timeout=240) as resp, open(tmp_path, "wb") as out_f:
+        while True:
+            chunk = resp.read(1024 * 512)
+            if not chunk:
+                break
+            out_f.write(chunk)
+    if os.path.getsize(tmp_path) < spec["min_bytes"]:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        raise RuntimeError(f"Downloaded ONNX model {spec['filename']} was truncated")
+    os.replace(tmp_path, dst)
+    return dst
+
+
+def _ort_session(model_path: str):
+    import onnxruntime as ort
+    so = ort.SessionOptions()
+    so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    so.intra_op_num_threads = min(8, max(2, os.cpu_count() or 4))
+    so.inter_op_num_threads = 1
+    return ort.InferenceSession(model_path, so, providers=["CPUExecutionProvider"])
+
+
+def _detect_wall_frames(img_bgr: np.ndarray):
+    """Detect framed rectangular wall posters / backlit signage / screens for printed-person preservation."""
+    h, w = img_bgr.shape[:2]
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    blur = cv2.GaussianBlur(gray, (5, 5), 0)
+    edges = cv2.Canny(blur, 30, 100)
+    edges_d = cv2.dilate(edges, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)), iterations=1)
+    contours, _ = cv2.findContours(edges_d, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    frames = []
+    min_area = (w * h) * 0.008
+    max_area = (w * h) * 0.40
+    for cnt in contours:
+        peri = cv2.arcLength(cnt, True)
+        if peri < 120:
+            continue
+        approx = cv2.approxPolyDP(cnt, 0.025 * peri, True)
+        area = cv2.contourArea(cnt)
+        if area < min_area or area > max_area:
+            continue
+        x, y, bw, bh = cv2.boundingRect(approx)
+        rect_fill = area / float(max(1, bw * bh))
+        if len(approx) in (4, 5, 6) and rect_fill >= 0.72 and (y + bh) < int(h * 0.75) and bw >= 60 and bh >= 50:
+            frames.append({
+                "x1": float(x), "y1": float(y),
+                "x2": float(x + bw), "y2": float(y + bh),
+                "label": "framed_poster",
+                "confidence": round(min(0.95, rect_fill), 3),
+            })
+    return frames
+
+
+def _run_maskrcnn_local(sess, img_bgr: np.ndarray, score_thresh: float = 0.28):
+    h, w = img_bgr.shape[:2]
+    ratio = 800.0 / float(min(h, w))
+    if max(h, w) * ratio > 1333.0:
+        ratio = 1333.0 / float(max(h, w))
+    nh, nw = max(32, int(round(h * ratio))), max(32, int(round(w * ratio)))
+    resized = cv2.resize(img_bgr, (nw, nh), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+    resized -= np.array([102.9801, 115.9465, 122.7717], dtype=np.float32)
+    padded_h = int(math.ceil(nh / 32.0) * 32)
+    padded_w = int(math.ceil(nw / 32.0) * 32)
+    padded = np.zeros((padded_h, padded_w, 3), dtype=np.float32)
+    padded[:nh, :nw, :] = resized
+    inp = np.transpose(padded, (2, 0, 1))
+    t0 = time.time()
+    boxes, labels, scores, masks = sess.run(None, {sess.get_inputs()[0].name: inp})
+    dt_ms = int(round((time.time() - t0) * 1000))
+    dets = []
+    for box, lbl, sc, m in zip(boxes, labels, scores, masks):
+        sc_f = float(sc)
+        lbl_i = int(lbl)
+        if sc_f < score_thresh:
+            continue
+        x1, y1, x2, y2 = [float(v) / ratio for v in box]
+        x1, y1 = max(0.0, min(float(w), x1)), max(0.0, min(float(h), y1))
+        x2, y2 = max(x1 + 1.0, min(float(w), x2)), max(y1 + 1.0, min(float(h), y2))
+        bx1, by1, bx2, by2 = int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2))
+        m_box = cv2.resize(m[0], (max(1, bx2 - bx1), max(1, by2 - by1)), interpolation=cv2.INTER_LINEAR)
+        dets.append({
+            "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+            "label_id": lbl_i,
+            "label": COCO_80_NAMES.get(lbl_i, f"cls_{lbl_i}"),
+            "confidence": round(sc_f, 4),
+            "mask_box": (m_box >= 0.42).astype(np.uint8) * 255,
+            "ibox": (bx1, by1, bx2, by2),
+        })
+    return dets, dt_ms
+
+
+def _classify_maskrcnn_detections(dets, img_w: int, img_h: int, preserve_boxes, min_person_conf: float = 0.34):
+    raw_people = []
+    bags = []
+    for d in dets:
+        if d["label_id"] == 1 and d["confidence"] >= min_person_conf:
+            area_ratio = ((d["x2"] - d["x1"]) * (d["y2"] - d["y1"])) / float(max(1, img_w * img_h))
+            if 0.00035 <= area_ratio <= 0.68:
+                raw_people.append(d)
+        elif d["label_id"] in (25, 27, 29) and d["confidence"] >= 0.35:
+            area_ratio = ((d["x2"] - d["x1"]) * (d["y2"] - d["y1"])) / float(max(1, img_w * img_h))
+            if 0.00025 <= area_ratio <= 0.14:
+                bags.append(d)
+
+    # NMS deduplication so overlapping person boxes are counted honestly once
+    raw_people.sort(key=lambda x: x["confidence"], reverse=True)
+    deduped = []
+    for p in raw_people:
+        pb_t = (p["x1"], p["y1"], p["x2"], p["y2"])
+        if any(
+            box_iou(pb_t, (k["x1"], k["y1"], k["x2"], k["y2"])) > 0.50
+            or containment_ratio(pb_t, (k["x1"], k["y1"], k["x2"], k["y2"])) > 0.80
+            for k in deduped
+        ):
+            continue
+        deduped.append(p)
+
+    real_people = []
+    preserved_people = []
+    for p in deduped:
+        pb_t = (p["x1"], p["y1"], p["x2"], p["y2"])
+        is_media = False
+        for mb in preserve_boxes:
+            mb_t = (mb["x1"], mb["y1"], mb["x2"], mb["y2"])
+            cont = containment_ratio(pb_t, mb_t)
+            reaches_below = p["y2"] > mb["y2"] + max(12.0, img_h * 0.03)
+            if cont >= 0.58 and not reaches_below:
+                is_media = True
+                break
+        if is_media:
+            preserved_people.append(p)
+        else:
+            real_people.append(p)
+
+    # Link carried bags ONLY when directly touching a confirmed real bystander
+    pad_touch = max(20.0, 0.028 * min(img_w, img_h))
+    carried = []
+    for bag in bags:
+        eb = (bag["x1"] - pad_touch, bag["y1"] - pad_touch, bag["x2"] + pad_touch, bag["y2"] + pad_touch)
+        if any(box_iou(eb, (p["x1"], p["y1"], p["x2"], p["y2"])) > 0.001 for p in real_people):
+            carried.append(bag)
+    return real_people, preserved_people, carried
+
+
+def _run_lama_cluster_inpaint(sess, img_bgr: np.ndarray, mask_u8: np.ndarray):
+    """Run Apache-2.0 LaMa FP32 512x512 on native-resolution context-padded square crops per bystander cluster."""
+    h, w = img_bgr.shape[:2]
+    result = img_bgr.copy()
+    num_labels, _, stats, _ = cv2.connectedComponentsWithStats((mask_u8 > 127).astype(np.uint8), connectivity=8)
+    boxes = []
+    for i in range(1, num_labels):
+        x, y, bw, bh, area = stats[i]
+        if area < 30:
+            continue
+        boxes.append([int(x), int(y), int(x + bw), int(y + bh)])
+
+    # Merge nearby clusters cleanly
+    merged = True
+    while merged:
+        merged = False
+        out = []
+        used = [False] * len(boxes)
+        gap = max(80, int(0.08 * min(w, h)))
+        for i in range(len(boxes)):
+            if used[i]:
+                continue
+            ax1, ay1, ax2, ay2 = boxes[i]
+            used[i] = True
+            for j in range(i + 1, len(boxes)):
+                if used[j]:
+                    continue
+                bx1, by1, bx2, by2 = boxes[j]
+                if not (bx2 < ax1 - gap or bx1 > ax2 + gap or by2 < ay1 - gap or by1 > ay2 + gap):
+                    ax1, ay1 = min(ax1, bx1), min(ay1, by1)
+                    ax2, ay2 = max(ax2, bx2), max(ay2, by2)
+                    used[j] = True
+                    merged = True
+            out.append([ax1, ay1, ax2, ay2])
+        boxes = out
+
+    t0 = time.time()
+    for cx1, cy1, cx2, cy2 in boxes:
+        bw, bh = cx2 - cx1, cy2 - cy1
+        side = int(max(384, max(bw, bh) * 1.95))
+        side = min(side, max(w, h))
+        mx, my = (cx1 + cx2) // 2, (cy1 + cy2) // 2
+        x1 = max(0, min(w - side, mx - side // 2)) if side <= w else 0
+        y1 = max(0, min(h - side, my - side // 2)) if side <= h else 0
+        x2 = min(w, x1 + side)
+        y2 = min(h, y1 + side)
+        crop_bgr = result[y1:y2, x1:x2]
+        crop_m = mask_u8[y1:y2, x1:x2]
+        ch, cw = crop_bgr.shape[:2]
+        sq = max(ch, cw)
+        sq_bgr = cv2.copyMakeBorder(crop_bgr, 0, sq - ch, 0, sq - cw, cv2.BORDER_REFLECT_101)
+        sq_m = cv2.copyMakeBorder(crop_m, 0, sq - ch, 0, sq - cw, cv2.BORDER_CONSTANT, value=0)
+
+        in_rgb = cv2.cvtColor(cv2.resize(sq_bgr, (512, 512), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+        in_m = (cv2.resize(sq_m, (512, 512), interpolation=cv2.INTER_NEAREST) > 127).astype(np.float32)
+        out_t = sess.run(None, {"image": np.transpose(in_rgb, (2, 0, 1))[None, ...], "mask": in_m[None, None, ...]})[0][0]
+        if float(np.max(out_t)) <= 2.0:
+            out_rgb = np.clip(out_t * 255.0, 0, 255).astype(np.uint8)
+        else:
+            out_rgb = np.clip(out_t, 0, 255).astype(np.uint8)
+        out_bgr = cv2.cvtColor(np.transpose(out_rgb, (1, 2, 0)), cv2.COLOR_RGB2BGR)
+        out_sq = cv2.resize(out_bgr, (sq, sq), interpolation=cv2.INTER_LANCZOS4)[:ch, :cw]
+
+        # Commercial-lock feathered composite: 100% original booth pixels outside mask!
+        alpha = cv2.GaussianBlur((crop_m > 127).astype(np.float32), (15, 15), 0)
+        alpha = np.clip(alpha * 1.12, 0.0, 1.0)[..., None]
+        blended = out_sq.astype(np.float32) * alpha + crop_bgr.astype(np.float32) * (1.0 - alpha)
+        result[y1:y2, x1:x2] = np.clip(blended, 0, 255).astype(np.uint8)
+    return result, int(round((time.time() - t0) * 1000)), len(boxes)
+
+
+def _run_realesrgan_tiled_local(sess, img_bgr: np.ndarray, tile: int = 320, pad: int = 16):
+    """Run BSD-3-Clause realesr-general-x4v3 ONNX with padded tiles (zero grid seams, bounded CPU latency)."""
+    h, w = img_bgr.shape[:2]
+    # Bound input working size <= 1600px longest edge so 4x neural SR produces <= 6400px in bounded CPU time
+    work = img_bgr
+    longest = max(w, h)
+    if longest > 1600:
+        sc = 1600.0 / float(longest)
+        work = cv2.resize(img_bgr, (max(16, int(round(w * sc))), max(16, int(round(h * sc)))), interpolation=cv2.INTER_AREA)
+    wh, ww = work.shape[:2]
+    scale = 4
+    out = np.zeros((wh * scale, ww * scale, 3), dtype=np.float32)
+    inp_name = sess.get_inputs()[0].name
+    rgb = cv2.cvtColor(work, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    t0 = time.time()
+    for y in range(0, wh, tile):
+        for x in range(0, ww, tile):
+            x1, y1 = max(0, x - pad), max(0, y - pad)
+            x2, y2 = min(ww, x + tile + pad), min(wh, y + tile + pad)
+            patch = rgb[y1:y2, x1:x2]
+            t_out = sess.run(None, {inp_name: np.transpose(patch, (2, 0, 1))[None, ...]})[0][0]
+            p_out = np.clip(np.transpose(t_out, (1, 2, 0)), 0.0, 1.0)
+            ox1, oy1 = (x - x1) * scale, (y - y1) * scale
+            ox2 = ox1 + min(tile, ww - x) * scale
+            oy2 = oy1 + min(tile, wh - y) * scale
+            out[y * scale:min(wh, y + tile) * scale, x * scale:min(ww, x + tile) * scale] = p_out[oy1:oy2, ox1:ox2]
+    res_rgb = np.clip(out * 255.0, 0, 255).astype(np.uint8)
+    return cv2.cvtColor(res_rgb, cv2.COLOR_RGB2BGR), int(round((time.time() - t0) * 1000))
+
+
+def mode_local_onnx_health(args):
+    try:
+        import onnxruntime as ort
+        cache_dir = args.model_cache_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "free_booth_models")
+        if str(args.warm_models).lower() == "true":
+            for k in ("maskrcnn", "lama", "realesrgan"):
+                _ensure_onnx_model(cache_dir, k)
+        cached = {}
+        for k, spec in LOCAL_ONNX_MODELS.items():
+            p = os.path.join(cache_dir, spec["filename"])
+            cached[k] = bool(os.path.exists(p) and os.path.getsize(p) >= spec["min_bytes"])
+        print(json.dumps({
+            "ok": True,
+            "available": True,
+            "onnxruntimeVersion": getattr(ort, "__version__", "unknown"),
+            "providers": ort.get_available_providers(),
+            "cacheDir": cache_dir,
+            "modelsCached": cached,
+        }))
+    except Exception as e:
+        print(json.dumps({"ok": True, "available": False, "error": str(e)}))
+
+
+def mode_local_onnx_pipeline(args):
+    """Full single-process zero-API-cost FREE BOOTH commercial baseline pipeline using open-weight ONNX models."""
+    import onnxruntime as ort  # noqa: F401
+    t_total0 = time.time()
+    img = read_image_bgr(args.original)
+    orig_h, orig_w = img.shape[:2]
+    orig_long = max(orig_w, orig_h)
+    orig_short = min(orig_w, orig_h)
+    cache_dir = args.model_cache_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "free_booth_models")
+    remove_people = str(args.remove_people).lower() != "false"
+    enable_sr = str(args.enable_sr).lower() != "false"
+    apply_geom = str(args.apply_geometry).lower() != "false"
+    base = args.base_name
+    os.makedirs(args.output_dir, exist_ok=True)
+
+    # Stage 1: Honest Source Forensics
+    gray0 = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    sharp0 = measure_sharpness(gray0)
+    noise0 = estimate_noise_floor(gray0)
+    file_bytes = os.path.getsize(args.original)
+    file_sha = sha256_file(args.original)
+    warnings = []
+    if orig_long < 1200 or orig_short < 675:
+        warnings.append(
+            f"Source resolution ({orig_w}x{orig_h}) is below recommended 1200px+ commercial minimum; "
+            "output sharpness is bounded by original capture detail."
+        )
+    if sharp0 < 35.0:
+        warnings.append(
+            f"Source appears soft or motion-blurred (focus score {sharp0}); "
+            "restoration improves clarity gently without inventing optical detail."
+        )
+    if noise0 > 12.0:
+        warnings.append(f"Elevated camera sensor/compression noise detected (sigma {noise0}).")
+    if file_bytes < 80 * 1024 and orig_long >= 1000:
+        warnings.append("Heavy JPEG compression detected in source upload.")
+    tier = "HIGH" if (orig_long >= 1920 and sharp0 >= 60.0 and not warnings) else ("MEDIUM" if (orig_long >= 1000 and sharp0 >= 28.0) else "LIMITED")
+    forensics = {
+        "width": int(orig_w), "height": int(orig_h), "longestEdge": int(orig_long),
+        "aspectRatio": round(orig_w / float(orig_h), 4), "fileBytes": int(file_bytes), "sha256": file_sha,
+        "laplacianSharpness": sharp0, "noiseFloorSigma": noise0,
+        "isLowResolution": bool(orig_long < 1200 or orig_short < 675), "isBlurry": bool(sharp0 < 35.0),
+        "qualityTier": tier, "warnings": list(warnings),
+    }
+
+    stages = [{
+        "stage": "SOURCE_FORENSICS", "status": "COMPLETED",
+        "width": forensics["width"], "height": forensics["height"],
+        "sharpness": sharp0, "noiseFloorSigma": noise0, "qualityTier": tier,
+    }]
+
+    people_removal = {
+        "requested": remove_people,
+        "providerConfigured": True,
+        "provider": "LOCAL_ONNX",
+        "modelsUsed": [],
+        "initialDetectedCount": 0,
+        "preservedMediaCount": 0,
+        "removedCount": 0,
+        "remainingCount": 0,
+        "verificationPassed": False,
+        "refinementPasses": 0,
+        "status": "PENDING" if remove_people else "DISABLED_BY_USER",
+        "error": None,
+        "maskFilename": None,
+        "overlayFilename": None,
+        "maskCoveragePercent": 0.0,
+    }
+
+    working = img.copy()
+
+    # Stage 2: MaskRCNN-10 Detection/Instance Segmentation + LaMa FP32 Cluster Inpainting + Verification
+    if remove_people:
+        maskrcnn_path = _ensure_onnx_model(cache_dir, "maskrcnn")
+        mask_sess = _ort_session(maskrcnn_path)
+        people_removal["modelsUsed"].append(LOCAL_ONNX_MODELS["maskrcnn"]["label"])
+
+        dets1, dt_det1 = _run_maskrcnn_local(mask_sess, img, score_thresh=0.28)
+        frames = _detect_wall_frames(img)
+        tv_boxes = [d for d in dets1 if d["label_id"] == 63 and d["confidence"] >= 0.28]
+        preserve_boxes = frames + tv_boxes
+        real_people, preserved_people, carried = _classify_maskrcnn_detections(dets1, orig_w, orig_h, preserve_boxes, min_person_conf=0.34)
+        people_removal["initialDetectedCount"] = len(real_people)
+        people_removal["preservedMediaCount"] = len(preserved_people)
+        stages.append({
+            "stage": "PERSON_DETECTION_AND_SEGMENTATION", "status": "COMPLETED",
+            "model": LOCAL_ONNX_MODELS["maskrcnn"]["label"],
+            "bystandersDetected": len(real_people), "carriedItemsDetected": len(carried),
+            "preservedMediaPeople": len(preserved_people), "latencyMs": dt_det1,
+        })
+
+        if len(real_people) == 0:
+            people_removal["status"] = "NO_PEOPLE_DETECTED"
+            people_removal["verificationPassed"] = True
+            del mask_sess
+            gc.collect()
+        else:
+            mask = np.zeros((orig_h, orig_w), dtype=np.uint8)
+            shadow = np.zeros((orig_h, orig_w), dtype=np.uint8)
+            for p in real_people:
+                bx1, by1, bx2, by2 = p["ibox"]
+                mask[by1:by2, bx1:bx2] = np.maximum(mask[by1:by2, bx1:bx2], p["mask_box"])
+                bh, bw = by2 - by1, bx2 - bx1
+                if by2 >= int(orig_h * 0.48):
+                    sh_h = max(8, min(int(orig_h * 0.055), int(bh * 0.12)))
+                    cv2.ellipse(shadow, ((bx1 + bx2) // 2, min(orig_h - 1, by2 + sh_h // 4)), (max(10, int(bw * 0.55)), max(6, sh_h // 2)), 0, 0, 360, 255, -1)
+            for b in carried:
+                bx1, by1, bx2, by2 = b["ibox"]
+                cv2.rectangle(mask, (max(0, bx1 - 6), max(0, by1 - 6)), (min(orig_w, bx2 + 6), min(orig_h, by2 + 6)), 255, -1)
+
+            dil = max(9, min(20, int(min(orig_w, orig_h) * 0.015)))
+            k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil * 2 + 1, dil * 2 + 1))
+            mask = cv2.dilate(mask, k, iterations=1)
+            mask = cv2.bitwise_or(mask, shadow)
+            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+            for pb in preserve_boxes:
+                pb_t = (pb["x1"], pb["y1"], pb["x2"], pb["y2"])
+                if not any(box_iou(pb_t, (p["x1"], p["y1"], p["x2"], p["y2"])) > 0.05 for p in real_people):
+                    mask[int(pb["y1"]):int(pb["y2"]), int(pb["x1"]):int(pb["x2"])] = 0
+
+            mask_fn = f"{base}_mask.png"
+            overlay_fn = f"{base}_overlay.jpg"
+            cv2.imwrite(os.path.join(args.output_dir, mask_fn), mask)
+            overlay = img.copy()
+            red = np.zeros_like(img)
+            red[:, :, 2] = 239; red[:, :, 1] = 68; red[:, :, 0] = 68
+            mb = mask > 127
+            overlay[mb] = cv2.addWeighted(img[mb], 0.45, red[mb], 0.55, 0)
+            for pb in preserve_boxes:
+                cv2.rectangle(overlay, (int(pb["x1"]), int(pb["y1"])), (int(pb["x2"]), int(pb["y2"])), (80, 220, 120), 2)
+            cv2.imwrite(os.path.join(args.output_dir, overlay_fn), overlay, [cv2.IMWRITE_JPEG_QUALITY, 88])
+            people_removal["maskFilename"] = mask_fn
+            people_removal["overlayFilename"] = overlay_fn
+            people_removal["maskCoveragePercent"] = round(100.0 * int(np.count_nonzero(mask)) / float(orig_w * orig_h), 2)
+
+            # Unload MaskRCNN before loading LaMa to keep peak memory <= ~1.1 GB
+            del mask_sess
+            gc.collect()
+
+            lama_path = _ensure_onnx_model(cache_dir, "lama")
+            lama_sess = _ort_session(lama_path)
+            people_removal["modelsUsed"].append(LOCAL_ONNX_MODELS["lama"]["label"])
+            working, dt_lama1, n_clusters = _run_lama_cluster_inpaint(lama_sess, img, mask)
+            stages.append({
+                "stage": "BYSTANDER_INPAINTING", "status": "COMPLETED",
+                "model": LOCAL_ONNX_MODELS["lama"]["label"],
+                "clusters": n_clusters, "coveragePercent": people_removal["maskCoveragePercent"], "latencyMs": dt_lama1,
+            })
+
+            # Reload MaskRCNN for honest Post-Removal Verification
+            del lama_sess
+            gc.collect()
+            mask_sess = _ort_session(maskrcnn_path)
+            dets_v1, dt_v1 = _run_maskrcnn_local(mask_sess, working, score_thresh=0.35)
+            rem1, _, _ = _classify_maskrcnn_detections(dets_v1, orig_w, orig_h, preserve_boxes, min_person_conf=0.45)
+            stages.append({
+                "stage": "POST_REMOVAL_VERIFICATION",
+                "status": "PASSED" if len(rem1) == 0 else "RESIDUAL_DETECTED",
+                "remainingBystanders": len(rem1), "latencyMs": dt_v1,
+            })
+
+            rem_final = rem1
+            if len(rem1) > 0:
+                people_removal["refinementPasses"] = 1
+                del mask_sess
+                gc.collect()
+                m2 = np.zeros((orig_h, orig_w), dtype=np.uint8)
+                edge_snap = max(14, int(round(min(orig_w, orig_h) * 0.025)))
+                for rp in rem1:
+                    x1, y1, x2, y2 = int(rp["x1"]), int(rp["y1"]), int(rp["x2"]), int(rp["y2"])
+                    px, py = max(12, int((x2 - x1) * 0.20)), max(10, int((y2 - y1) * 0.15))
+                    rx1 = 0 if (x1 - px) <= edge_snap else (x1 - px)
+                    ry1 = 0 if (y1 - py) <= edge_snap else (y1 - py)
+                    rx2 = orig_w if (x2 + px) >= (orig_w - edge_snap) else (x2 + px)
+                    ry2 = orig_h if (y2 + py) >= (orig_h - edge_snap) else (y2 + py)
+                    cv2.rectangle(m2, (rx1, ry1), (rx2, ry2), 255, -1)
+                for pb in preserve_boxes:
+                    pb_t = (pb["x1"], pb["y1"], pb["x2"], pb["y2"])
+                    if not any(box_iou(pb_t, (r["x1"], r["y1"], r["x2"], r["y2"])) > 0.05 for r in rem1):
+                        m2[int(pb["y1"]):int(pb["y2"]), int(pb["x1"]):int(pb["x2"])] = 0
+                lama_sess = _ort_session(lama_path)
+                working, dt_lama2, _ = _run_lama_cluster_inpaint(lama_sess, working, m2)
+                del lama_sess
+                gc.collect()
+                mask_sess = _ort_session(maskrcnn_path)
+                dets_v2, dt_v2 = _run_maskrcnn_local(mask_sess, working, score_thresh=0.35)
+                rem_final, _, _ = _classify_maskrcnn_detections(dets_v2, orig_w, orig_h, preserve_boxes, min_person_conf=0.45)
+                stages.append({
+                    "stage": "REFINEMENT_PASS_VERIFICATION",
+                    "status": "PASSED" if len(rem_final) == 0 else "PARTIAL",
+                    "model": LOCAL_ONNX_MODELS["lama"]["label"],
+                    "remainingBystanders": len(rem_final), "latencyMs": dt_lama2 + dt_v2,
+                })
+
+            del mask_sess
+            gc.collect()
+
+            people_removal["remainingCount"] = len(rem_final)
+            people_removal["removedCount"] = max(0, people_removal["initialDetectedCount"] - len(rem_final))
+            if len(rem_final) == 0:
+                people_removal["status"] = "PEOPLE_REMOVED_VERIFIED"
+                people_removal["verificationPassed"] = True
+            else:
+                people_removal["status"] = "PARTIAL_REMOVAL_RETRY_AVAILABLE"
+                people_removal["verificationPassed"] = False
+                msg = f"{len(rem_final)} bystander(s) may still be partially visible after cleanup; review before/after or retry cleanup."
+                people_removal["error"] = msg
+                warnings.append(msg)
+
+    # Stage 3: Detail-Preserving Neural Super-Resolution (BSD-3-Clause Real-ESRGAN x4v3 ONNX)
+    sr_info = {
+        "requested": enable_sr, "executed": False, "provider": "LOCAL_ONNX",
+        "model": None, "scaleFactor": 1, "nativeOutputDimensions": None, "latencyMs": 0, "skippedReason": None,
+    }
+    sr_img = None
+    if enable_sr:
+        if orig_long >= 3840:
+            sr_info["skippedReason"] = "SOURCE_ALREADY_4K_PLUS"
+            stages.append({"stage": "NEURAL_SUPER_RESOLUTION", "status": "SKIPPED_NATIVE_4K_PLUS"})
+        elif orig_long < 640:
+            sr_info["skippedReason"] = "SOURCE_TOO_SMALL_FOR_HONEST_SR"
+            warnings.append("Source resolution is too small (<640px) for reliable optical detail recovery; please upload a higher-resolution booth photo.")
+            stages.append({"stage": "NEURAL_SUPER_RESOLUTION", "status": "SKIPPED_LOW_RES_SOURCE"})
+        else:
+            sr_path = _ensure_onnx_model(cache_dir, "realesrgan")
+            sr_sess = _ort_session(sr_path)
+            sr_img, dt_sr = _run_realesrgan_tiled_local(sr_sess, working, tile=320, pad=16)
+            del sr_sess
+            gc.collect()
+            sr_info["executed"] = True
+            sr_info["model"] = LOCAL_ONNX_MODELS["realesrgan"]["label"]
+            sr_info["scaleFactor"] = 4
+            sr_info["nativeOutputDimensions"] = {"width": int(sr_img.shape[1]), "height": int(sr_img.shape[0])}
+            sr_info["latencyMs"] = dt_sr
+            stages.append({
+                "stage": "NEURAL_SUPER_RESOLUTION", "status": "COMPLETED",
+                "model": sr_info["model"], "scale": 4, "latencyMs": dt_sr,
+            })
+
+    # Stage 4: OpenCV Geometry/Horizon Straightening, Color/Clarity Mastering & Honest Lanczos4 Derivatives
+    gray_pre = cv2.cvtColor(working, cv2.COLOR_BGR2GRAY)
+    noise_pre = estimate_noise_floor(gray_pre)
+    sharp_pre = measure_sharpness(gray_pre)
+    straightened, pin_transform = apply_geometry_straighten(working, enabled=apply_geom)
+    mastered_base, color_meta = apply_commercial_color_and_clarity(straightened, noise_pre)
+
+    final_master = mastered_base
+    if sr_img is not None:
+        sr_native_h, sr_native_w = sr_img.shape[:2]
+        if pin_transform["applied"]:
+            sx_r = sr_native_w / float(orig_w)
+            sy_r = sr_native_h / float(orig_h)
+            rot_sr = cv2.getRotationMatrix2D((sr_native_w / 2.0, sr_native_h / 2.0), pin_transform["tiltDeg"], 1.0)
+            sr_rot = cv2.warpAffine(sr_img, rot_sr, (sr_native_w, sr_native_h), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT_101)
+            sx = int(round(pin_transform["cropX"] * sx_r))
+            sy = int(round(pin_transform["cropY"] * sy_r))
+            sw = max(16, min(sr_native_w - sx, int(round(pin_transform["cropW"] * sx_r))))
+            sh = max(16, min(sr_native_h - sy, int(round(pin_transform["cropH"] * sy_r))))
+            sr_img = sr_rot[sy:sy + sh, sx:sx + sw].copy()
+        max_honest_master = 7680 if orig_long >= 3840 else 4096
+        cur_long = max(sr_img.shape[0], sr_img.shape[1])
+        if cur_long > max_honest_master:
+            sc = max_honest_master / float(cur_long)
+            sr_img = cv2.resize(sr_img, (max(16, int(round(sr_img.shape[1] * sc))), max(16, int(round(sr_img.shape[0] * sc)))), interpolation=cv2.INTER_AREA)
+        mh, mw = sr_img.shape[:2]
+        color_ref = cv2.resize(mastered_base, (mw, mh), interpolation=cv2.INTER_LANCZOS4)
+        sr_lab = cv2.cvtColor(sr_img, cv2.COLOR_BGR2LAB).astype(np.float32)
+        ref_lab = cv2.cvtColor(color_ref, cv2.COLOR_BGR2LAB).astype(np.float32)
+        sr_hf = sr_lab[:, :, 0] - cv2.GaussianBlur(sr_lab[:, :, 0], (0, 0), sigmaX=6.0)
+        ref_l_blur = cv2.GaussianBlur(ref_lab[:, :, 0], (0, 0), sigmaX=6.0)
+        out_l = np.clip(ref_l_blur + sr_hf * 0.85, 0, 255)
+        out_a = np.clip(ref_lab[:, :, 1] * 0.85 + sr_lab[:, :, 1] * 0.15, 0, 255)
+        out_b = np.clip(ref_lab[:, :, 2] * 0.85 + sr_lab[:, :, 2] * 0.15, 0, 255)
+        final_master = cv2.cvtColor(cv2.merge([out_l.astype(np.uint8), out_a.astype(np.uint8), out_b.astype(np.uint8)]), cv2.COLOR_LAB2BGR)
+
+    master_h, master_w = final_master.shape[:2]
+    master_long = max(master_w, master_h)
+    master_info = save_jpg_lanczos(final_master, os.path.join(args.output_dir, f"{base}_master.jpg"), 0, quality=94)
+    d4k_info = save_jpg_lanczos(final_master, os.path.join(args.output_dir, f"{base}_4k.jpg"), 3840, quality=92) if master_long > 3840 else dict(master_info)
+    d2k_info = save_jpg_lanczos(final_master, os.path.join(args.output_dir, f"{base}_2k.jpg"), 2560, quality=90) if master_long > 2560 else dict(d4k_info)
+    d1080_info = save_jpg_lanczos(final_master, os.path.join(args.output_dir, f"{base}_1080p.jpg"), 1920, quality=88) if master_long > 1920 else dict(d2k_info)
+    sharp_post = measure_sharpness(cv2.cvtColor(final_master, cv2.COLOR_BGR2GRAY))
+    stages.append({
+        "stage": "OPENCV_MASTERING_AND_DERIVATIVES", "status": "COMPLETED",
+        "masterDimensions": {"width": int(master_info["width"]), "height": int(master_info["height"])},
+        "geometryApplied": bool(pin_transform["applied"]), "tiltDeg": pin_transform["tiltDeg"],
+        "sharpnessBefore": sharp_pre, "sharpnessAfter": sharp_post,
+    })
+
+    print(json.dumps({
+        "ok": True,
+        "engine": "LOCAL_ONNX",
+        "totalWorkerLatencyMs": int(round((time.time() - t_total0) * 1000)),
+        "forensics": forensics,
+        "peopleRemoval": people_removal,
+        "superResolution": sr_info,
+        "pinTransform": pin_transform,
+        "colorCorrection": color_meta,
+        "sharpnessBefore": sharp_pre,
+        "sharpnessAfter": sharp_post,
+        "warnings": warnings,
+        "stages": stages,
+        "master": master_info,
+        "derivatives": {
+            "master": master_info,
+            "desktop4k": d4k_info,
+            "standard2k": d2k_info,
+            "mobile1080p": d1080_info,
+        },
+    }))
+
+
 def main():
     p = argparse.ArgumentParser(description="3D2 Commercial FREE BOOTH Image Mastering Worker")
-    p.add_argument("--mode", required=True, choices=["forensics", "refine-mask", "composite-only", "composite-and-master"])
+    p.add_argument("--mode", required=True, choices=["forensics", "refine-mask", "composite-only", "composite-and-master", "local-onnx-health", "local-onnx-pipeline"])
     p.add_argument("--image", help="Input image path (forensics / refine-mask)")
     p.add_argument("--sam-mask", help="SAM mask path")
     p.add_argument("--boxes-json", help="Boxes JSON path")
+    p.add_argument("--full-box-mask", action="store_true", help="Use edge-snapped full padded bounding boxes for residual refinement")
     p.add_argument("--output-mask", help="Output refined binary mask PNG")
     p.add_argument("--output-overlay", help="Output overlay JPEG")
     p.add_argument("--original", help="Original image path")
@@ -731,9 +1391,13 @@ def main():
     p.add_argument("--mask", help="Mask image path")
     p.add_argument("--upscaled", help="Neural SR upscaled image path")
     p.add_argument("--output", help="Single output file path (composite-only)")
-    p.add_argument("--output-dir", help="Output directory (composite-and-master)")
+    p.add_argument("--output-dir", help="Output directory (composite-and-master / local-onnx-pipeline)")
     p.add_argument("--base-name", default="booth_master", help="Base filename prefix")
     p.add_argument("--apply-geometry", default="true", help="Enable conservative horizon/tilt straightening")
+    p.add_argument("--remove-people", default="true", help="Enable automatic bystander removal (local-onnx-pipeline)")
+    p.add_argument("--enable-sr", default="true", help="Enable detail-preserving neural SR (local-onnx-pipeline)")
+    p.add_argument("--model-cache-dir", help="Persistent cache dir for ONNX weights")
+    p.add_argument("--warm-models", default="false", help="Download missing ONNX weights during health check")
     args = p.parse_args()
 
     try:
@@ -745,6 +1409,10 @@ def main():
             mode_composite_only(args)
         elif args.mode == "composite-and-master":
             mode_composite_and_master(args)
+        elif args.mode == "local-onnx-health":
+            mode_local_onnx_health(args)
+        elif args.mode == "local-onnx-pipeline":
+            mode_local_onnx_pipeline(args)
     except Exception as e:
         print(json.dumps({"ok": False, "error": str(e)}), file=sys.stderr)
         sys.exit(1)
