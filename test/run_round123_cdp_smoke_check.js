@@ -128,10 +128,11 @@ class CdpClient {
 
   async trustedClickSelector(selector) {
     const pt = await this.evaluate(`
-      (() => {
+      (async () => {
         const el = document.querySelector(${JSON.stringify(selector)});
         if (!el) return { found: false };
         el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
         const r = el.getBoundingClientRect();
         const style = window.getComputedStyle(el);
         const cx = Math.round(r.left + r.width / 2);
@@ -157,9 +158,9 @@ class CdpClient {
     assert(pt.hitTestable, `Trusted click target occluded at (${pt.cx},${pt.cy}) by ${pt.topHitTag}: ${selector}`);
 
     await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.cx, y: pt.cy, button: 'none' });
-    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.cx, y: pt.cy, button: 'left', clickCount: 1 });
-    await sleep(40);
-    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.cx, y: pt.cy, button: 'left', clickCount: 1 });
+    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.cx, y: pt.cy, button: 'left', buttons: 1, clickCount: 1 });
+    await sleep(50);
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.cx, y: pt.cy, button: 'left', buttons: 0, clickCount: 1 });
     return pt;
   }
 
@@ -476,24 +477,24 @@ async function runCdpSmokeCheck() {
   const negMalformedCandId = await apiRequest('POST', `/api/projects/${projectAId}/guided-capture/candidate-frame`, {
     captureSessionId: `neg_sess_v6_${Date.now()}`,
     candidateId: '../outside_escape',
-    dataUrl: tinyJpeg
+    dataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg=='
   }, { Authorization: `Bearer ${tokenA}` });
   assert.strictEqual(negMalformedCandId.status, 400, `Malformed candidateId must be 400, got ${negMalformedCandId.status}`);
 
   const negMalformedKfId = await apiRequest('POST', `/api/projects/${projectAId}/guided-capture/keyframes`, {
     captureSessionId: `neg_sess_v6_${Date.now()}`,
-    keyframes: [{ keyframeId: '../escape_kf', index: 1, dataUrl: tinyJpeg }]
+    keyframes: [{ keyframeId: '../escape_kf', index: 1, dataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==' }]
   }, { Authorization: `Bearer ${tokenA}` });
   assert.strictEqual(negMalformedKfId.status, 400, `Malformed keyframeId must be 400, got ${negMalformedKfId.status}`);
 
   const negUnauthLegacyClaim = await apiRequest('POST', `/api/free-funnel/projects/${projectAId}/claim-account`, {
-    email: emailB,
+    email: tenantBEmail,
     name: 'Unauth Claim Attempt'
   });
   assert.strictEqual(negUnauthLegacyClaim.status, 401, `Unauth legacy claim must be 401, got ${negUnauthLegacyClaim.status}`);
 
   const negForeignLegacyClaim = await apiRequest('POST', `/api/free-funnel/projects/${projectAId}/claim-account`, {
-    email: emailB,
+    email: tenantBEmail,
     name: 'Foreign Claim Attempt'
   }, { Authorization: `Bearer ${tokenB}` });
   assert.strictEqual(negForeignLegacyClaim.status, 403, `Foreign legacy claim must be 403, got ${negForeignLegacyClaim.status}`);
