@@ -1,26 +1,26 @@
 {
   "protocol": "OCA-DEV-1.4",
-  "phase": "ROUND123-VIEWER-REPAIR-V6",
-  "timestamp": "2026-12-25T05:41:44.295Z",
+  "phase": "ROUND123-VIEWER-REPAIR-V7",
+  "timestamp": "2026-12-25T06:14:24.291Z",
   "targetOrigin": "https://3d2r-dark-minimal-flow-preview-production.up.railway.app",
-  "localHeadAtRun": "0c02e2a71436ed8e79cfe9bfac25714af54a3736",
+  "localHeadAtRun": "64cb44784fefdf1c8893b6d9c1e4824edc570c93",
   "deployedBuildInfo": {
     "ok": true,
     "service": "virtual-tradeshow-commercial-v1",
-    "gitCommit": "0c02e2a71436ed8e79cfe9bfac25714af54a3736",
+    "gitCommit": "64cb44784fefdf1c8893b6d9c1e4824edc570c93",
     "schemaVersion": 5,
     "uiVersion": "3D2-C12.9-P2R15",
-    "timestamp": "2026-12-25T05:38:57.495Z"
+    "timestamp": "2026-12-25T06:11:14.380Z"
   },
   "authAndTenantIsolation": {
     "authMethod": "CUSTOMER_PASSWORD_VIA_PORTAL_UI",
     "provisioningMode": "ISOLATED_AUTHENTICATED_PREVIEW_QA_PROVISIONER",
-    "tenantAAccountId": "acc-2ec0c074",
-    "tenantBAccountId": "acc-f50ba9e9",
+    "tenantAAccountId": "acc-08929ac8",
+    "tenantBAccountId": "acc-b15654b3",
     "tenantAEntitlement": "FREE BOOTH",
     "tenantBEntitlement": "FREE BOOTH",
-    "projectAId": "prj-free-24d3eb03",
-    "projectBId": "prj-free-92bdfb9a",
+    "projectAId": "prj-free-dfebc7ae",
+    "projectBId": "prj-free-cf8d1e7d",
     "devBypassUsed": false,
     "negativeChecks": {
       "publicUnverifiedRegisterStatus": 403,
@@ -56,6 +56,8 @@
       "crossTenantJobPollStatus": 403,
       "unauthPrivateAssetReadStatus": 401,
       "foreignPrivateAssetReadStatus": 403,
+      "foreignViewpointAssetRefStatus": 403,
+      "foreignPrivateAssetAfterRefStatus": 403,
       "spoofedPanoramaApplyStatus": 409
     },
     "positiveOwnerProjectGetStatus": 200,
@@ -78,17 +80,17 @@
       "width": 1920,
       "height": 1080
     },
-    "downloadedFileName": "RI-DIAG-1798177171031-GWNDSZ.json",
+    "downloadedFileName": "RI-DIAG-1798179110456-8RT56P.json",
     "hudCollapsedOnTrustedClick": true
   },
   "naturalPipelineAndIdentity": {
-    "captureSessionId": "sess_r123v5_1798177135765",
+    "captureSessionId": "sess_r123v5_1798179072149",
     "physicalFramesUploaded": 8,
     "finalizeStatus": 200,
-    "jobId": "job-pano-1798177237109-jhy6x",
-    "candidateId": "cand-panorama-1798177237118",
-    "stitchedPanoramaUrl": "/uploads/cand-panorama-1798177237118_native.jpg",
-    "panoramaVersionId": "pano-ver-cand-panorama-1798177237118",
+    "jobId": "job-pano-1798179176611-p3p4q",
+    "candidateId": "cand-panorama-1798179176615",
+    "stitchedPanoramaUrl": "/uploads/cand-panorama-1798179176615_native.jpg",
+    "panoramaVersionId": "pano-ver-cand-panorama-1798179176615",
     "wizardStepHistory": [
       7,
       8,
@@ -119,7 +121,7 @@
       3368,
       1087
     ],
-    "loadedTextureUrl": "/uploads/cand-panorama-1798177237118_native.jpg",
+    "loadedTextureUrl": "/uploads/cand-panorama-1798179176615_native.jpg",
     "spatialRgb": {
       "ok": true,
       "drawingBufferWidth": 534,
@@ -174,7 +176,7 @@
       "orientationLockResult": "REJECTED_FALLBACK",
       "orientationLockError": "screen.orientation.lock() is not available on this device.",
       "fallbackMode": "CSS_LANDSCAPE_CONTAINED",
-      "timestamp": 1798177252074
+      "timestamp": 1798179198349
     },
     "rotatePromptVisible": true,
     "riHudPresent": false
@@ -196,10 +198,10 @@
     "studioVisible": true,
     "heroHidden": true,
     "activeViewerMode": "PANORAMIC_IMMERSIVE",
-    "activePanoramaVersionId": "pano-ver-cand-panorama-1798177237118",
-    "viewerVersionId": "pano-ver-cand-panorama-1798177237118",
-    "viewerJobId": "job-pano-1798177237109-jhy6x",
-    "loadedTextureUrl": "/uploads/cand-panorama-1798177237118_native.jpg",
+    "activePanoramaVersionId": "pano-ver-cand-panorama-1798179176615",
+    "viewerVersionId": "pano-ver-cand-panorama-1798179176615",
+    "viewerJobId": "job-pano-1798179176611-p3p4q",
+    "loadedTextureUrl": "/uploads/cand-panorama-1798179176615_native.jpg",
     "textureDecoded": true,
     "textureDimensions": [
       3368,
@@ -283,7 +285,7 @@
       "orientationLockResult": "REJECTED_FALLBACK",
       "orientationLockError": "screen.orientation.lock() is not available on this device.",
       "fallbackMode": "CSS_LANDSCAPE_CONTAINED",
-      "timestamp": 1798177272356
+      "timestamp": 1798179219372
     },
     "trustedDrag": {
       "yawBefore": 0,
@@ -355,11 +357,11 @@
       "method": "FULL_PAGE_NAVIGATION_PERSISTED_SERVER_PROJECT",
       "directRemountUsed": false,
       "studioVisible": true,
-      "persistedServerVersionId": "pano-ver-cand-panorama-1798177237118",
+      "persistedServerVersionId": "pano-ver-cand-panorama-1798179176615",
       "reopenDecoded": true,
-      "reopenLoadedUrl": "/uploads/cand-panorama-1798177237118_native.jpg",
-      "reopenVersionId": "pano-ver-cand-panorama-1798177237118",
-      "reopenJobId": "job-pano-1798177237109-jhy6x",
+      "reopenLoadedUrl": "/uploads/cand-panorama-1798179176615_native.jpg",
+      "reopenVersionId": "pano-ver-cand-panorama-1798179176615",
+      "reopenJobId": "job-pano-1798179176611-p3p4q",
       "spatialRgb": {
         "ok": true,
         "drawingBufferWidth": 652,
@@ -404,8 +406,8 @@
     },
     "loadErrorOverlayVerified": {
       "code": "PANORAMA_TEXTURE_LOAD_FAILED",
-      "correlatedJobId": "job-pano-1798177237109-jhy6x",
-      "correlatedVersionId": "pano-ver-cand-panorama-1798177237118",
+      "correlatedJobId": "job-pano-1798179176611-p3p4q",
+      "correlatedVersionId": "pano-ver-cand-panorama-1798179176615",
       "recoveredAfterTrustedRetryClick": true
     },
     "realServerGenerationErrorVerified": {
