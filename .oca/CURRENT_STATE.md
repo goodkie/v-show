@@ -7,18 +7,20 @@
 - Workspace: E:\vivpr\show\v-show-stage2-fast-track
 - Authority: https://github.com/goodkie/v-show/issues/4
 - Branch: fix/panorama-capture-rotation-repair-round119
-- State Rev: 1798179400
+- State Rev: 1798218600
 
 ## Current Gate & SHA Lineage
-- Phase: Round 123 V7 Asset Ownership Provenance Closure (Submitted for ChatGPT Gate Review)
-- Gate: **HOLD** (Directive `#8057588930` `ROUND123-VIEWER-REPAIR-V7` submitted; awaiting ChatGPT audit verdict; do not self-accept)
-- Audit Authority Cursor: `8057588930`
+- Phase: Round 123 V7 — **Owner Physical Device Smoke Ready** (Security Hold Lifted per `#8058969458`; zero new dev round)
+- Engineering Gate: **PASS** (accepted in `#8058969458`)
+- Security Gate (defined Round 123 V5–V7 boundaries): **PASS — HOLD LIFTED** (accepted in `#8058969458`)
+- Overall Release Gate: **HOLD** (awaiting Owner physical device smoke report & separate explicit Owner promotion approval)
+- Audit Authority Cursor: `8058969458`
 - Starting HEAD (pre-V4): `b47ac0352e0cec894c1d5fd54ff61cde37ff774f`
 - Prior V6 Code SHA: `0c02e2a71436ed8e79cfe9bfac25714af54a3736`
 - Prior V6 Evidence SHA: `b8fbf289fe7a3337e6a4382da1a828daf7949f60`
-- V7 Code & Deployed Preview SHA (`3d2r-dark-minimal-flow-preview`, deployment `f968106d-9518-4c7e-8515-d399ec4a111d` `[SUCCESS]`): `64cb44784fefdf1c8893b6d9c1e4824edc570c93`
-- Live Preview `/api/build-info` Verified SHA: `64cb44784fefdf1c8893b6d9c1e4824edc570c93` (`Python 3.13.7`, `OpenCV 4.12.0`)
-- V7 Evidence Commit SHA: Recorded in Issue #4 V7 Receipt (commit directly above `64cb44784fefdf1c8893b6d9c1e4824edc570c93`; contains ONLY live Preview `c12_3_p0_evidence/*` artifacts and `.oca/*` docs; zero runtime code diff from deployed Preview SHA)
+- Pinned V7 Code & Deployed Preview SHA (`3d2r-dark-minimal-flow-preview`, deployment `f968106d-9518-4c7e-8515-d399ec4a111d` `[SUCCESS]`): `64cb44784fefdf1c8893b6d9c1e4824edc570c93`
+- V7 Evidence Commit SHA: `14b7577472cf642e89eae0777adc2d104d53ef40` (5-file OCA/evidence commit; zero runtime/test diff from `64cb44784fefdf1c8893b6d9c1e4824edc570c93`)
+- OCA Owner-Smoke-Ready Cursor Commit: `.oca/*` docs only (zero runtime/test code diff; Preview deployment pinned untouched at `64cb44784fefdf1c8893b6d9c1e4824edc570c93`)
 - Deployed Production SHA (`v-show-commercial-v1`, PROTECTED/FROZEN): `ab7c13f62aee54ab6f55dd4ffae08857db695949`
 
 ## Verified Rollback Anchor (Independently Confirmed)
@@ -26,18 +28,27 @@
 - Annotated Tag Object SHA: `84f41b87d3b9e635406289dedc15b25e1dd3fc03`
 - Verified Target Commit SHA: `4181d1464221b9ed63d7de6450a97bb98ab814b0`
 
-## Directive #8057588930 (V7 Asset Ownership Closure Only) Summary (Awaiting ChatGPT Gate)
-1. **Immutable Server-Issued Asset Provenance as Sole Authority**:
-   - Hardened `db.registerUploadAsset` (`db.js:L13996`): mints canonical `assetId` and strictly prevents ownership reassignment across projects/accounts or retroactive promotion to `isPublicDemo` (`409 ASSET_OWNERSHIP_IMMUTABLE`, `403 INVALID_DEMO_ASSET_ASSIGNMENT`).
-   - Replaced writable-URL scanning in `resolveUploadAssetOwnershipAndPolicy` (`server/index.js:L1028-1188`) with `getAuthoritativeUploadProvenance`: immutable `db.uploadAssets` ledger is sole authority (narrow pre-V7 fallback restricted to unambiguous server-minted `spatialCandidates`/`panoramaJobs` only; unregistered legacy files fail closed).
-   - Writable metadata (viewpoints, products, project `photoUrl`, tours, demo metadata) NEVER establishes ownership or expands `/uploads/*` read permissions. Public access allowed ONLY for assets genuinely minted for `prj-free-b0c6f3ea` (`isPublicDemo: true`) or affirmatively published by their actual authoritative owner project (immediately revoked on `unpublishBooth`).
-2. **Mutation Reference Validation & Immutable Viewpoint/Tour Identity**:
-   - Added shared `assertReferencedUploadAssetOwnedByProject` (`server/index.js:L1094`) enforced across `POST/PUT /api/projects/:id/tour/viewpoints*`, `POST/PUT /api/projects/:id/products*`, `POST /api/free-funnel/projects/:id/pinpoints`, `POST /api/projects/:id/upgrade-experience`, and `POST /api/free-funnel/generate` (rejects foreign, revoked, or unregistered `/uploads/*` refs with `403` before DB mutation).
-   - Enforced immutable viewpoint `id`/`tourId`/`projectId` and explicit mutable-field allowlisting in `db.updateViewpoint` (`db.js:L14529`), `db.createViewpoint` (`db.js:L14469`, `409` on colliding `id`), and `db.updateTour` (`db.js:L14438`).
-   - Registered server-created uploads in `db.registerUploadAsset` across panorama, logo, media, product, pinpoint, and free-funnel upload endpoints.
-3. **Verification & Full Regression (True Unmasked Exit Codes)**:
-   - Canonical Sync **8/3/3/3** (zero diff on `client/index.html` & `portal.html`), Round 122 Fixture Verify **3/3**, **V7 Asset Ownership Suite 4/4**, V6 Security **4/4**, V5 Security **7/7**, Round 123 **4/4**, Round 122 **13/13**, Round 121 **6/6**, Round 119 **7/7**, Python Panorama **18/18**, Live Deployed Preview V7 CDP E2E **100% PASS** (36 live negative checks including `foreignViewpointAssetRefStatus: 403` & `foreignPrivateAssetAfterRefStatus: 403`, real `/portal` UI sign-in, private texture `HttpOnly` cookie decode & full-reload reopen).
+## Directive #8058969458 (Owner Smoke Preparation Only — Verified Ready)
+1. **Exact Preview V7 Deployment Retained Untouched**:
+   - Live Preview `/api/build-info` verified pinned at `64cb44784fefdf1c8893b6d9c1e4824edc570c93` (Deployment `f968106d-9518-4c7e-8515-d399ec4a111d` `[SUCCESS]`).
+   - Live Production `/api/build-info` verified frozen at `ab7c13f62aee54ab6f55dd4ffae08857db695949`.
+   - Zero code modifications, zero redeployments, zero new dev rounds.
+2. **Authorized, Isolated Owner UAT Booth Prepared & Verified on Live Preview**:
+   - Account ID: `acc-9fcb4714` (ordinary `FREE BOOTH` entitlement, `isInternalQa: false`; zero privileged/QA escalation; credentials delivered exclusively via private direct operator channel — never published in GitHub or git).
+   - Booth ID: `prj-free-6e7325c8` (`Round 123 Owner UAT — LLST42 Retained`, private `DRAFT`, `isPublished: false`).
+   - Retained Physical Source Frames: `virtual-tradeshow-commercial-v1/production_artifacts/mobile_runtime_inspector/LLST42/candidates/C001.jpg..C008.jpg` (8 retained Samsung Galaxy S23 Ultra physical frames — zero camera recapture).
+   - Capture Session ID: `sess_owner_uat_r123_143263`
+   - Persisted Server-Authoritative Panorama:
+     - Job ID: `job-pano-1798218151720-bf0fj` (`READY`)
+     - Candidate ID: `cand-panorama-1798218151755`
+     - Version ID: `pano-ver-cand-panorama-1798218151755`
+     - Asset Path: `/uploads/cand-panorama-1798218151755_native.jpg` (`3368×1087`)
+   - Resumable Step 7 wizard-state persisted (`step: 7`, `viewpoints[0].panoramaUrl = /uploads/cand-panorama-1798218151755_native.jpg`) + applied Official Viewer tour (`activePanoramaVersionId = pano-ver-cand-panorama-1798218151755`).
+3. **Pre-Handoff Live Verification Passed**:
+   - Security boundaries verified on `prj-free-6e7325c8`: anonymous GET (`401` across upload/project/wizard-state/job), cross-tenant Probe B GET (`403` across upload/project/wizard-state/job), authenticated owner GET (`200`).
+   - Real headless Chrome mobile CDP flow verified: organic `/portal` Password UI sign-in -> **Open Editor** (`/?projectId=prj-free-6e7325c8`) decodes `3368×1087` non-black WebGL panorama -> **`360° Tour Wizard`** button & direct Step 7 URL (`/?projectId=prj-free-6e7325c8&mode=booth-tour-wizard&step=7&ri=0`) both resume Step 7 with exact `3368×1087` stitched panorama (no recapture, no demo fallback) -> Landscape `801×344` containment (`466×262`, zero horizontal overflow), drag (`yaw 0 → -0.56 rad`, `pitch 0 → -0.1125 rad`), two-touch pinch (`FOV 55° → 30°`), portrait return & hard reload restoring `pano-ver-cand-panorama-1798218151755`.
 
 ## Protected Scope (Freeze Rules)
 - Production (`v-show-commercial-v1`, `ab7c13f62aee54ab6f55dd4ffae08857db695949`), `master`, PR #5, remote rollback tag, P2R13, and Round 101 Stage 2 frozen track remain untouched.
-- Existing Capture/Yaw/BRIEF/Levelness pipeline (`handleOrientation`, `VisualLoopDetector`, `extractCandidateFrame`, `evaluateClosure`, `levelStatus`) strictly untouched. Zero Owner task until security gate closes.
+- Existing Capture/Yaw/BRIEF/Levelness pipeline (`handleOrientation`, `VisualLoopDetector`, `extractCandidateFrame`, `evaluateClosure`, `levelStatus`) strictly untouched.
+- Production promotion remains gated behind Owner smoke PASS + ChatGPT final acceptance + separate explicit Owner promotion approval (including legacy unregistered asset migration/rollback confirmation prior to Production rollout).
