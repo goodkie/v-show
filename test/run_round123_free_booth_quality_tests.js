@@ -294,8 +294,24 @@ print(json.dumps({"diffOutside": diff_outside, "meanInsideG": mean_inside[1]}))
       try { srvProc.kill(); } catch (e) {}
     }
 
-    // ── TEST 4: Client Wide Viewer & RI DIAG Default Opt-In Static Verification ──
-    console.log('Test 4: Client rectilinear wide viewer, filter typo fix, cookie-safe loader & RI DIAG opt-in');
+    // ── TEST 4: Pinned ONNX Model Manifest & SHA-256 Integrity Verification ──
+    console.log('Test 4: Pinned ONNX model revisions, licenses & SHA-256 checksum manifest');
+    const onnxHealth = runPy(['--mode', 'local-onnx-health']);
+    assert(onnxHealth.modelManifest, 'Must expose pinned modelManifest');
+    for (const k of ['maskrcnn', 'mobilesam', 'lama', 'realesrgan']) {
+      const m = onnxHealth.modelManifest[k];
+      assert(m, `Missing modelManifest entry: ${k}`);
+      assert(/^[0-9a-f]{40}$/i.test(m.revision), `Model ${k} must pin exact 40-char commit revision, got ${m.revision}`);
+      assert(/^[0-9a-f]{64}$/i.test(m.sha256), `Model ${k} must pin exact 64-char SHA-256, got ${m.sha256}`);
+      assert(!String(m.url).includes('/resolve/main/'), `Model ${k} URL must NOT use floating /resolve/main/`);
+      assert(m.license && m.license.length > 0, `Model ${k} must declare SPDX license`);
+    }
+    assert(onnxHealth.modelManifest.mobilesam.extractedFiles?.encoder?.sha256?.length === 64, 'MobileSAM encoder SHA-256 must be pinned');
+    assert(onnxHealth.modelManifest.mobilesam.extractedFiles?.decoder?.sha256?.length === 64, 'MobileSAM decoder SHA-256 must be pinned');
+    console.log('  [PASS] Test 4: All 4 ONNX models pin exact 40-char revisions, 64-char SHA-256 checksums, and SPDX licenses.\n');
+
+    // ── TEST 5: Client Wide Viewer, Clean Full-View Mode, Compact Non-Overlapping Pins & RI DIAG Opt-In ──
+    console.log('Test 5: Client rectilinear wide viewer, Clean Full-View, compact pins, honest review badge & RI DIAG opt-in');
     const html = fs.readFileSync(path.join(APP_BUILD, 'client', 'index.html'), 'utf8');
     assert(html.includes("window.__PHOTO_VIEWER_PROJECTION_MODE__ = 'RECTILINEAR_WIDE'"), 'Must default single-photo FREE BOOTH to RECTILINEAR_WIDE');
     assert(html.includes('THREE.NoToneMapping'), 'Must use NoToneMapping for faithful commercial booth colors');
@@ -303,10 +319,15 @@ print(json.dumps({"diffOutside": diff_outside, "meanInsideG": mean_inside[1]}))
     assert(html.includes('THREE.LinearMipmapLinearFilter'), 'Must use valid THREE.LinearMipmapLinearFilter');
     assert(html.includes('function loadBoothImageElement('), 'Must use cookie-safe image loader for V6/V7 private /uploads/*');
     assert(html.includes('id="freeBoothQualityBar"'), 'Must include reversible quality/reprocess bar');
+    assert(html.includes('window.enterRectilinearCleanView = function'), 'Must provide Clean Full-View Mode enter controller');
+    assert(html.includes('window.exitRectilinearCleanView = function'), 'Must provide Clean Full-View Mode exit controller');
+    assert(html.includes('compact-pins-mode'), 'Must support compact non-overlapping mobile pin badges');
+    assert(html.includes('viewer-pins-hidden'), 'Must support Hide/Reveal Pins toggle in Clean Full-View & inline mode');
+    assert(html.includes('REVIEW RECOMMENDED · Occluded Fixture'), 'Must render honest occluded-fixture review badge when quality audit flags uncertain occlusion');
     assert(html.includes('this.isEnabled = !riExplicitOff && riExplicitOn;'), 'Default ordinary Preview path must NOT mount RI DIAG without explicit opt-in');
-    console.log('  [PASS] Test 4: Client viewer, texture filtering, cookie-safe loader & RI DIAG opt-in verified.\n');
+    console.log('  [PASS] Test 5: Client viewer, Clean Full-View, compact pins, honest review badge & RI DIAG opt-in verified.\n');
 
-    console.log('=== ALL 4 ROUND 123 FREE BOOTH COMMERCIAL QUALITY TESTS PASSED ===');
+    console.log('=== ALL 5 ROUND 123 FREE BOOTH COMMERCIAL QUALITY TESTS PASSED ===');
   } finally {
     await new Promise(r => setTimeout(r, 300));
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}

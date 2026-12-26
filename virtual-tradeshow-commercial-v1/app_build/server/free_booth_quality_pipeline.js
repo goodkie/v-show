@@ -683,11 +683,20 @@ class FreeBoothQualityPipeline {
         if (pr.maskUrl && !registeredUploadUrls.includes(pr.maskUrl)) registeredUploadUrls.push(pr.maskUrl);
         if (pr.overlayUrl && !registeredUploadUrls.includes(pr.overlayUrl)) registeredUploadUrls.push(pr.overlayUrl);
 
+        const rq = localRes.reconstructionQuality || {
+          overallVerdict: 'NOT_APPLICABLE',
+          regionCount: 0,
+          flaggedRegionCount: 0,
+          regions: [],
+          flaggedRegions: []
+        };
         let overallStatus = 'COMPLETED_CLEAN';
         if (pr.status === 'PROVIDER_UNAVAILABLE') overallStatus = 'DEGRADED_PROVIDER_UNAVAILABLE';
         else if (pr.status === 'FAILED') overallStatus = 'DEGRADED_CLEANUP_FAILED';
         else if (pr.status === 'PARTIAL_REMOVAL_RETRY_AVAILABLE') overallStatus = 'PARTIAL_REMOVAL_REVIEW_NEEDED';
-        else if (forensics.isLowResolution || forensics.isBlurry) overallStatus = 'COMPLETED_WITH_SOURCE_QUALITY_WARNING';
+        else if (pr.status === 'PEOPLE_REMOVED_REVIEW_RECOMMENDED' || (rq.overallVerdict && rq.overallVerdict !== 'COMMERCIAL_CLEAN' && rq.overallVerdict !== 'NOT_APPLICABLE')) {
+          overallStatus = 'COMPLETED_REVIEW_RECOMMENDED';
+        } else if (forensics.isLowResolution || forensics.isBlurry) overallStatus = 'COMPLETED_WITH_SOURCE_QUALITY_WARNING';
 
         try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}
         return {
@@ -698,6 +707,7 @@ class FreeBoothQualityPipeline {
           includedInFreeBooth: true,
           commercialTokensCharged: 0,
           totalLatencyMs: Date.now() - tStart,
+          modelManifest: localRes.modelManifest || null,
           original: {
             url: options.originalUrl || `/uploads/${path.basename(sourcePath)}`,
             width: forensics.width,
@@ -713,6 +723,7 @@ class FreeBoothQualityPipeline {
           derivatives: derivMap,
           activeAssetUrl: derivMap.desktop4k?.url || derivMap.master.url,
           peopleRemoval: pr,
+          reconstructionQuality: rq,
           superResolution: localRes.superResolution,
           geometryCorrection: localRes.pinTransform,
           colorCorrection: localRes.colorCorrection,

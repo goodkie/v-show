@@ -1068,20 +1068,158 @@
       color: #fff; font-family: 'JetBrains Mono', monospace; backdrop-filter: blur(10px);
     }
 
-    /* Commercial FREE BOOTH Wide Rectilinear Viewer Chrome Polish */
+    /* Commercial FREE BOOTH Wide Rectilinear Viewer Chrome Polish & Clean Full-View Mode */
     #viewer-container.rectilinear-wide-mode #viewerInteractionHint,
     #viewer-container.rectilinear-wide-mode #immersiveViewPresetsBar {
       display: none !important;
     }
-    @media (min-width: 900px) {
-      #viewer-container.rectilinear-wide-mode .viewer-landscape-btn {
+    #viewer-container.viewer-pins-hidden #hotspot-layer {
+      display: none !important;
+    }
+    #viewer-container.rectilinear-wide-mode #res-indicator {
+      top: auto !important;
+      bottom: 10px !important;
+      right: 10px !important;
+      font-size: 9px !important;
+      padding: 3px 9px !important;
+      pointer-events: none;
+    }
+    #viewer-container.rectilinear-wide-mode .viewer-pins-toggle-btn {
+      position: absolute; top: 10px; right: 104px; z-index: 48;
+      background: rgba(10, 18, 30, 0.88); border: 1px solid rgba(148, 163, 184, 0.5);
+      color: #e2e8f0; border-radius: 6px; padding: 4px 8px;
+      font-size: 11px; font-weight: 700; cursor: pointer;
+      display: flex; align-items: center; gap: 5px;
+      backdrop-filter: blur(4px); touch-action: manipulation;
+    }
+    @media (max-width: 520px) {
+      #viewer-container.rectilinear-wide-mode .player-tag {
         display: none !important;
       }
+      #viewer-container.rectilinear-wide-mode .viewer-pins-toggle-btn {
+        right: 96px;
+        padding: 4px 7px;
+        font-size: 10.5px;
+      }
+    }
+    #viewer-container.rectilinear-wide-mode .viewer-pins-toggle-btn[data-pins-hidden="true"] {
+      border-color: #38bdf8; color: #38bdf8;
     }
     #viewer-container.rectilinear-wide-mode .viewer-rotate-prompt {
       top: auto !important;
-      bottom: 10px !important;
+      bottom: 8px !important;
       transform: translateX(-50%) !important;
+    }
+    body.viewer-clean-fullview-lock {
+      overflow: hidden !important;
+      overscroll-behavior: none !important;
+    }
+    #viewer-container.viewer-clean-fullview {
+      position: fixed !important;
+      inset: 0 !important;
+      width: 100vw !important;
+      height: 100dvh !important;
+      max-width: 100vw !important;
+      max-height: 100dvh !important;
+      min-height: 0 !important;
+      aspect-ratio: auto !important;
+      z-index: 9500 !important;
+      border-radius: 0 !important;
+      border: none !important;
+      margin: 0 !important;
+      background: #020617 !important;
+      box-shadow: none !important;
+      padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px) !important;
+    }
+    #viewer-container.viewer-clean-fullview .player-tag,
+    #viewer-container.viewer-clean-fullview #res-indicator,
+    #viewer-container.viewer-clean-fullview .viewer-landscape-btn,
+    #viewer-container.viewer-clean-fullview .viewer-pins-toggle-btn,
+    #viewer-container.viewer-clean-fullview .viewer-rotate-prompt,
+    #viewer-container.viewer-clean-fullview #booth-map-toggle-btn,
+    #viewer-container.viewer-clean-fullview .viewer-controls-bar {
+      display: none !important;
+    }
+    #cleanViewControlsBar {
+      position: fixed;
+      top: max(8px, env(safe-area-inset-top, 8px));
+      right: max(8px, env(safe-area-inset-right, 8px));
+      z-index: 9600;
+      display: none;
+      align-items: center;
+      gap: 6px;
+      background: rgba(2, 6, 23, 0.84);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      border-radius: 999px;
+      padding: 4px 6px;
+      backdrop-filter: blur(10px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+    }
+    #viewer-container.viewer-clean-fullview #cleanViewControlsBar {
+      display: flex !important;
+    }
+    #cleanViewControlsBar button {
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      color: #f8fafc;
+      border-radius: 999px;
+      padding: 4px 9px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      white-space: nowrap;
+      touch-action: manipulation;
+    }
+    #cleanViewControlsBar button.btn-clean-exit {
+      background: rgba(239, 68, 68, 0.22);
+      border-color: rgba(248, 113, 113, 0.55);
+      color: #fecaca;
+    }
+    #cleanViewControlsBar button.btn-clean-pins-active {
+      background: rgba(2, 132, 199, 0.35);
+      border-color: #38bdf8;
+      color: #e0f2fe;
+    }
+
+    /* Compact Non-Overlapping Mobile & Clean-View Pin Badges */
+    .hotspot-compact-num {
+      display: none;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 800;
+      color: #fff;
+      line-height: 1;
+    }
+    #viewer-container.compact-pins-mode .hotspot-tag {
+      padding: 0 !important;
+      width: 26px !important;
+      height: 26px !important;
+      min-width: 26px !important;
+      border-radius: 50% !important;
+      justify-content: center !important;
+      gap: 0 !important;
+      background: rgba(2, 132, 199, 0.92) !important;
+      border: 2px solid #e0f2fe !important;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.65), 0 0 0 2px rgba(56, 189, 248, 0.35) !important;
+    }
+    #viewer-container.compact-pins-mode .hotspot-tag.hotspot-blank {
+      background: rgba(15, 23, 42, 0.88) !important;
+      border-color: #38bdf8 !important;
+    }
+    #viewer-container.compact-pins-mode .hotspot-tag .hotspot-info,
+    #viewer-container.compact-pins-mode .hotspot-tag .hotspot-thumb-img,
+    #viewer-container.compact-pins-mode .hotspot-tag .hotspot-dot {
+      display: none !important;
+    }
+    #viewer-container.compact-pins-mode .hotspot-tag .hotspot-compact-num {
+      display: flex !important;
     }
 
     /* 3D Floating Hotspots Layer */
@@ -2508,55 +2646,55 @@
     .pano-arrow-left { left: 8px !important; }
     .pano-arrow-right { right: 8px !important; }
   }
-  /* Compact header in mobile landscape so entire #viewer-container fits strictly inside viewport */
+  /* Compact header in mobile landscape so inline #viewer-container maximizes safe area */
   @media (orientation: landscape) and (max-height: 520px) {
     .nav-bar {
-      padding: 4px 12px !important;
+      padding: 2px 10px !important;
       min-height: 0 !important;
     }
     .nav-bar img {
-      max-height: 22px !important;
+      max-height: 18px !important;
       width: auto !important;
     }
     .btn-nav-signin {
-      padding: 3px 10px !important;
-      font-size: 11px !important;
+      padding: 2px 8px !important;
+      font-size: 10.5px !important;
     }
     .free-studio-section {
-      padding: 4px 8px !important;
+      padding: 2px 6px !important;
       margin: 0 auto !important;
       overflow-x: hidden !important;
     }
     .studio-banner {
-      padding: 3px 10px !important;
-      margin-bottom: 4px !important;
-      border-radius: 8px !important;
+      padding: 2px 8px !important;
+      margin-bottom: 2px !important;
+      border-radius: 6px !important;
       gap: 6px !important;
       flex-wrap: nowrap !important;
     }
     .studio-banner-title {
-      font-size: 12px !important;
+      font-size: 11px !important;
       white-space: nowrap !important;
     }
     .studio-banner-desc {
       display: none !important;
     }
     .studio-banner .btn-hero {
-      padding: 3px 8px !important;
-      font-size: 10.5px !important;
+      padding: 2px 7px !important;
+      font-size: 10px !important;
       white-space: nowrap !important;
     }
     #studio-workspace {
       min-height: 0 !important;
-      gap: 4px !important;
-      margin-bottom: 4px !important;
+      gap: 2px !important;
+      margin-bottom: 2px !important;
     }
     #player-workspace {
-      gap: 4px !important;
+      gap: 2px !important;
     }
-    #viewer-container {
-      max-height: calc(100vh - 82px) !important;
-      width: min(100%, calc((100vh - 82px) * 16 / 9)) !important;
+    #viewer-container:not(.viewer-clean-fullview) {
+      max-height: calc(100dvh - 50px) !important;
+      width: min(100%, calc((100dvh - 50px) * var(--rectilinear-aspect, 1.7778))) !important;
       border-radius: 8px !important;
     }
   }
@@ -6651,6 +6789,12 @@
       const cw = Math.max(1, (rect && rect.width) || (container && container.clientWidth) || 900);
       const ch = Math.max(1, (rect && rect.height) || (container && container.clientHeight) || 506);
       const vpAspect = cw / ch;
+
+      // Keep WebGL backing canvas synced with container geometry (critical for Clean Full-View transitions)
+      if (renderer.domElement && (Math.abs(renderer.domElement.clientWidth - cw) > 1 || Math.abs(renderer.domElement.clientHeight - ch) > 1 || renderer.getSize(new THREE.Vector2()).x !== Math.round(cw))) {
+        renderer.setSize(cw, ch, false);
+      }
+
       camera.aspect = vpAspect;
       camera.fov = st.baseFov;
       camera.updateProjectionMatrix();
@@ -6658,7 +6802,7 @@
       const tanHalfV = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
       const distForH = (st.planeH * 0.5) / tanHalfV;
       const distForW = (st.planeW * 0.5) / (tanHalfV * vpAspect);
-      // Fit entire wide booth cleanly inside viewport with zero stretching, zero cropping, zero black sidebars when aspects match
+      // Fit entire wide booth cleanly inside viewport with zero stretching and zero cropping
       st.fitZ = Math.max(distForH, distForW);
 
       st.zoom = Math.max(st.minZoom, Math.min(st.maxZoom, st.zoom));
@@ -6678,6 +6822,14 @@
         controls.enabled = false;
       }
 
+      const srcAspect = st.imgH ? (st.imgW / st.imgH) : vpAspect;
+      const renderedH = Math.min(ch, cw / Math.max(0.1, srcAspect));
+      const renderedW = Math.min(cw, ch * Math.max(0.1, srcAspect));
+      const isCleanFullView = Boolean(container && container.classList.contains('viewer-clean-fullview'));
+      const isPinsHidden = Boolean(container && container.classList.contains('viewer-pins-hidden'));
+      const isCompactPins = Boolean(cw <= 680 || ch <= 360 || isCleanFullView);
+      if (container) container.classList.toggle('compact-pins-mode', isCompactPins);
+
       window.__FREE_BOOTH_VIEWER_STATE__ = {
         projectionMode: 'RECTILINEAR_WIDE',
         decodedUrl: st.decodedUrl,
@@ -6691,7 +6843,13 @@
         viewportWidth: Math.round(cw),
         viewportHeight: Math.round(ch),
         viewportAspect: Number(vpAspect.toFixed(3)),
-        sourceAspect: st.imgH ? Number((st.imgW / st.imgH).toFixed(3)) : null,
+        sourceAspect: st.imgH ? Number(srcAspect.toFixed(3)) : null,
+        renderedImageCssWidth: Math.round(renderedW),
+        renderedImageCssHeight: Math.round(renderedH),
+        renderedAreaRatio: Number(((renderedW * renderedH) / Math.max(1, window.innerWidth * window.innerHeight)).toFixed(3)),
+        cleanFullViewActive: isCleanFullView,
+        pinsHidden: isPinsHidden,
+        compactPinsMode: isCompactPins,
         maxTextureSize: renderer ? renderer.capabilities.maxTextureSize : null,
         pixelRatio: renderer ? renderer.getPixelRatio() : 1
       };
@@ -6850,7 +7008,13 @@
         // Adapt wide container aspect smoothly to source aspect (clamped 4:3 .. 2:1 so desktop/landscape looks maximally wide without stretching)
         if (container) {
           const clampedContainerAspect = Math.max(1.333, Math.min(2.0, aspect));
-          container.style.aspectRatio = clampedContainerAspect.toFixed(4);
+          container.style.setProperty('--rectilinear-aspect', clampedContainerAspect.toFixed(4));
+          if (!container.classList.contains('viewer-clean-fullview')) {
+            container.style.aspectRatio = clampedContainerAspect.toFixed(4);
+          }
+          if (typeof window.ensureRectilinearCleanViewControls === 'function') {
+            window.ensureRectilinearCleanViewControls(container);
+          }
           const rect = container.getBoundingClientRect();
           if (rect.width > 0 && rect.height > 0) {
             renderer.setSize(rect.width, rect.height, false);
@@ -8031,9 +8195,12 @@
         el.id = pinId;
         el.setAttribute('data-pin-id', pinId);
         el.setAttribute('data-pin-type', spot.pinType || 'PRODUCT_PIN');
+        el.setAttribute('data-pin-index', String(idx + 1));
+        el.title = spot.name || `Product Pin ${idx + 1}`;
+        const compactBadgeHtml = `<span class="hotspot-compact-num" aria-label="${(spot.name || ('Pin ' + (idx + 1))).replace(/"/g, '&quot;')}">${idx + 1}</span>`;
 
         if (spot.pinType === 'BLANK_PIN') {
-          el.innerHTML = `
+          el.innerHTML = `${compactBadgeHtml}
             <span class="hotspot-dot" style="background: #38bdf8; box-shadow: 0 0 10px #38bdf8;"></span>
             <div class="hotspot-info">
               <span class="hotspot-cat" style="color: #38bdf8;">EMPTY PIN</span>
@@ -8041,7 +8208,7 @@
             </div>
           `;
         } else if (spot.pinType === 'PRODUCT_GROUP_PIN') {
-          el.innerHTML = `
+          el.innerHTML = `${compactBadgeHtml}
             <span class="hotspot-dot" style="background: #34d399; box-shadow: 0 0 10px #34d399;"></span>
             <div class="hotspot-info">
               <span class="hotspot-cat" style="color: #34d399;">COLLECTION</span>
@@ -8049,7 +8216,7 @@
             </div>
           `;
         } else if (spot.pinType === 'CATALOG_PIN') {
-          el.innerHTML = `
+          el.innerHTML = `${compactBadgeHtml}
             <span class="hotspot-dot" style="background: #c084fc; box-shadow: 0 0 10px #c084fc;"></span>
             <div class="hotspot-info">
               <span class="hotspot-cat" style="color: #c084fc;">CATALOG • ${spot.productCount || 0} ITEMS</span>
@@ -8057,7 +8224,7 @@
             </div>
           `;
         } else {
-          el.innerHTML = `
+          el.innerHTML = `${compactBadgeHtml}
             <img src="${spot.imageUrl || '/assets/product-placeholder.jpg'}" class="hotspot-thumb-img" alt="${spot.name}" style="object-fit: contain; object-position: center;">
             <span class="hotspot-dot"></span>
             <div class="hotspot-info">
@@ -8753,6 +8920,9 @@
       const rect = container.getBoundingClientRect();
       const cWidth = rect.width;
       const cHeight = rect.height;
+      const isCompactPins = Boolean(cWidth <= 680 || cHeight <= 360 || container.classList.contains('viewer-clean-fullview'));
+      container.classList.toggle('compact-pins-mode', isCompactPins);
+      if (typeof window.syncCleanViewPinButtons === 'function') window.syncCleanViewPinButtons(container);
 
       const camDir = new THREE.Vector3();
       camera.getWorldDirection(camDir);
@@ -9762,16 +9932,28 @@
       const warnBox = document.getElementById('fbqWarningBanner');
 
       if (badge) {
+        const rqVerdict = report?.reconstructionQuality?.overallVerdict || activeBg?.qualityReport?.reconstructionQuality?.overallVerdict || null;
+        const needsReview = Boolean(
+          report?.status === 'COMPLETED_REVIEW_RECOMMENDED' ||
+          report?.peopleRemoval?.status === 'PEOPLE_REMOVED_REVIEW_RECOMMENDED' ||
+          report?.peopleRemoval?.status === 'PROVIDER_UNAVAILABLE' ||
+          report?.peopleRemoval?.status === 'FAILED' ||
+          report?.peopleRemoval?.status === 'PARTIAL_REMOVAL_RETRY_AVAILABLE' ||
+          (rqVerdict && rqVerdict !== 'COMMERCIAL_CLEAN' && rqVerdict !== 'NOT_APPLICABLE')
+        );
         if (isViewingOriginal) {
           badge.style.background = 'rgba(148,163,184,0.18)';
           badge.style.color = '#e2e8f0';
           badge.style.borderColor = 'rgba(148,163,184,0.45)';
           badge.innerHTML = '<i class="fa-solid fa-image"></i> ORIGINAL PHOTO';
-        } else if (report?.peopleRemoval?.status === 'PROVIDER_UNAVAILABLE' || report?.peopleRemoval?.status === 'FAILED' || report?.peopleRemoval?.status === 'PARTIAL_REMOVAL_RETRY_AVAILABLE') {
+        } else if (needsReview) {
           badge.style.background = 'rgba(245,158,11,0.18)';
           badge.style.color = '#fbbf24';
           badge.style.borderColor = 'rgba(245,158,11,0.45)';
-          badge.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> REVIEW / RETRY NEEDED';
+          const isOccludedReview = report?.peopleRemoval?.status === 'PEOPLE_REMOVED_REVIEW_RECOMMENDED' || (rqVerdict && rqVerdict.includes('OCCLUSION'));
+          badge.innerHTML = isOccludedReview
+            ? '<i class="fa-solid fa-triangle-exclamation"></i> REVIEW RECOMMENDED · Occluded Fixture'
+            : '<i class="fa-solid fa-triangle-exclamation"></i> REVIEW / RETRY NEEDED';
         } else {
           badge.style.background = 'rgba(16,185,129,0.16)';
           badge.style.color = '#34d399';
@@ -18031,9 +18213,163 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
     window.onSpatialRailSliderChange = onSpatialRailSliderInput;
 
     
+    window.syncCleanViewPinButtons = function(containerElement) {
+      const target = containerElement || document.getElementById('viewer-container');
+      if (!target) return;
+      const hidden = target.classList.contains('viewer-pins-hidden');
+      const pinCount = Array.isArray(window.studioHotspotsList) ? window.studioHotspotsList.length : target.querySelectorAll('.hotspot-tag').length;
+      const inlineBtn = target.querySelector('.viewer-pins-toggle-btn');
+      if (inlineBtn) {
+        inlineBtn.setAttribute('data-pins-hidden', hidden ? 'true' : 'false');
+        inlineBtn.innerHTML = hidden
+          ? `<i class="fa-solid fa-location-dot"></i> <span>Show Pins (${pinCount})</span>`
+          : `<i class="fa-regular fa-eye-slash"></i> <span>Hide Pins</span>`;
+      }
+      const cleanBtn = document.getElementById('btnCleanViewPinsToggle');
+      if (cleanBtn) {
+        cleanBtn.setAttribute('data-pins-visible', hidden ? 'false' : 'true');
+        cleanBtn.classList.toggle('btn-clean-pins-active', !hidden);
+        cleanBtn.innerHTML = hidden
+          ? `<i class="fa-solid fa-location-dot"></i> Pins (${pinCount})`
+          : `<i class="fa-regular fa-eye-slash"></i> Hide Pins`;
+      }
+    };
+
+    window.setViewerPinsHidden = function(hidden, containerElement) {
+      const target = containerElement || document.getElementById('viewer-container');
+      if (!target) return;
+      target.classList.toggle('viewer-pins-hidden', Boolean(hidden));
+      window.syncCleanViewPinButtons(target);
+      if (typeof updateRectilinearCameraTransform === 'function' && window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE') {
+        updateRectilinearCameraTransform();
+      }
+    };
+
+    window.ensureRectilinearCleanViewControls = function(containerElement) {
+      const target = containerElement || document.getElementById('viewer-container');
+      if (!target) return;
+
+      // 1. Inline Hide/Show Pins toggle beside Full-View button
+      let pinsBtn = target.querySelector('.viewer-pins-toggle-btn');
+      if (!pinsBtn) {
+        pinsBtn = document.createElement('button');
+        pinsBtn.type = 'button';
+        pinsBtn.className = 'viewer-pins-toggle-btn';
+        pinsBtn.onclick = (e) => {
+          e.stopPropagation();
+          window.setViewerPinsHidden(!target.classList.contains('viewer-pins-hidden'), target);
+        };
+        target.appendChild(pinsBtn);
+      }
+
+      // 2. Minimal safe-corner Clean Full-View toolbar (only visible inside .viewer-clean-fullview)
+      let bar = target.querySelector('#cleanViewControlsBar');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.id = 'cleanViewControlsBar';
+        bar.innerHTML = `
+          <button type="button" id="btnCleanViewPinsToggle" data-pins-visible="false"><i class="fa-solid fa-location-dot"></i> Pins</button>
+          <button type="button" id="btnCleanViewZoomIn" aria-label="Zoom In"><i class="fa-solid fa-magnifying-glass-plus"></i></button>
+          <button type="button" id="btnCleanViewZoomOut" aria-label="Zoom Out"><i class="fa-solid fa-magnifying-glass-minus"></i></button>
+          <button type="button" id="btnCleanViewReset" aria-label="Reset View"><i class="fa-solid fa-arrows-rotate"></i> Reset</button>
+          <button type="button" id="btnCleanViewExit" class="btn-clean-exit" aria-label="Exit Full View"><i class="fa-solid fa-xmark"></i> Exit</button>
+        `;
+        target.appendChild(bar);
+
+        bar.querySelector('#btnCleanViewPinsToggle').onclick = (e) => {
+          e.stopPropagation();
+          window.setViewerPinsHidden(!target.classList.contains('viewer-pins-hidden'), target);
+        };
+        bar.querySelector('#btnCleanViewZoomIn').onclick = (e) => {
+          e.stopPropagation();
+          if (typeof zoomView === 'function') zoomView(1.28);
+        };
+        bar.querySelector('#btnCleanViewZoomOut').onclick = (e) => {
+          e.stopPropagation();
+          if (typeof zoomView === 'function') zoomView(1 / 1.28);
+        };
+        bar.querySelector('#btnCleanViewReset').onclick = (e) => {
+          e.stopPropagation();
+          if (typeof resetPanZoom === 'function') resetPanZoom();
+        };
+        bar.querySelector('#btnCleanViewExit').onclick = (e) => {
+          e.stopPropagation();
+          window.exitRectilinearCleanView(target);
+        };
+      }
+      window.syncCleanViewPinButtons(target);
+    };
+
+    window.enterRectilinearCleanView = function(containerElement) {
+      const target = containerElement || document.getElementById('viewer-container');
+      if (!target) return { entered: false };
+      window.ensureRectilinearCleanViewControls(target);
+      target._prevPinsHiddenBeforeCleanView = target.classList.contains('viewer-pins-hidden');
+      target.classList.add('viewer-clean-fullview');
+      document.body.classList.add('viewer-clean-fullview-lock');
+      // Image-first Clean Full-View defaults to Pins Hidden (1-tap Reveal Pins in safe corner!)
+      target.classList.add('viewer-pins-hidden');
+      target.dataset.cleanFullView = 'ACTIVE';
+      window.syncCleanViewPinButtons(target);
+      const syncSize = () => {
+        if (window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE' && typeof updateRectilinearCameraTransform === 'function') {
+          updateRectilinearCameraTransform();
+        }
+      };
+      syncSize();
+      requestAnimationFrame(syncSize);
+      return { entered: true, pinsHidden: true };
+    };
+
+    window.exitRectilinearCleanView = function(containerElement) {
+      const target = containerElement || document.getElementById('viewer-container');
+      if (!target) return { exited: false };
+      target.classList.remove('viewer-clean-fullview');
+      document.body.classList.remove('viewer-clean-fullview-lock');
+      delete target.dataset.cleanFullView;
+      if (target._prevPinsHiddenBeforeCleanView !== undefined) {
+        target.classList.toggle('viewer-pins-hidden', Boolean(target._prevPinsHiddenBeforeCleanView));
+        delete target._prevPinsHiddenBeforeCleanView;
+      } else {
+        target.classList.remove('viewer-pins-hidden');
+      }
+      if (document.fullscreenElement && document.exitFullscreen) {
+        try { document.exitFullscreen().catch(() => {}); } catch (e) {}
+      }
+      if (typeof target._r123OrientationHandler === 'function') {
+        target._r123OrientationHandler();
+      }
+      window.syncCleanViewPinButtons(target);
+      const syncSize = () => {
+        if (window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE' && typeof updateRectilinearCameraTransform === 'function') {
+          updateRectilinearCameraTransform();
+        }
+      };
+      syncSize();
+      requestAnimationFrame(syncSize);
+      return { exited: true };
+    };
+
+    if (!window._r123CleanViewEscBound) {
+      window._r123CleanViewEscBound = true;
+      window.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape') {
+          const c = document.getElementById('viewer-container');
+          if (c && c.classList.contains('viewer-clean-fullview')) {
+            window.exitRectilinearCleanView(c);
+          }
+        }
+      });
+    }
+
     window.requestViewerLandscape = async function(containerElement, triggerLabel = 'VIEWER', triggerEvent = null) {
       const helper = window.setupWizard?.guidedCaptureController?.riDiagnosticHelper || window.riDiagnosticHelper;
       const trustedActivation = Boolean(triggerEvent && triggerEvent.isTrusted);
+      const target = containerElement || document.getElementById('viewer-container') || document.documentElement;
+      const isRectilinearMode = Boolean(
+        target && target.id === 'viewer-container' &&
+        (target.classList.contains('rectilinear-wide-mode') || window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE')
+      );
       const outcome = {
         trigger: triggerLabel,
         trustedActivation,
@@ -18043,12 +18379,24 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
         orientationLockResult: 'UNSUPPORTED',
         orientationLockError: null,
         fallbackMode: 'NONE',
+        cleanFullViewActive: false,
         timestamp: Date.now()
       };
       if (helper && typeof helper.recordMilestone === 'function') {
         helper.recordMilestone('LANDSCAPE_REQUESTED', { trigger: triggerLabel, trustedActivation, w: window.innerWidth, h: window.innerHeight });
       }
-      const target = containerElement || document.getElementById('viewer-container') || document.documentElement;
+      // For rectilinear wide booth photos, immediately engage edge-to-edge Clean Full-View Mode
+      if (isRectilinearMode) {
+        if (target.classList.contains('viewer-clean-fullview')) {
+          window.exitRectilinearCleanView(target);
+          outcome.cleanFullViewActive = false;
+          outcome.fallbackMode = 'EXITED_CLEAN_FULLVIEW';
+          window.__VIEWER_LANDSCAPE_STATE__ = outcome;
+          return outcome;
+        }
+        window.enterRectilinearCleanView(target);
+        outcome.cleanFullViewActive = true;
+      }
       if (!document.fullscreenElement && target.requestFullscreen) {
         try {
           await target.requestFullscreen();
@@ -18077,13 +18425,16 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
           }
         }
       }
-      // Always apply intentional usable CSS contained landscape fallback when lock/fullscreen is unavailable or rejected
+      // Always apply intentional usable CSS contained landscape / Clean Full-View fallback when lock/fullscreen is unavailable or rejected
       if (outcome.fullscreenResult !== 'ENTERED' || outcome.orientationLockResult !== 'LOCKED') {
-        outcome.fallbackMode = 'CSS_LANDSCAPE_CONTAINED';
+        outcome.fallbackMode = isRectilinearMode ? 'CSS_CLEAN_FULLVIEW' : 'CSS_LANDSCAPE_CONTAINED';
         if (target && target.dataset) {
-          target.dataset.landscapeFallback = 'CSS_LANDSCAPE_CONTAINED';
+          target.dataset.landscapeFallback = outcome.fallbackMode;
         }
         try { window.scrollTo(0, 0); } catch (e) {}
+      }
+      if (isRectilinearMode && typeof updateRectilinearCameraTransform === 'function') {
+        updateRectilinearCameraTransform();
       }
       const activeViewer = window.activeSpatialBoothRenderer || window.setupWizard?.step7Viewer;
       if (activeViewer && typeof activeViewer.handleResize === 'function') {
@@ -18175,11 +18526,18 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
       const checkOrientation = () => {
         const isLandscape = window.innerWidth > window.innerHeight;
         if (promptEl) promptEl.style.display = isLandscape ? 'none' : 'flex';
-        if (isLandscape && (isMobile || window.innerHeight <= 520)) {
+        if (container.classList.contains('viewer-clean-fullview')) {
+          container.style.minHeight = '0';
+          container.style.maxHeight = '100dvh';
+          container.style.height = '100dvh';
+          container.style.width = '100vw';
+          container.style.margin = '0';
+        } else if (isLandscape && (isMobile || window.innerHeight <= 520)) {
+          const aspectVar = container.style.getPropertyValue('--rectilinear-aspect') || '1.7778';
           container.style.minHeight = 'unset';
-          container.style.maxHeight = 'calc(100vh - 82px)';
+          container.style.maxHeight = 'calc(100dvh - 50px)';
           container.style.height = 'auto';
-          container.style.width = 'min(100%, calc((100vh - 82px) * 16 / 9))';
+          container.style.width = `min(100%, calc((100dvh - 50px) * ${aspectVar}))`;
           container.style.margin = '0 auto';
           const studioEl = document.getElementById('freeStudioSection');
           if (studioEl && window.getComputedStyle(studioEl).display !== 'none') {
@@ -18191,6 +18549,9 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
           container.style.height = 'auto';
           container.style.width = '100%';
           container.style.margin = '0 auto';
+        }
+        if (window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE' && typeof updateRectilinearCameraTransform === 'function') {
+          updateRectilinearCameraTransform();
         }
         const activeV = viewerInstance || (container.id === 'viewer-container' ? window.activeSpatialBoothRenderer : window.setupWizard?.step7Viewer);
         if (activeV && typeof activeV.handleResize === 'function') {
