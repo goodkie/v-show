@@ -1,0 +1,379 @@
+{
+  "verifiedAt": "2026-12-26T00:55:53.505Z",
+  "previewOrigin": "https://3d2r-dark-minimal-flow-preview-production.up.railway.app",
+  "previewGitCommit": "3def06be9750c0abddfd5731fbe03d8be8f727e8",
+  "productionGitCommitFrozen": "ab7c13f62aee54ab6f55dd4ffae08857db695949",
+  "uatAccountEntitlement": "FREE BOOTH",
+  "uatAccountIsInternalQa": false,
+  "projectAId": "prj-free-09f8ea93",
+  "commercialTokensCharged": 0,
+  "includedInFreeBooth": true,
+  "endToEndRequestLatencyMs": 17694,
+  "pipelineReport": {
+    "status": "COMPLETED_CLEAN",
+    "versionId": "bver-free-1798246429055-f321c5",
+    "original": {
+      "url": "/uploads/capture-1798246428681-648043331.jpg",
+      "width": 1344,
+      "height": 756,
+      "aspectRatio": 1.7778,
+      "bytes": 644314,
+      "sha256": "0bcb081c522c84cd7623aaa4a22836020544cf42a17d0bf84cffcd0e985eb90a",
+      "qualityTier": "MEDIUM",
+      "isLowResolution": false,
+      "isBlurry": false
+    },
+    "master": {
+      "url": "/uploads/booth_free_master_prj-free-09f8ea93_1798246429055_f321c5_master.jpg",
+      "filename": "booth_free_master_prj-free-09f8ea93_1798246429055_f321c5_master.jpg",
+      "width": 4096,
+      "height": 2240,
+      "bytes": 1520134,
+      "sha256": "d28b781d37b1cb0b6ab8ca41c1e8705591060e2c05a7ae7064ec20e8b5b069a5"
+    },
+    "derivatives": {
+      "master": {
+        "url": "/uploads/booth_free_master_prj-free-09f8ea93_1798246429055_f321c5_master.jpg",
+        "filename": "booth_free_master_prj-free-09f8ea93_1798246429055_f321c5_master.jpg",
+        "width": 4096,
+        "height": 2240,
+        "bytes": 1520134,
+        "sha256": "d28b781d37b1cb0b6ab8ca41c1e8705591060e2c05a7ae7064ec20e8b5b069a5"
+      },
+      "desktop4k": {
+        "url": "/uploads/booth_free_master_prj-free-09f8ea93_1798246429055_f321c5_4k.jpg",
+        "filename": "booth_free_master_prj-free-09f8ea93_1798246429055_f321c5_4k.jpg",
+        "width": 3840,
+        "height": 2100,
+        "bytes": 1137076,
+        "sha256": "3f7db61cab214c87f93c44b3be2e50e3e1f6b015f202b8f112000b15580c5fbb"
+      },
+      "standard2k": {
+        "url": "/uploads/booth_free_master_prj-free-09f8ea93_1798246429055_f321c5_2k.jpg",
+        "filename": "booth_free_master_prj-free-09f8ea93_1798246429055_f321c5_2k.jpg",
+        "width": 2560,
+        "height": 1400,
+        "bytes": 556907,
+        "sha256": "65052d4033ca94f519344b24a1aaefd2c939073ab53535ecd6636bf98cfabca7"
+      },
+      "mobile1080p": {
+        "url": "/uploads/booth_free_master_prj-free-09f8ea93_1798246429055_f321c5_1080p.jpg",
+        "filename": "booth_free_master_prj-free-09f8ea93_1798246429055_f321c5_1080p.jpg",
+        "width": 1920,
+        "height": 1050,
+        "bytes": 333447,
+        "sha256": "2907102695a5b98e588d76daf28d20b0ed1d732d64d3e009123af99495331527"
+      }
+    },
+    "peopleRemoval": {
+      "requested": true,
+      "providerConfigured": true,
+      "provider": "LOCAL_ONNX",
+      "modelsUsed": [
+        "onnxmodelzoo/MaskRCNN-10 (Apache-2.0)",
+        "Carve/LaMa-ONNX lama_fp32 (Apache-2.0)"
+      ],
+      "initialDetectedCount": 8,
+      "preservedMediaCount": 1,
+      "removedCount": 8,
+      "remainingCount": 0,
+      "verificationPassed": true,
+      "refinementPasses": 1,
+      "status": "PEOPLE_REMOVED_VERIFIED",
+      "error": null,
+      "maskCoveragePercent": 11.23,
+      "maskUrl": "/uploads/booth_free_master_prj-free-09f8ea93_1798246429055_f321c5_mask.png",
+      "overlayUrl": "/uploads/booth_free_master_prj-free-09f8ea93_1798246429055_f321c5_overlay.jpg"
+    },
+    "superResolution": {
+      "requested": true,
+      "executed": true,
+      "provider": "LOCAL_ONNX",
+      "model": "CoderViking/realesr-general-x4v3-onnx (BSD-3-Clause)",
+      "scaleFactor": 4,
+      "nativeOutputDimensions": {
+        "width": 5376,
+        "height": 3024
+      },
+      "latencyMs": 4228,
+      "skippedReason": null
+    },
+    "geometryCorrection": {
+      "applied": true,
+      "tiltDeg": 1.211,
+      "supportingLines": 33,
+      "origW": 1344,
+      "origH": 756,
+      "cropX": 9,
+      "cropY": 15,
+      "cropW": 1326,
+      "cropH": 725,
+      "affine2x3": [
+        [
+          0.99977664,
+          0.02113436,
+          -16.83869448
+        ],
+        [
+          -0.02113436,
+          0.99977664,
+          -0.71327924
+        ]
+      ]
+    },
+    "colorCorrection": {
+      "wbGainsBGR": [
+        1.0222,
+        1.0003,
+        0.9795
+      ],
+      "denoiseStrength": 0,
+      "exposureGamma": 1,
+      "claheBlend": 0.24,
+      "unsharpAmount": 0.22
+    },
+    "sharpnessBefore": 374.53,
+    "sharpnessAfter": 808.41,
+    "qualityWarnings": [],
+    "stages": [
+      {
+        "stage": "SOURCE_FORENSICS",
+        "status": "COMPLETED",
+        "width": 1344,
+        "height": 756,
+        "sharpness": 442.84,
+        "noiseFloorSigma": 0.627,
+        "qualityTier": "MEDIUM"
+      },
+      {
+        "stage": "PERSON_DETECTION_AND_SEGMENTATION",
+        "status": "COMPLETED",
+        "model": "onnxmodelzoo/MaskRCNN-10 (Apache-2.0)",
+        "bystandersDetected": 8,
+        "carriedItemsDetected": 2,
+        "preservedMediaPeople": 1,
+        "latencyMs": 725
+      },
+      {
+        "stage": "BYSTANDER_INPAINTING",
+        "status": "COMPLETED",
+        "model": "Carve/LaMa-ONNX lama_fp32 (Apache-2.0)",
+        "clusters": 2,
+        "coveragePercent": 11.23,
+        "latencyMs": 2963
+      },
+      {
+        "stage": "POST_REMOVAL_VERIFICATION",
+        "status": "RESIDUAL_DETECTED",
+        "remainingBystanders": 1,
+        "latencyMs": 675
+      },
+      {
+        "stage": "REFINEMENT_PASS_VERIFICATION",
+        "status": "PASSED",
+        "model": "Carve/LaMa-ONNX lama_fp32 (Apache-2.0)",
+        "remainingBystanders": 0,
+        "latencyMs": 2212
+      },
+      {
+        "stage": "NEURAL_SUPER_RESOLUTION",
+        "status": "COMPLETED",
+        "model": "CoderViking/realesr-general-x4v3-onnx (BSD-3-Clause)",
+        "scale": 4,
+        "latencyMs": 4228
+      },
+      {
+        "stage": "OPENCV_MASTERING_AND_DERIVATIVES",
+        "status": "COMPLETED",
+        "masterDimensions": {
+          "width": 4096,
+          "height": 2240
+        },
+        "geometryApplied": true,
+        "tiltDeg": 1.211,
+        "sharpnessBefore": 374.53,
+        "sharpnessAfter": 808.41
+      }
+    ]
+  },
+  "pinPreservationAndRevert": {
+    "seededPinOriginalUv": {
+      "u": 0.515,
+      "v": 0.585
+    },
+    "pinAfterClean": {
+      "u": 0.5162,
+      "v": 0.5887,
+      "originalU": 0.515,
+      "originalV": 0.585
+    },
+    "pinAfterRevert": {
+      "u": 0.515,
+      "v": 0.585
+    },
+    "revertRestoredExactOriginalUrl": true,
+    "selectVersionRestoredCleanedMaster": true
+  },
+  "edgeFailureAndQualityChecks": {
+    "aiUnavailableStatus": "PROVIDER_UNAVAILABLE",
+    "aiUnavailableTokensCharged": 0,
+    "lowResDetected": true,
+    "lowResMasterWidthHonest": 480,
+    "qualityWarningsEmitted": [
+      "Source resolution (480x270) is below recommended 1200px+ commercial minimum; output sharpness is bounded by original capture detail.",
+      "AI bystander removal provider is currently unavailable. Original photo preserved with local lighting/geometry optimization; retry when provider is available."
+    ],
+    "oneClickReprocessFromRetainedOriginal": true
+  },
+  "securityBoundaryChecks": {
+    "unauthMasterGet": 401,
+    "unauth4kGet": 401,
+    "unauthOrigGet": 401,
+    "crossTenantMasterGet": 403,
+    "crossTenant4kGet": 403,
+    "crossTenantReprocess": 403,
+    "crossTenantRevert": 403,
+    "ownerMasterGet": 200,
+    "owner4kGet": 200,
+    "pano360Protection": {
+      "panoProjId": "prj-free-8de565b9",
+      "stitchedPanoramaUrl": "/uploads/cand-panorama-1798246455442_native.jpg",
+      "width": 3368,
+      "height": 1087,
+      "freeBoothReprocessGuardStatus": 409,
+      "freeBoothReprocessGuardCode": "PANORAMIC_360_PROTECTED",
+      "unauthUploadStatus": 401,
+      "crossTenantUploadStatus": 403,
+      "ownerUploadStatus": 200
+    }
+  },
+  "browserLiveVerification": {
+    "portalUiSignInVerified": true,
+    "desktopWide": {
+      "href": "https://3d2r-dark-minimal-flow-preview-production.up.railway.app/?projectId=prj-free-09f8ea93",
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-09f8ea93_1798246429055_f321c5_4k.jpg",
+        "decodedWidth": 3840,
+        "decodedHeight": 2100,
+        "planeW": 182.86,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 966,
+        "viewportHeight": 528,
+        "viewportAspect": 1.829,
+        "sourceAspect": 1.829,
+        "maxTextureSize": 8192,
+        "pixelRatio": 1
+      },
+      "resPill": "3840×2100 · 4K CLEANED MASTER",
+      "riHudPresent": false,
+      "qualityBarVisible": true,
+      "qualityBadgeText": "4096×2240 · 8 Bystander(s) Removed",
+      "containerRect": {
+        "w": 966,
+        "h": 528,
+        "aspect": 1.829
+      },
+      "overflowX": false,
+      "pins": [
+        {
+          "text": "EXHIBIT ITEM\nAXIS-7 COBOT",
+          "left": "498.684px",
+          "top": "311.095px",
+          "visible": true
+        },
+        {
+          "text": "EXHIBIT ITEM\nReception Desk",
+          "left": "273.207px",
+          "top": "321.419px",
+          "visible": true
+        },
+        {
+          "text": "UNCONFIGURED\nADD PRODUCT 3",
+          "left": "700.248px",
+          "top": "326.184px",
+          "visible": true
+        }
+      ]
+    },
+    "zoomToggleVerified": {
+      "zoomed": 1.65,
+      "resetTo": 1
+    },
+    "mobileLandscape": {
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-09f8ea93_1798246429055_f321c5_4k.jpg",
+        "decodedWidth": 3840,
+        "decodedHeight": 2100,
+        "planeW": 182.86,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 466,
+        "viewportHeight": 255,
+        "viewportAspect": 1.829,
+        "sourceAspect": 1.829,
+        "maxTextureSize": 8192,
+        "pixelRatio": 1
+      },
+      "rect": {
+        "w": 466,
+        "h": 255,
+        "left": 168,
+        "top": 45,
+        "right": 633,
+        "bottom": 299
+      },
+      "vw": 801,
+      "vh": 344,
+      "overflowX": false,
+      "riHudPresent": false
+    },
+    "mobilePortraitAfterReload": {
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-09f8ea93_1798246429055_f321c5_1080p.jpg",
+        "decodedWidth": 1920,
+        "decodedHeight": 1050,
+        "planeW": 182.86,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 328,
+        "viewportHeight": 185,
+        "viewportAspect": 1.778,
+        "sourceAspect": 1.829,
+        "maxTextureSize": 8192,
+        "pixelRatio": 2
+      },
+      "activeBgUrl": "/uploads/booth_free_master_prj-free-09f8ea93_1798246429055_f321c5_4k.jpg",
+      "activeBgVersionId": "bver-free-1798246429055-f321c5",
+      "rect": {
+        "w": 328,
+        "h": 185
+      },
+      "overflowX": false,
+      "riHudPresent": false
+    },
+    "screenshots": {
+      "beforeAfterCrops": "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/free_booth_before_after_fullres_crops.jpg",
+      "desktopWide": "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/free_booth_live_desktop_wide.png",
+      "mobileLandscape": "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/free_booth_live_mobile_landscape.png",
+      "mobilePortrait": "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/free_booth_live_mobile_portrait.png"
+    }
+  },
+  "cropComparisonMeta": {
+    "origW": 1344,
+    "origH": 756,
+    "masterW": 4096,
+    "masterH": 2240,
+    "gridW": 1920,
+    "gridH": 1245
+  }
+}
