@@ -11823,6 +11823,10 @@
       const radarLoc = document.getElementById('radar-loc-txt');
       if (radarLoc) radarLoc.textContent = (vp.name || 'VIEWPOINT').toUpperCase();
 
+      if (window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE') {
+        if (typeof resetPanZoom === 'function') resetPanZoom();
+        return;
+      }
       if (typeof vp.yaw === 'number') {
         const phi = typeof vp.pitch === 'number' ? (Math.PI / 2 - vp.pitch) : Math.PI / 2;
         const theta = vp.yaw;
@@ -11982,7 +11986,9 @@
             function studioAnimate(time) {
       if (window.studioAnimateStopped) return;
       window.studioAnimateId = requestAnimationFrame(studioAnimate);
-      if (controls) controls.update();
+      if (controls && controls.enabled && window.__PHOTO_VIEWER_PROJECTION_MODE__ !== 'RECTILINEAR_WIDE') {
+        controls.update();
+      }
       updateHotspots();
       drawRadar();
 
