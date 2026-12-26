@@ -1092,6 +1092,17 @@
       display: flex; align-items: center; gap: 5px;
       backdrop-filter: blur(4px); touch-action: manipulation;
     }
+    @media (min-width: 900px) {
+      #viewer-container.rectilinear-wide-mode .viewer-landscape-btn {
+        display: none !important;
+      }
+      #viewer-container.rectilinear-wide-mode .viewer-pins-toggle-btn {
+        top: auto !important;
+        bottom: 10px !important;
+        left: 12px !important;
+        right: auto !important;
+      }
+    }
     @media (max-width: 520px) {
       #viewer-container.rectilinear-wide-mode .player-tag {
         display: none !important;
@@ -1142,18 +1153,19 @@
     }
     #cleanViewControlsBar {
       position: fixed;
-      top: max(8px, env(safe-area-inset-top, 8px));
+      top: auto;
+      bottom: max(6px, env(safe-area-inset-bottom, 6px));
       right: max(8px, env(safe-area-inset-right, 8px));
       z-index: 9600;
       display: none;
       align-items: center;
-      gap: 6px;
-      background: rgba(2, 6, 23, 0.84);
-      border: 1px solid rgba(56, 189, 248, 0.45);
+      gap: 4px;
+      background: rgba(2, 6, 23, 0.80);
+      border: 1px solid rgba(56, 189, 248, 0.42);
       border-radius: 999px;
-      padding: 4px 6px;
+      padding: 3px 5px;
       backdrop-filter: blur(10px);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
     }
     #viewer-container.viewer-clean-fullview #cleanViewControlsBar {
       display: flex !important;
@@ -1163,8 +1175,8 @@
       border: 1px solid rgba(148, 163, 184, 0.35);
       color: #f8fafc;
       border-radius: 999px;
-      padding: 4px 9px;
-      font-size: 11px;
+      padding: 3px 8px;
+      font-size: 10.5px;
       font-weight: 700;
       cursor: pointer;
       display: inline-flex;
@@ -18541,7 +18553,7 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
           container.style.margin = '0 auto';
           const studioEl = document.getElementById('freeStudioSection');
           if (studioEl && window.getComputedStyle(studioEl).display !== 'none') {
-            try { window.scrollTo(0, 0); } catch (e) {}
+            try { container.scrollIntoView({ behavior: 'instant', block: 'center' }); } catch (e) {}
           }
         } else {
           container.style.minHeight = 'unset';
