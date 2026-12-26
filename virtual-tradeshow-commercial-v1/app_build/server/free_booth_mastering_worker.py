@@ -87,7 +87,7 @@ LOCAL_ONNX_MODELS = {
 # Exact 1-indexed 80-class COCO mapping for ONNX Model Zoo MaskRCNN-10
 COCO_80_NAMES = {
     1: "person", 25: "backpack", 26: "umbrella", 27: "handbag", 28: "tie", 29: "suitcase",
-    57: "chair", 63: "tv", 64: "laptop", 68: "cell_phone", 74: "book",
+    57: "chair", 59: "potted_plant", 61: "dining_table", 63: "tv", 64: "laptop", 68: "cell_phone", 74: "book",
 }
 
 
@@ -1038,7 +1038,7 @@ def _classify_maskrcnn_detections(dets, img_w: int, img_h: int, preserve_boxes, 
         elif d["label_id"] in (25, 27, 29) and d["confidence"] >= 0.30:
             if 0.00025 <= area_ratio <= 0.14:
                 carried_cands.append(d)
-        elif d["label_id"] == 74 and d["confidence"] >= 0.22:
+        elif d["label_id"] in (68, 74) and d["confidence"] >= 0.22:
             if 0.00015 <= area_ratio <= 0.04:
                 carried_cands.append(d)
 
@@ -1115,35 +1115,229 @@ def _expand_dark_bag_base(img_bgr: np.ndarray, bag_mask: np.ndarray, bx1: int, b
     return out
 
 
-def _build_floor_masks(img_bgr: np.ndarray, person_mask: np.ndarray, t: dict):
-    """Return (contact_shadow_mask, glossy_reflection_mask) cleanly decoupled for floor-first + body-second inpainting."""
+def _make_no_downward_kernel(dil_px: int):
+    """Asymmetric elliptical dilation kernel: expands UP, LEFT, RIGHT by dil_px and 0px DOWNWARD."""
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_px * 2 + 1, dil_px * 2 + 1))
+    k[:dil_px, :] = 0
+    return k
+
+
+def _is_occluded_behind_foreground_fixture(img_bgr: np.ndarray, person_mask: np.ndarray, t: dict) -> bool:
+    """Detect bystanders standing/seated behind a foreground cabinet, reception counter, display table, or product."""
+    h, w = img_bgr.shape[:2]
+    bx1, by1, bx2, by2 = t["ibox"]
+    bw, bh = max(1, bx2 - bx1), max(1, by2 - by1)
+    aspect = bh / float(bw)
+    if aspect < 1.85:
+        return True
+    if by2 < h - 14:
+        p_bot = person_mask[max(0, by2 - max(10, int(bh * 0.08))):by2, bx1:bx2]
+        below = img_bgr[by2:min(h, by2 + 16), bx1:bx2]
+        above_roi = img_bgr[max(0, by2 - max(10, int(bh * 0.08))):by2, bx1:bx2]
+        if np.count_nonzero(p_bot) > 20 and below.size > 0:
+            below_g = cv2.cvtColor(below, cv2.COLOR_BGR2GRAY).astype(np.float32)
+            above_g = cv2.cvtColor(above_roi, cv2.COLOR_BGR2GRAY).astype(np.float32)
+            p80_below = float(np.percentile(below_g, 80))
+            med_person = float(np.median(above_g[p_bot > 127]))
+            edge_band = cv2.cvtColor(img_bgr[max(0, by2 - 6):min(h, by2 + 12), bx1:bx2], cv2.COLOR_BGR2GRAY)
+            gy = np.abs(cv2.Sobel(edge_band, cv2.CV_32F, 0, 1, ksize=3))
+            horiz_edge = float(np.percentile(gy, 90)) if gy.size > 0 else 0.0
+            if p80_below >= 168.0 and (p80_below - med_person) >= 58.0 and horiz_edge >= 85.0:
+                return True
+    return False
+
+
+def _expand_gripping_hand_around_held_item(
+    img_bgr: np.ndarray, item_mask: np.ndarray, bx1: int, by1: int, bx2: int, by2: int, fg_protect: np.ndarray
+):
+    """For carried phones/tablets/books (COCO 68, 74), include directly-touching gripping fingers without touching desks/plants."""
+    h, w = img_bgr.shape[:2]
+    bw, bh = max(1, bx2 - bx1), max(1, by2 - by1)
+    pad_x = max(24, int(bw * 0.55))
+    pad_up = max(12, int(bh * 0.25))
+    rx1, rx2 = max(0, bx1 - pad_x), min(w, bx2 + pad_x)
+    ry1, ry2 = max(0, by1 - pad_up), min(h, by2 + 3)
+    if ry2 <= ry1 or rx2 <= rx1:
+        return item_mask
+    roi = img_bgr[ry1:ry2, rx1:rx2]
+    ycrcb = cv2.cvtColor(roi, cv2.COLOR_BGR2YCrCb)
+    y_c, cr_c, cb_c = ycrcb[:, :, 0], ycrcb[:, :, 1], ycrcb[:, :, 2]
+    skin = ((y_c >= 55) & (cr_c >= 133) & (cr_c <= 176) & (cb_c >= 75) & (cb_c <= 128)).astype(np.uint8) * 255
+    skin = cv2.bitwise_and(skin, cv2.bitwise_not(fg_protect[ry1:ry2, rx1:rx2]))
+    skin = cv2.morphologyEx(skin, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    seed = cv2.dilate(item_mask[ry1:ry2, rx1:rx2], cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)), iterations=1)
+    num_l, labels, stats, _ = cv2.connectedComponentsWithStats(skin, connectivity=8)
+    keep = np.zeros_like(skin)
+    for i in range(1, num_l):
+        area = stats[i, cv2.CC_STAT_AREA]
+        if area < 14 or area > int(bw * bh * 1.4):
+            continue
+        comp = labels == i
+        if np.any(comp & (seed > 0)):
+            keep[comp] = 255
+    out = item_mask.copy()
+    if np.count_nonzero(keep) > 0:
+        keep_d = cv2.dilate(keep, _make_no_downward_kernel(4), iterations=1)
+        out[ry1:ry2, rx1:rx2] = np.maximum(out[ry1:ry2, rx1:rx2], keep_d)
+    return out
+
+
+def _segment_foreground_objects_touching_people(
+    dec_sess, emb, img_bgr: np.ndarray, targets, sam_masks, all_dets
+):
+    """
+    Precision Foreground Product & Fixture Shield:
+    - Protects confirmed foreground booth products/plants/laptops/tables (COCO 59, 61, 63, 64) near people
+      AND bright/structured foreground cabinets, cobot arms, and reception counters directly in front of occluded bystanders.
+    - Strictly excludes ALL raw person + carried-item silhouettes (+2px safety) so bystander coats/bags/trousers are never left behind.
+    - Rejects dark aisle floors so glossy reflection cleanup on NOVA/aisles works cleanly.
+    """
+    h, w = img_bgr.shape[:2]
+    scale = 1024.0 / float(max(h, w))
+    fg_protect = np.zeros((h, w), dtype=np.uint8)
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+
+    raw_targets_union = np.zeros((h, w), dtype=np.uint8)
+    for sm in sam_masks:
+        raw_targets_union = cv2.bitwise_or(raw_targets_union, (sm > 127).astype(np.uint8) * 255)
+    raw_targets_plus2 = cv2.dilate(raw_targets_union, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)), iterations=1)
+
+    protect_coco_ids = {59, 61, 63, 64}
+    for d in all_dets:
+        if d["label_id"] in protect_coco_ids and d["confidence"] >= 0.35:
+            bx1, by1, bx2, by2 = d["ibox"]
+            near_p = any(
+                box_iou((bx1 - 24, by1 - 24, bx2 + 24, by2 + 24), (t["x1"], t["y1"], t["x2"], t["y2"])) > 0.001
+                for t in targets if t["label_id"] == 1
+            )
+            if not near_p:
+                continue
+            pts = [[d["x1"] * scale, d["y1"] * scale], [d["x2"] * scale, d["y2"] * scale]]
+            lbls = [2.0, 3.0]
+            prob = d["mask_prob"]
+            if prob.size > 0 and float(prob.max()) >= 0.5:
+                py, px = np.unravel_index(int(np.argmax(prob)), prob.shape)
+                pts.append([(bx1 + px) * scale, (by1 + py) * scale])
+                lbls.append(1.0)
+            m_res, iou_p, _ = dec_sess.run(None, {
+                "image_embeddings": emb,
+                "point_coords": np.array([pts], dtype=np.float32),
+                "point_labels": np.array([lbls], dtype=np.float32),
+                "mask_input": np.zeros((1, 1, 256, 256), dtype=np.float32),
+                "has_mask_input": np.array([0.0], dtype=np.float32),
+                "orig_im_size": np.array([float(h), float(w)], dtype=np.float32),
+            })
+            ms = m_res[0, int(np.argmax(iou_p[0]))] if (m_res.ndim == 4 and m_res.shape[1] > 1) else m_res[0, 0]
+            obj_m = (ms > 0.0).astype(np.uint8) * 255
+            clipped = np.zeros((h, w), dtype=np.uint8)
+            clipped[max(0, by1 - 4):min(h, by2 + 4), max(0, bx1 - 4):min(w, bx2 + 4)] = obj_m[max(0, by1 - 4):min(h, by2 + 4), max(0, bx1 - 4):min(w, bx2 + 4)]
+            clipped = cv2.bitwise_and(clipped, cv2.bitwise_not(raw_targets_union))
+            fg_protect = cv2.bitwise_or(fg_protect, clipped)
+
+    for t, sm in zip(targets, sam_masks):
+        if t["label_id"] != 1:
+            continue
+        bx1, by1, bx2, by2 = t["ibox"]
+        bw, bh = max(1, bx2 - bx1), max(1, by2 - by1)
+        ys_m, xs_m = np.where(sm > 127)
+        if len(xs_m) < 40:
+            continue
+        p_med_l = float(np.median(gray[sm > 127]))
+        neg_x = float(np.median(xs_m))
+        neg_y = float(np.percentile(ys_m, 45))
+        is_occ = _is_occluded_behind_foreground_fixture(img_bgr, sm, t)
+
+        probe_pts = []
+        for frac in (0.18, 0.50, 0.82):
+            px_col = int(round(bx1 + bw * frac))
+            col_ys = ys_m[np.abs(xs_m - px_col) <= max(3, int(bw * 0.08))]
+            if len(col_ys) == 0:
+                continue
+            bot_y = int(col_ys.max())
+            py_probe = min(h - 3, bot_y + 8)
+            if py_probe <= bot_y + 2:
+                continue
+            patch_l = float(np.median(gray[max(0, py_probe - 2):min(h, py_probe + 3), max(0, px_col - 2):min(w, px_col + 3)]))
+            if (is_occ and patch_l >= 134.0) or (patch_l >= 178.0 and (patch_l - p_med_l) >= 65.0):
+                probe_pts.append((px_col, py_probe))
+
+        for (px, py) in probe_pts:
+            if fg_protect[py, px] > 0:
+                continue
+            pts = [[px * scale, py * scale], [neg_x * scale, neg_y * scale], [neg_x * scale, float(np.percentile(ys_m, 20)) * scale]]
+            lbls = [1.0, 0.0, 0.0]
+            m_res, iou_p, _ = dec_sess.run(None, {
+                "image_embeddings": emb,
+                "point_coords": np.array([pts], dtype=np.float32),
+                "point_labels": np.array([lbls], dtype=np.float32),
+                "mask_input": np.zeros((1, 1, 256, 256), dtype=np.float32),
+                "has_mask_input": np.array([0.0], dtype=np.float32),
+                "orig_im_size": np.array([float(h), float(w)], dtype=np.float32),
+            })
+            ms = m_res[0, int(np.argmax(iou_p[0]))] if (m_res.ndim == 4 and m_res.shape[1] > 1) else m_res[0, 0]
+            obj_m = (ms > 0.0).astype(np.uint8) * 255
+            obj_area = float(np.count_nonzero(obj_m)) / float(w * h)
+            if obj_area <= 0.0002 or obj_area > 0.25:
+                continue
+            obj_mean_l = float(np.mean(gray[obj_m > 127]))
+            overlap_target = float(np.count_nonzero(cv2.bitwise_and(obj_m, raw_targets_union))) / float(max(1, np.count_nonzero(sm)))
+            min_obj_l = 122.0 if is_occ else 145.0
+            if obj_mean_l >= min_obj_l and overlap_target <= 0.22:
+                obj_clean = cv2.bitwise_and(obj_m, cv2.bitwise_not(raw_targets_plus2))
+                fg_protect = cv2.bitwise_or(fg_protect, obj_clean)
+
+    return fg_protect
+
+
+def _build_floor_masks(img_bgr: np.ndarray, person_mask: np.ndarray, t: dict, fg_protect: np.ndarray = None):
+    """
+    Return (contact_shadow_mask, glossy_reflection_mask, shoe_band_mask) cleanly decoupled for floor-first + body-second inpainting.
+    NEVER places a floor contact ellipse beneath waist-up / behind-counter / behind-product occluded bystanders!
+    """
     h, w = img_bgr.shape[:2]
     bx1, by1, bx2, by2 = t["ibox"]
     bw, bh = max(1, bx2 - bx1), max(1, by2 - by1)
     contact = np.zeros((h, w), dtype=np.uint8)
     refl = np.zeros((h, w), dtype=np.uint8)
-    if by2 < int(h * 0.48):
-        return contact, refl
+    shoe_band = np.zeros((h, w), dtype=np.uint8)
+    if by2 < int(h * 0.52) or _is_occluded_behind_foreground_fixture(img_bgr, person_mask, t):
+        return contact, refl, shoe_band
 
-    foot_band = person_mask[max(0, by2 - max(12, int(bh * 0.10))):min(h, by2 + 4), max(0, bx1):min(w, bx2)]
+    foot_band = person_mask[max(0, by2 - max(18, int(bh * 0.16))):min(h, by2 + 4), max(0, bx1):min(w, bx2)]
     f_xs = np.where(foot_band > 127)[1]
     if len(f_xs) > 10:
-        fx1_s = bx1 + int(np.percentile(f_xs, 3))
-        fx2_s = bx1 + int(np.percentile(f_xs, 97))
+        fx1_s = bx1 + int(np.percentile(f_xs, 1))
+        fx2_s = bx1 + int(np.percentile(f_xs, 99))
     else:
-        fx1_s, fx2_s = bx1 + int(bw * 0.10), bx2 - int(bw * 0.10)
-    sh_h = max(10, min(int(h * 0.048), int(bh * 0.10)))
-    fcx = (fx1_s + fx2_s) // 2
-    frx = max(12, int((fx2_s - fx1_s) * 0.60))
-    cv2.ellipse(contact, (fcx, min(h - 1, by2 + sh_h // 3)), (frx, max(6, sh_h // 2)), 0, 0, 360, 255, -1)
+        fx1_s, fx2_s = bx1 + int(bw * 0.06), bx2 - int(bw * 0.06)
 
-    # Glossy exhibition floor reflection detection for foreground standing bystanders (bh >= 22% of frame height)
-    if bh >= int(h * 0.22) and by2 < h - 8:
-        refl_depth = min(h - by2, max(28, min(int(h * 0.14), int(bh * 0.25))))
-        ry1 = max(0, by2 - 2)
+    sh_h = max(16, min(int(h * 0.062), int(bh * 0.14)))
+    fcx = (fx1_s + fx2_s) // 2
+    frx = max(18, int((fx2_s - fx1_s) * 0.78))
+    fry = max(12, int(sh_h * 0.72))
+    cv2.ellipse(contact, (fcx, min(h - 1, by2 + max(2, sh_h // 6))), (frx, fry), 0, 0, 360, 255, -1)
+    if fg_protect is not None:
+        contact = cv2.bitwise_and(contact, cv2.bitwise_not(fg_protect))
+
+    fy_up = max(0, by2 - max(28, int(bh * 0.22)))
+    fy_dn = min(h, by2 + sh_h)
+    fx_l = max(0, fx1_s - 18)
+    fx_r = min(w, fx2_s + 18)
+    shoe_band[fy_up:fy_dn, fx_l:fx_r] = np.maximum(person_mask[fy_up:fy_dn, fx_l:fx_r], contact[fy_up:fy_dn, fx_l:fx_r])
+    shoe_band[fy_up:fy_dn, fx_l:fx_r] = cv2.morphologyEx(
+        shoe_band[fy_up:fy_dn, fx_l:fx_r], cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (27, 27))
+    )
+    if fg_protect is not None:
+        shoe_band = cv2.bitwise_and(shoe_band, cv2.bitwise_not(fg_protect))
+
+    # Glossy exhibition floor reflection detection for foreground standing bystanders (bh >= 24% of frame height)
+    if bh >= int(h * 0.24) and by2 < h - 8:
+        refl_depth = min(h - by2, max(36, min(int(h * 0.16), int(bh * 0.28))))
+        ry1 = max(0, by2 - 14)
         ry2 = min(h, by2 + refl_depth)
-        rx1 = max(0, fx1_s - max(10, int(bw * 0.18)))
-        rx2 = min(w, fx2_s + max(10, int(bw * 0.18)))
+        rx1 = max(0, fx1_s - max(18, int(bw * 0.25)))
+        rx2 = min(w, fx2_s + max(18, int(bw * 0.25)))
         left_x1, left_x2 = max(0, rx1 - max(28, int(bw * 0.50))), max(0, rx1 - 6)
         right_x1, right_x2 = min(w, rx2 + 6), min(w, rx2 + max(28, int(bw * 0.50)))
         ref_samples = []
@@ -1154,23 +1348,33 @@ def _build_floor_masks(img_bgr: np.ndarray, person_mask: np.ndarray, t: dict):
         if ref_samples and (ry2 - ry1) >= 10 and (rx2 - rx1) >= 12:
             roi_gray = cv2.cvtColor(img_bgr[ry1:ry2, rx1:rx2], cv2.COLOR_BGR2GRAY).astype(np.float32)
             row_meds = np.median(np.hstack([s for s in ref_samples]), axis=1, keepdims=True).astype(np.float32)
-            darker = (row_meds - roi_gray) >= 11.0
+            darker = (row_meds - roi_gray) >= 9.0
             dark_u8 = darker.astype(np.uint8) * 255
             dark_u8 = cv2.morphologyEx(dark_u8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
-            dark_u8 = cv2.morphologyEx(dark_u8, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
-            dark_u8 = cv2.dilate(dark_u8, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)), iterations=1)
-            if float(np.count_nonzero(dark_u8)) / float(max(1, dark_u8.size)) >= 0.10:
-                refl[ry1:ry2, rx1:rx2] = dark_u8
+            dark_u8 = cv2.morphologyEx(dark_u8, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19)))
+            dark_u8 = cv2.dilate(dark_u8, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)), iterations=1)
+            # Keep only floor-reflection components connected to the foot contact zone (never detached stray floor stickers!)
+            contact_seed = cv2.dilate(contact[ry1:ry2, rx1:rx2], cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)), iterations=1)
+            n_dl, d_lbls, d_stats, _ = cv2.connectedComponentsWithStats(dark_u8, connectivity=8)
+            dark_connected = np.zeros_like(dark_u8)
+            for di in range(1, n_dl):
+                comp = d_lbls == di
+                if np.any(comp & (contact_seed > 0)):
+                    dark_connected[comp] = 255
+            if float(np.count_nonzero(dark_connected)) / float(max(1, dark_connected.size)) >= 0.08:
+                refl[ry1:ry2, rx1:rx2] = dark_connected
                 refl = cv2.bitwise_or(refl, contact)
                 refl[ry1:ry2, rx1:rx2] = cv2.morphologyEx(
                     refl[ry1:ry2, rx1:rx2], cv2.MORPH_CLOSE,
-                    cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (23, 23))
+                    cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (29, 29))
                 )
-    return contact, refl
+                if fg_protect is not None:
+                    refl = cv2.bitwise_and(refl, cv2.bitwise_not(fg_protect))
+    return contact, refl, shoe_band
 
 
-def _run_mobilesam_precision(enc_sess, dec_sess, img_bgr: np.ndarray, targets):
-    """Precision Apache-2.0 MobileSAM with positive interior points + negative background anchors + support guard."""
+def _run_mobilesam_precision(enc_sess, dec_sess, img_bgr: np.ndarray, targets, all_dets=None):
+    """Precision Apache-2.0 MobileSAM with positive interior points, negative background anchors, foreground product shield & held-item hand coverage."""
     h, w = img_bgr.shape[:2]
     rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB).astype(np.float32)
     t0 = time.time()
@@ -1185,7 +1389,7 @@ def _run_mobilesam_precision(enc_sess, dec_sess, img_bgr: np.ndarray, targets):
         pts = [[t["x1"] * scale, t["y1"] * scale], [t["x2"] * scale, t["y2"] * scale]]
         lbls = [2.0, 3.0]
 
-        for f0, f1 in [(0.06, 0.24), (0.34, 0.58), (0.68, 0.94)]:
+        for f0, f1 in [(0.06, 0.24), (0.34, 0.58), (0.68, 0.92)]:
             r0, r1 = int(bh * f0), max(int(bh * f0) + 1, int(bh * f1))
             sub = prob[r0:r1, :]
             if sub.size > 0 and float(sub.max()) >= 0.55:
@@ -1217,9 +1421,9 @@ def _run_mobilesam_precision(enc_sess, dec_sess, img_bgr: np.ndarray, targets):
         m_slice = m_res[0, int(np.argmax(iou_p[0]))] if (m_res.ndim == 4 and m_res.shape[1] > 1) else m_res[0, 0]
         bin_m = (m_slice > 0.0).astype(np.uint8) * 255
 
-        extra_b = 26 if t["label_id"] in (25, 27, 29) else 4
-        cx1, cy1 = max(0, bx1 - 6), max(0, by1 - 6)
-        cx2, cy2 = min(w, bx2 + 6), min(h, by2 + extra_b)
+        extra_b = 26 if t["label_id"] in (25, 27, 29) else 3
+        cx1, cy1 = max(0, bx1 - 5), max(0, by1 - 5)
+        cx2, cy2 = min(w, bx2 + 5), min(h, by2 + extra_b)
         clipped = np.zeros((h, w), dtype=np.uint8)
         clipped[cy1:cy2, cx1:cx2] = bin_m[cy1:cy2, cx1:cx2]
 
@@ -1228,19 +1432,35 @@ def _run_mobilesam_precision(enc_sess, dec_sess, img_bgr: np.ndarray, targets):
             rcnn_support[by1:by2, bx1:bx2] = (prob >= 0.20).astype(np.uint8) * 255
             rcnn_support = cv2.dilate(rcnn_support, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19)), iterations=1)
             clipped = cv2.bitwise_and(clipped, rcnn_support)
-            core = (prob >= 0.58).astype(np.uint8) * 255
-            clipped[by1:by2, bx1:bx2] = np.maximum(clipped[by1:by2, bx1:bx2], core)
+            sam_cov = float(np.count_nonzero(clipped[by1:by2, bx1:bx2])) / float(max(1, bw * bh))
+            if sam_cov < 0.12:
+                clipped[by1:by2, bx1:bx2] = (prob >= 0.55).astype(np.uint8) * 255
+            else:
+                core = (prob >= 0.72).astype(np.uint8) * 255
+                clipped[by1:by2, bx1:bx2] = np.maximum(clipped[by1:by2, bx1:bx2], core)
         else:
             core = (prob >= 0.30).astype(np.uint8) * 255
             clipped[by1:by2, bx1:bx2] = np.maximum(clipped[by1:by2, bx1:bx2], core)
             if t["label_id"] in (25, 27, 29):
                 clipped = _expand_dark_bag_base(img_bgr, clipped, bx1, by1, bx2, by2)
         masks_out.append(clipped)
-    return masks_out, int(round((time.time() - t0) * 1000))
+
+    fg_protect = _segment_foreground_objects_touching_people(dec_sess, emb, img_bgr, targets, masks_out, all_dets or [])
+    for idx, (t, sm) in enumerate(zip(targets, masks_out)):
+        if t["label_id"] in (68, 74):
+            bx1, by1, bx2, by2 = t["ibox"]
+            masks_out[idx] = _expand_gripping_hand_around_held_item(img_bgr, sm, bx1, by1, bx2, by2, fg_protect)
+    return masks_out, fg_protect, int(round((time.time() - t0) * 1000))
 
 
-def _run_lama_single_mask_crop(sess, img_bgr: np.ndarray, mask_u8: np.ndarray, pad_mult: float = 1.80, feather_k: int = 7):
-    """Run pinned Apache-2.0 LaMa FP32 512x512 on a single context-padded native square crop with commercial-lock blend."""
+def _run_lama_single_mask_crop(
+    sess, img_bgr: np.ndarray, mask_u8: np.ndarray,
+    composite_mask_u8: np.ndarray = None, fg_protect: np.ndarray = None,
+    pad_mult: float = 1.80, feather_k: int = 5
+):
+    """Run pinned Apache-2.0 LaMa FP32 512x512 on a single context-padded native square crop with STRICT zero-bleed inside-mask blend."""
+    if composite_mask_u8 is None:
+        composite_mask_u8 = mask_u8
     h, w = img_bgr.shape[:2]
     ys, xs = np.where(mask_u8 > 127)
     if len(xs) < 20:
@@ -1253,11 +1473,12 @@ def _run_lama_single_mask_crop(sess, img_bgr: np.ndarray, mask_u8: np.ndarray, p
     y1 = max(0, min(h - side, my - side // 2)) if side <= h else 0
     x2, y2 = min(w, x1 + side), min(h, y1 + side)
     crop_bgr = img_bgr[y1:y2, x1:x2]
-    crop_m = mask_u8[y1:y2, x1:x2]
+    crop_lama_m = mask_u8[y1:y2, x1:x2]
+    crop_comp_m = composite_mask_u8[y1:y2, x1:x2]
     ch, cw = crop_bgr.shape[:2]
     sq = max(ch, cw)
     sq_bgr = cv2.copyMakeBorder(crop_bgr, 0, sq - ch, 0, sq - cw, cv2.BORDER_REFLECT_101)
-    sq_m = cv2.copyMakeBorder(crop_m, 0, sq - ch, 0, sq - cw, cv2.BORDER_CONSTANT, value=0)
+    sq_m = cv2.copyMakeBorder(crop_lama_m, 0, sq - ch, 0, sq - cw, cv2.BORDER_CONSTANT, value=0)
 
     in_rgb = cv2.cvtColor(cv2.resize(sq_bgr, (512, 512), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
     in_m = (cv2.resize(sq_m, (512, 512), interpolation=cv2.INTER_NEAREST) > 127).astype(np.float32)
@@ -1266,17 +1487,22 @@ def _run_lama_single_mask_crop(sess, img_bgr: np.ndarray, mask_u8: np.ndarray, p
     out_bgr = cv2.cvtColor(np.transpose(out_rgb, (1, 2, 0)), cv2.COLOR_RGB2BGR)
     out_sq = cv2.resize(out_bgr, (sq, sq), interpolation=cv2.INTER_LANCZOS4)[:ch, :cw]
 
-    # Commercial-lock tight feathered composite: 100% original booth pixels outside mask!
-    alpha = cv2.GaussianBlur((crop_m > 127).astype(np.float32), (feather_k, feather_k), 0)
-    alpha = np.clip(alpha * 1.15, 0.0, 1.0)[..., None]
+    # Strict inside-mask commercial-lock blend: ZERO outward alpha bleed onto unmasked foreground products/logos!
+    comp_bin = (crop_comp_m > 127).astype(np.uint8)
+    alpha = cv2.GaussianBlur(comp_bin.astype(np.float32), (feather_k, feather_k), 0)
+    alpha = np.clip(alpha * 1.25, 0.0, 1.0)
+    alpha[comp_bin == 0] = 0.0
+    if fg_protect is not None:
+        alpha[fg_protect[y1:y2, x1:x2] > 127] = 0.0
+    alpha = alpha[..., None]
+
     out = img_bgr.copy()
     out[y1:y2, x1:x2] = np.clip(out_sq.astype(np.float32) * alpha + crop_bgr.astype(np.float32) * (1.0 - alpha), 0, 255).astype(np.uint8)
     return out
 
 
-def _run_lama_cluster_inpaint(sess, img_bgr: np.ndarray, mask_u8: np.ndarray):
+def _run_lama_cluster_inpaint(sess, img_bgr: np.ndarray, mask_u8: np.ndarray, fg_protect: np.ndarray = None):
     """Run LaMa FP32 on each connected component cluster in mask_u8 (used for Pass 2 targeted residual refinement)."""
-    h, w = img_bgr.shape[:2]
     result = img_bgr.copy()
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats((mask_u8 > 127).astype(np.uint8), connectivity=8)
     t0 = time.time()
@@ -1285,78 +1511,150 @@ def _run_lama_cluster_inpaint(sess, img_bgr: np.ndarray, mask_u8: np.ndarray):
         if stats[i, cv2.CC_STAT_AREA] < 30:
             continue
         comp_m = (labels == i).astype(np.uint8) * 255
-        result = _run_lama_single_mask_crop(sess, result, comp_m, pad_mult=1.85, feather_k=7)
+        result = _run_lama_single_mask_crop(sess, result, comp_m, composite_mask_u8=comp_m, fg_protect=fg_protect, pad_mult=1.85, feather_k=5)
         count += 1
     return result, int(round((time.time() - t0) * 1000)), count
 
 
-def audit_reconstruction_quality(orig_bgr: np.ndarray, clean_bgr: np.ndarray, groups):
-    """
-    Genuine visual/structural reconstruction quality gate per restored region.
-    NEVER equates '0 detected people' with COMMERCIAL_CLEAN!
-    Flags regions where a large foreground bystander occluded complex adjacent booth fixtures or where restored texture
-    shows reduced sharpness/smearing or boundary seam anomalies, preserving the original for honest user review/retry.
-    """
-    h, w = orig_bgr.shape[:2]
-    orig_gray = cv2.cvtColor(orig_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    clean_gray = cv2.cvtColor(clean_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    orig_edges = cv2.Canny(orig_gray.astype(np.uint8), 70, 175)
-    gx_c = cv2.Sobel(clean_gray, cv2.CV_32F, 1, 0, ksize=3)
-    gy_c = cv2.Sobel(clean_gray, cv2.CV_32F, 0, 1, ksize=3)
-    grad_c = np.hypot(gx_c, gy_c)
-    lap_c = np.abs(cv2.Laplacian(clean_gray, cv2.CV_32F))
+def _align_orig_and_masks_to_master_geometry(
+    orig_bgr: np.ndarray, altered_mask_u8: np.ndarray, fg_protect_u8: np.ndarray = None, pin_transform: dict = None
+):
+    """Apply exact forward pinTransform to orig & masks so final-master audit compares pixel-for-pixel inside cropW x cropH."""
+    if not pin_transform or not pin_transform.get("applied"):
+        return orig_bgr, altered_mask_u8, fg_protect_u8
+    cw, ch = int(pin_transform["cropW"]), int(pin_transform["cropH"])
+    mat = np.array(pin_transform["affine2x3"], dtype=np.float32)
+    orig_w = cv2.warpAffine(orig_bgr, mat, (cw, ch), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT_101)
+    mask_w = cv2.warpAffine(altered_mask_u8, mat, (cw, ch), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    fg_w = (
+        cv2.warpAffine(fg_protect_u8, mat, (cw, ch), flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        if fg_protect_u8 is not None else None
+    )
+    return orig_w, mask_w, fg_w
 
+
+def audit_final_master_quality(
+    orig_bgr: np.ndarray,
+    final_master_bgr: np.ndarray,
+    altered_mask_u8: np.ndarray,
+    fg_protect_u8: np.ndarray = None,
+    pin_transform: dict = None,
+):
+    """
+    Final-Deliverable Visual & Product-Preservation Quality Gate (Visual Closure V3).
+    Runs AFTER RealESRGAN SR + OpenCV geometry/color mastering on ALL actually altered regions (including floor pass,
+    Pass-2 refinement, dilation & feathering), down to 0.05% frame area (eliminating the <0.8% small-region blind spot!).
+    Deterministically flags degraded visible foreground products, robot arms, or logos near any altered boundary as
+    PRODUCT_BOUNDARY_REVIEW_RECOMMENDED (amber) — NEVER green COMMERCIAL_CLEAN!
+    """
+    orig_al, mask_al, fg_al = _align_orig_and_masks_to_master_geometry(orig_bgr, altered_mask_u8, fg_protect_u8, pin_transform)
+    h, w = orig_al.shape[:2]
+    fin_al = cv2.resize(final_master_bgr, (w, h), interpolation=cv2.INTER_AREA) if final_master_bgr.shape[:2] != (h, w) else final_master_bgr
+
+    orig_g = cv2.cvtColor(orig_al, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    fin_g = cv2.cvtColor(fin_al, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    orig_edges = cv2.Canny(orig_g.astype(np.uint8), 65, 165)
+    grad_o = np.hypot(cv2.Sobel(orig_g, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(orig_g, cv2.CV_32F, 0, 1, ksize=3))
+    grad_f = np.hypot(cv2.Sobel(fin_g, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(fin_g, cv2.CV_32F, 0, 1, ksize=3))
+    lap_f = np.abs(cv2.Laplacian(fin_g, cv2.CV_32F))
+    abs_diff = np.abs(fin_g - orig_g)
+
+    union_all = (mask_al > 127).astype(np.uint8)
+    unmasked_strong = (cv2.dilate(union_all, np.ones((21, 21), np.uint8)) == 0) & (grad_o >= 60.0)
+    global_edge_scale = (
+        float(np.mean(grad_f[unmasked_strong])) / max(1.0, float(np.mean(grad_o[unmasked_strong])))
+        if int(np.count_nonzero(unmasked_strong)) >= 200 else 1.0
+    )
+
+    num_l, labels, stats, _ = cv2.connectedComponentsWithStats(union_all, connectivity=8)
     regions = []
     flagged = []
-    for idx, g in enumerate(groups):
-        m = (g > 127).astype(np.uint8)
-        area = int(np.count_nonzero(m))
-        if area < 100:
+    min_px = max(120, int(w * h * 0.0005))
+
+    for i in range(1, num_l):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        if area < min_px:
             continue
-        ys, xs = np.where(m > 0)
-        x1, y1, x2, y2 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+        m = (labels == i).astype(np.uint8)
+        x1 = int(stats[i, cv2.CC_STAT_LEFT])
+        y1 = int(stats[i, cv2.CC_STAT_TOP])
+        x2 = x1 + int(stats[i, cv2.CC_STAT_WIDTH])
+        y2 = y1 + int(stats[i, cv2.CC_STAT_HEIGHT])
         area_pct = round(100.0 * area / float(w * h), 2)
 
+        k_in3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        k_in5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        k_in9 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+        k_in11 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
         k_out1 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
         k_out2 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (33, 33))
-        k_in = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
         outer_ring = cv2.dilate(m, k_out1, iterations=1) - m
+        outer_near = cv2.dilate(m, k_in9, iterations=1) - m
+        # 3x3 Sobel edge retention evaluated at dist >= 2px outside mask so Sobel never straddles into the removed person!
+        outer_sobel = cv2.dilate(m, k_in11, iterations=1) - cv2.dilate(m, k_in3, iterations=1)
         context_ring = cv2.dilate(m, k_out2, iterations=1) - cv2.dilate(m, k_out1, iterations=1)
-        seam_ring = cv2.dilate(m, k_in, iterations=1) - cv2.erode(m, k_in, iterations=1)
-        interior = cv2.erode(m, k_in, iterations=1)
+        seam_ring = cv2.dilate(m, k_in5, iterations=1) - cv2.erode(m, k_in5, iterations=1)
+        interior = cv2.erode(m, k_in5, iterations=1)
+
+        strong_fg_outer = (outer_sobel > 0) & (grad_o >= 60.0)
+        if int(np.count_nonzero(strong_fg_outer)) >= 15:
+            raw_ret = float(np.mean(grad_f[strong_fg_outer])) / max(1.0, float(np.mean(grad_o[strong_fg_outer])))
+            fg_edge_retention = raw_ret / max(0.85, global_edge_scale)
+        else:
+            fg_edge_retention = 1.0
+        if int(np.count_nonzero(outer_near)) >= 20:
+            o_vec = orig_g[outer_near > 0]
+            f_vec = fin_g[outer_near > 0]
+            outer_corr = float(np.corrcoef(o_vec, f_vec)[0, 1]) if (o_vec.std() > 5.0 and f_vec.std() > 5.0) else 1.0
+        else:
+            outer_corr = 1.0
+
+        fg_overlap_px = 0
+        if fg_al is not None:
+            fg_overlap_px = int(np.count_nonzero((m > 0) & (fg_al > 127) & (abs_diff >= 24.0)))
 
         outer_px = max(1, int(np.count_nonzero(outer_ring)))
         edge_contact = float(np.count_nonzero((orig_edges > 0) & (outer_ring > 0))) / float(outer_px)
-        int_vals = clean_gray[interior > 0] if np.count_nonzero(interior) > 50 else clean_gray[m > 0]
-        ctx_grad = float(np.mean(grad_c[context_ring > 0])) if np.count_nonzero(context_ring) > 50 else 1.0
-        seam_grad = float(np.mean(grad_c[seam_ring > 0])) if np.count_nonzero(seam_ring) > 50 else 0.0
+        ctx_grad = float(np.mean(grad_f[context_ring > 0])) if np.count_nonzero(context_ring) > 50 else 1.0
+        seam_grad = float(np.mean(grad_f[seam_ring > 0])) if np.count_nonzero(seam_ring) > 50 else 0.0
         seam_ratio = round(seam_grad / max(8.0, ctx_grad), 3)
-        ctx_lap = float(np.mean(lap_c[context_ring > 0])) if np.count_nonzero(context_ring) > 50 else 1.0
-        int_lap = float(np.mean(lap_c[interior > 0])) if np.count_nonzero(interior) > 50 else ctx_lap
-        int_std = float(np.std(int_vals)) if int_vals.size > 20 else 0.0
+        ctx_lap = float(np.mean(lap_f[context_ring > 0])) if np.count_nonzero(context_ring) > 50 else 1.0
+        int_lap = float(np.mean(lap_f[interior > 0])) if np.count_nonzero(interior) > 50 else ctx_lap
         lap_ratio = round(int_lap / max(3.0, ctx_lap), 3)
+        int_vals = fin_g[interior > 0] if np.count_nonzero(interior) > 50 else fin_g[m > 0]
+        int_std = float(np.std(int_vals)) if int_vals.size > 20 else 0.0
 
         reasons = []
         severity = "CLEAN"
-        if area_pct >= 2.0 and edge_contact >= 0.12 and lap_ratio < 0.72:
+        if fg_edge_retention < 0.88 or outer_corr < 0.990 or fg_overlap_px >= 25:
+            severity = "PRODUCT_BOUNDARY_REVIEW_NEEDED"
+            reasons.append(
+                f"Visible foreground product/logo edge near restored boundary ({area_pct}% frame) degraded in final master "
+                f"(norm edge retention {fg_edge_retention:.3f}, border corr {outer_corr:.4f}, fg overlap px {fg_overlap_px}); "
+                "inspect or keep original."
+            )
+        elif area_pct >= 1.8 and edge_contact >= 0.12 and lap_ratio < 0.72:
             severity = "UNCERTAIN_OCCLUSION"
             reasons.append(
                 f"Large foreground bystander ({area_pct}% frame) occluded high-detail adjacent booth fixture "
                 f"(boundary edge density {edge_contact:.2f}, interior sharpness ratio {lap_ratio:.2f}); "
                 "unseen hidden details cannot be factually invented from one photo — review or keep original."
             )
-        elif area_pct >= 1.5 and lap_ratio <= 0.56 and int_std >= 25.0:
+        elif area_pct >= 1.4 and lap_ratio <= 0.56 and int_std >= 25.0:
             severity = "REVIEW_RECOMMENDED"
             reasons.append(
                 f"Restored area ({area_pct}% frame) exhibits softer reconstructed texture than surrounding booth geometry "
                 f"(sharpness ratio {lap_ratio:.2f}, tone std {int_std:.1f}); inspect before publishing."
             )
-        elif seam_ratio >= 2.35 and area_pct >= 0.8:
+        elif edge_contact >= 0.13 and lap_ratio < 0.42 and seam_ratio >= 1.45:
             severity = "REVIEW_RECOMMENDED"
-            reasons.append(f"Elevated boundary transition contrast along restored perimeter (seam ratio {seam_ratio:.2f}).")
+            reasons.append(
+                f"Small restored region ({area_pct}% frame) bordering high-detail fixture shows sharpness collapse "
+                f"({lap_ratio:.2f}) and seam contrast ({seam_ratio:.2f}); inspect before publishing."
+            )
 
         reg = {
-            "regionIndex": idx,
+            "regionIndex": len(regions),
             "bbox": {"x1": x1, "y1": y1, "x2": x2, "y2": y2},
             "normalizedBbox": {
                 "x1": round(x1 / float(w), 4), "y1": round(y1 / float(h), 4),
@@ -1367,6 +1665,9 @@ def audit_reconstruction_quality(orig_bgr: np.ndarray, clean_bgr: np.ndarray, gr
             "seamGradientRatio": seam_ratio,
             "interiorSharpnessRatio": lap_ratio,
             "interiorLuminanceStd": round(int_std, 2),
+            "fgBoundaryEdgeRetention": round(fg_edge_retention, 3),
+            "fgBoundaryCorr": round(outer_corr, 4),
+            "fgOverlapPx": fg_overlap_px,
             "verdict": severity,
             "reasons": reasons,
         }
@@ -1375,18 +1676,52 @@ def audit_reconstruction_quality(orig_bgr: np.ndarray, clean_bgr: np.ndarray, gr
             flagged.append(reg)
 
     overall = "COMMERCIAL_CLEAN"
-    if any(r["verdict"] == "UNCERTAIN_OCCLUSION" for r in flagged):
+    if any(r["verdict"] == "PRODUCT_BOUNDARY_REVIEW_NEEDED" for r in flagged):
+        overall = "PRODUCT_BOUNDARY_REVIEW_RECOMMENDED"
+    elif any(r["verdict"] == "UNCERTAIN_OCCLUSION" for r in flagged):
         overall = "UNCERTAIN_OCCLUSION_REVIEW_RECOMMENDED"
     elif len(flagged) > 0:
         overall = "REVIEW_RECOMMENDED"
 
     return {
         "overallVerdict": overall,
+        "auditedOnFinalMaster": True,
+        "globalEdgeScale": round(global_edge_scale, 3),
         "regionCount": len(regions),
         "flaggedRegionCount": len(flagged),
         "regions": regions,
         "flaggedRegions": flagged,
     }
+
+
+def audit_reconstruction_quality(orig_bgr: np.ndarray, clean_bgr: np.ndarray, groups, fg_protect_u8: np.ndarray = None, pin_transform: dict = None):
+    """Backward-compatible wrapper around final-master audit accepting either a list of region masks or a single altered mask."""
+    h, w = orig_bgr.shape[:2]
+    if isinstance(groups, np.ndarray):
+        union_mask = groups
+    else:
+        union_mask = np.zeros((h, w), dtype=np.uint8)
+        for g in (groups or []):
+            union_mask = cv2.bitwise_or(union_mask, (g > 127).astype(np.uint8) * 255)
+    return audit_final_master_quality(orig_bgr, clean_bgr, union_mask, fg_protect_u8=fg_protect_u8, pin_transform=pin_transform)
+
+
+def mode_audit_final_master(args):
+    """Standalone final-deliverable audit CLI mode for unit/regression tests and cloud fallback parity."""
+    orig = read_image_bgr(args.original)
+    master = read_image_bgr(args.master)
+    mask = cv2.imread(args.mask, cv2.IMREAD_GRAYSCALE)
+    if mask is None:
+        raise ValueError(f"Failed to read mask: {args.mask}")
+    fg_protect = None
+    if args.fg_protect and os.path.exists(args.fg_protect):
+        fg_protect = cv2.imread(args.fg_protect, cv2.IMREAD_GRAYSCALE)
+    pin_transform = None
+    if args.pin_transform_json and os.path.exists(args.pin_transform_json):
+        with open(args.pin_transform_json, "r", encoding="utf-8") as f:
+            pin_transform = json.load(f)
+    res = audit_final_master_quality(orig, master, mask, fg_protect_u8=fg_protect, pin_transform=pin_transform)
+    print(json.dumps({"ok": True, **res}))
 
 
 def _run_realesrgan_tiled_local(sess, img_bgr: np.ndarray, tile: int = 320, pad: int = 16):
@@ -1530,8 +1865,11 @@ def mode_local_onnx_pipeline(args):
     }
 
     working = img.copy()
+    altered_mask_orig = None
+    fg_protect_orig = None
+    rem_final_after_inpaint = []
 
-    # Stage 2: MaskRCNN-10 Detection -> MobileSAM Precision Silhouette -> Decoupled Floor-First + Body LaMa FP32 -> Verification & Visual Audit
+    # Stage 2: MaskRCNN-10 Detection -> MobileSAM Precision Silhouette + Foreground Product Shield -> Decoupled Floor-First + Zero-Bleed Body LaMa FP32 -> Verification
     if remove_people:
         maskrcnn_path = _ensure_onnx_model(cache_dir, "maskrcnn")
         mask_sess = _ort_session(maskrcnn_path)
@@ -1559,42 +1897,50 @@ def mode_local_onnx_pipeline(args):
             people_removal["status"] = "NO_PEOPLE_DETECTED"
             people_removal["verificationPassed"] = True
             reconstruction_quality["overallVerdict"] = "COMMERCIAL_CLEAN"
+            reconstruction_quality["auditedOnFinalMaster"] = True
         else:
             targets = real_people + carried
             sam_paths = _ensure_onnx_model(cache_dir, "mobilesam")
             sam_enc = _ort_session(sam_paths["encoder"])
             sam_dec = _ort_session(sam_paths["decoder"])
             people_removal["modelsUsed"].append(LOCAL_ONNX_MODELS["mobilesam"]["label"])
-            sam_masks, dt_sam = _run_mobilesam_precision(sam_enc, sam_dec, img, targets)
+            sam_masks, fg_protect, dt_sam = _run_mobilesam_precision(sam_enc, sam_dec, img, targets, all_dets=dets1)
+            fg_protect_orig = fg_protect
             del sam_enc, sam_dec
             gc.collect()
             stages.append({
                 "stage": "PRECISION_SILHOUETTE_SEGMENTATION", "status": "COMPLETED",
                 "model": LOCAL_ONNX_MODELS["mobilesam"]["label"],
-                "targetsSegmented": len(targets), "latencyMs": dt_sam,
+                "targetsSegmented": len(targets),
+                "foregroundProtectedPixels": int(np.count_nonzero(fg_protect)),
+                "latencyMs": dt_sam,
             })
 
             dil_px = max(5, min(6, int(round(min(orig_w, orig_h) * 0.006))))
             k_dil = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dil_px * 2 + 1, dil_px * 2 + 1))
+            k_no_down = _make_no_downward_kernel(dil_px)
 
             body_inst_masks = []
-            floor_refl_masks = []
+            floor_pairs = []
             for t, sm in zip(targets, sam_masks):
-                m = cv2.dilate(sm, k_dil, iterations=1)
+                is_occ = (t["label_id"] == 1 and _is_occluded_behind_foreground_fixture(img, sm, t)) or (t["label_id"] in (68, 74))
+                m = cv2.dilate(sm, k_no_down if is_occ else k_dil, iterations=1)
+                m = cv2.bitwise_and(m, cv2.bitwise_not(fg_protect))
                 if t["label_id"] == 1:
-                    contact, refl = _build_floor_masks(img, sm, t)
-                    m = cv2.bitwise_or(m, contact)
-                    # Close small gaps between raised shoes and contact shadow cleanly
-                    bx1, by1, bx2, by2 = t["ibox"]
-                    fy = max(0, by2 - max(18, int((by2 - by1) * 0.20)))
-                    fy2 = min(orig_h, by2 + 24)
-                    fx1, fx2 = max(0, bx1 - 12), min(orig_w, bx2 + 12)
-                    m[fy:fy2, fx1:fx2] = cv2.morphologyEx(
-                        m[fy:fy2, fx1:fx2], cv2.MORPH_CLOSE,
-                        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (23, 23))
-                    )
-                    if np.count_nonzero(refl) >= 200:
-                        floor_refl_masks.append(refl)
+                    contact, refl, shoe_band = _build_floor_masks(img, sm, t, fg_protect=fg_protect)
+                    if np.count_nonzero(contact) > 0:
+                        m = cv2.bitwise_or(m, contact)
+                        bx1, by1, bx2, by2 = t["ibox"]
+                        fy = max(0, by2 - max(24, int((by2 - by1) * 0.22)))
+                        fy2 = min(orig_h, by2 + 30)
+                        fx1, fx2 = max(0, bx1 - 16), min(orig_w, bx2 + 16)
+                        m[fy:fy2, fx1:fx2] = cv2.morphologyEx(
+                            m[fy:fy2, fx1:fx2], cv2.MORPH_CLOSE,
+                            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (27, 27))
+                        )
+                        m = cv2.bitwise_and(m, cv2.bitwise_not(fg_protect))
+                        if np.count_nonzero(refl) >= 200:
+                            floor_pairs.append((refl, cv2.bitwise_or(refl, shoe_band)))
                 for pb in preserve_boxes:
                     pb_t = (pb["x1"], pb["y1"], pb["x2"], pb["y2"])
                     if box_iou(pb_t, (t["x1"], t["y1"], t["x2"], t["y2"])) <= 0.05:
@@ -1622,59 +1968,50 @@ def mode_local_onnx_pipeline(args):
                 groups.append(gm)
             groups.sort(key=lambda gm: int(np.where(gm > 127)[1].mean()) if np.any(gm > 127) else 0, reverse=True)
 
-            # Merge nearby foreground floor reflection masks (within 80px) for clean wide concrete reconstruction
+            # Merge nearby foreground floor reflection masks (within 80px) while hiding shoes from LaMa context!
             floor_groups = []
-            f_used = [False] * len(floor_refl_masks)
-            for i in range(len(floor_refl_masks)):
+            f_used = [False] * len(floor_pairs)
+            for i in range(len(floor_pairs)):
                 if f_used[i]:
                     continue
                 f_used[i] = True
-                fg = floor_refl_masks[i].copy()
-                for j in range(i + 1, len(floor_refl_masks)):
+                fg_comp, fg_lama = floor_pairs[i][0].copy(), floor_pairs[i][1].copy()
+                for j in range(i + 1, len(floor_pairs)):
                     if f_used[j]:
                         continue
-                    if np.any(cv2.bitwise_and(cv2.dilate(fg, np.ones((81, 81), np.uint8)), floor_refl_masks[j]) > 0):
-                        fg = cv2.bitwise_or(fg, floor_refl_masks[j])
+                    if np.any(cv2.bitwise_and(cv2.dilate(fg_comp, np.ones((81, 81), np.uint8)), floor_pairs[j][0]) > 0):
+                        fg_comp = cv2.bitwise_or(fg_comp, floor_pairs[j][0])
+                        fg_lama = cv2.bitwise_or(fg_lama, floor_pairs[j][1])
                         f_used[j] = True
-                floor_groups.append(fg)
+                floor_groups.append((fg_comp, fg_lama))
 
             union_mask = np.zeros((orig_h, orig_w), dtype=np.uint8)
             for g in groups:
                 union_mask = cv2.bitwise_or(union_mask, g)
-            for fg in floor_groups:
-                union_mask = cv2.bitwise_or(union_mask, fg)
-
-            mask_fn = f"{base}_mask.png"
-            overlay_fn = f"{base}_overlay.jpg"
-            cv2.imwrite(os.path.join(args.output_dir, mask_fn), union_mask)
-            overlay = img.copy()
-            red = np.zeros_like(img)
-            red[:, :, 2] = 239; red[:, :, 1] = 68; red[:, :, 0] = 68
-            mb = union_mask > 127
-            overlay[mb] = cv2.addWeighted(img[mb], 0.45, red[mb], 0.55, 0)
-            for pb in preserve_boxes:
-                cv2.rectangle(overlay, (int(pb["x1"]), int(pb["y1"])), (int(pb["x2"]), int(pb["y2"])), (80, 220, 120), 2)
-            cv2.imwrite(os.path.join(args.output_dir, overlay_fn), overlay, [cv2.IMWRITE_JPEG_QUALITY, 90])
-            people_removal["maskFilename"] = mask_fn
-            people_removal["overlayFilename"] = overlay_fn
-            people_removal["maskCoveragePercent"] = round(100.0 * int(np.count_nonzero(union_mask)) / float(orig_w * orig_h), 2)
+            for fg_comp, _ in floor_groups:
+                union_mask = cv2.bitwise_or(union_mask, fg_comp)
 
             lama_path = _ensure_onnx_model(cache_dir, "lama")
             lama_sess = _ort_session(lama_path)
             people_removal["modelsUsed"].append(LOCAL_ONNX_MODELS["lama"]["label"])
             t_lama0 = time.time()
-            # Stage A: Clean glossy floor reflections first with wide horizontal concrete context
-            for fg in floor_groups:
-                working = _run_lama_single_mask_crop(lama_sess, working, fg, pad_mult=2.2, feather_k=9)
-            # Stage B: Clean separated bystander groups on native-resolution context crops
+            # Stage A: Clean glossy floor reflections first with shoes hidden in LaMa mask & strictly composited outside fg_protect
+            for fg_comp, fg_lama in floor_groups:
+                working = _run_lama_single_mask_crop(
+                    lama_sess, working, fg_lama, composite_mask_u8=fg_comp, fg_protect=fg_protect, pad_mult=2.2, feather_k=7
+                )
+            # Stage B: Clean separated bystander groups on native-resolution context crops with strict zero-bleed inside-mask blend
             for g in groups:
-                working = _run_lama_single_mask_crop(lama_sess, working, g, pad_mult=1.80, feather_k=7)
+                working = _run_lama_single_mask_crop(
+                    lama_sess, working, g, composite_mask_u8=g, fg_protect=fg_protect, pad_mult=1.80, feather_k=5
+                )
             dt_lama1 = int(round((time.time() - t_lama0) * 1000))
             stages.append({
                 "stage": "BYSTANDER_INPAINTING", "status": "COMPLETED",
                 "model": LOCAL_ONNX_MODELS["lama"]["label"],
                 "bodyClusters": len(groups), "floorReflectionClusters": len(floor_groups),
-                "coveragePercent": people_removal["maskCoveragePercent"], "latencyMs": dt_lama1,
+                "coveragePercent": round(100.0 * int(np.count_nonzero(union_mask)) / float(orig_w * orig_h), 2),
+                "latencyMs": dt_lama1,
             })
 
             # Unload LaMa & reload MaskRCNN for honest Post-Removal Verification
@@ -1697,19 +2034,29 @@ def mode_local_onnx_pipeline(args):
                 m2 = np.zeros((orig_h, orig_w), dtype=np.uint8)
                 edge_snap = max(14, int(round(min(orig_w, orig_h) * 0.025)))
                 for rp in rem1:
-                    x1, y1, x2, y2 = int(rp["x1"]), int(rp["y1"]), int(rp["x2"]), int(rp["y2"])
-                    px, py = max(12, int((x2 - x1) * 0.20)), max(10, int((y2 - y1) * 0.15))
-                    rx1 = 0 if (x1 - px) <= edge_snap else (x1 - px)
-                    ry1 = 0 if (y1 - py) <= edge_snap else (y1 - py)
-                    rx2 = orig_w if (x2 + px) >= (orig_w - edge_snap) else (x2 + px)
-                    ry2 = orig_h if (y2 + py) >= (orig_h - edge_snap) else (y2 + py)
-                    cv2.rectangle(m2, (rx1, ry1), (rx2, ry2), 255, -1)
+                    bx1, by1, bx2, by2 = rp["ibox"]
+                    rm = np.zeros((orig_h, orig_w), dtype=np.uint8)
+                    mb_u8 = rp.get("mask_box")
+                    if mb_u8 is not None and np.count_nonzero(mb_u8) >= 40:
+                        rm[by1:by2, bx1:bx2] = mb_u8
+                        is_occ_r = _is_occluded_behind_foreground_fixture(working, rm, rp)
+                        rm = cv2.dilate(rm, k_no_down if is_occ_r else k_dil, iterations=1)
+                    else:
+                        px, py = max(12, int((bx2 - bx1) * 0.16)), max(10, int((by2 - by1) * 0.12))
+                        rx1 = 0 if (bx1 - px) <= edge_snap else (bx1 - px)
+                        ry1 = 0 if (by1 - py) <= edge_snap else (by1 - py)
+                        rx2 = orig_w if (bx2 + px) >= (orig_w - edge_snap) else (bx2 + px)
+                        ry2 = orig_h if (by2 + py) >= (orig_h - edge_snap) else (by2 + py)
+                        cv2.rectangle(rm, (rx1, ry1), (rx2, ry2), 255, -1)
+                    m2 = cv2.bitwise_or(m2, rm)
+                m2 = cv2.bitwise_and(m2, cv2.bitwise_not(fg_protect))
                 for pb in preserve_boxes:
                     pb_t = (pb["x1"], pb["y1"], pb["x2"], pb["y2"])
                     if not any(box_iou(pb_t, (r["x1"], r["y1"], r["x2"], r["y2"])) > 0.05 for r in rem1):
                         m2[int(pb["y1"]):int(pb["y2"]), int(pb["x1"]):int(pb["x2"])] = 0
+                union_mask = cv2.bitwise_or(union_mask, m2)
                 lama_sess = _ort_session(lama_path)
-                working, dt_lama2, _ = _run_lama_cluster_inpaint(lama_sess, working, m2)
+                working, dt_lama2, _ = _run_lama_cluster_inpaint(lama_sess, working, m2, fg_protect=fg_protect)
                 del lama_sess
                 gc.collect()
                 mask_sess = _ort_session(maskrcnn_path)
@@ -1724,44 +2071,36 @@ def mode_local_onnx_pipeline(args):
 
             del mask_sess
             gc.collect()
+            rem_final_after_inpaint = rem_final
 
-            # Stage 2C: Genuine Visual Reconstruction Quality Audit (NEVER equate rem=0 alone with COMMERCIAL_CLEAN!)
-            audit_groups = []
-            for g in groups:
-                ag = g.copy()
-                for fg in floor_groups:
-                    if np.any(cv2.bitwise_and(cv2.dilate(g, np.ones((15, 15), np.uint8)), fg) > 0):
-                        ag = cv2.bitwise_or(ag, fg)
-                audit_groups.append(ag)
-            reconstruction_quality = audit_reconstruction_quality(img, working, audit_groups)
-            stages.append({
-                "stage": "VISUAL_RECONSTRUCTION_QUALITY_AUDIT",
-                "status": reconstruction_quality["overallVerdict"],
-                "regionCount": reconstruction_quality["regionCount"],
-                "flaggedRegionCount": reconstruction_quality["flaggedRegionCount"],
-            })
+            # Save final complete inspection mask & overlay (reflecting Pass 1 + Floor + Pass 2 + Cyan Foreground Product Shield!)
+            mask_fn = f"{base}_mask.png"
+            overlay_fn = f"{base}_overlay.jpg"
+            cv2.imwrite(os.path.join(args.output_dir, mask_fn), union_mask)
+            overlay = img.copy()
+            red = np.zeros_like(img)
+            red[:, :, 2] = 239; red[:, :, 1] = 68; red[:, :, 0] = 68
+            cyan = np.zeros_like(img)
+            cyan[:, :, 0] = 245; cyan[:, :, 1] = 200; cyan[:, :, 2] = 40
+            if np.any(fg_protect > 127):
+                fg_b = fg_protect > 127
+                overlay[fg_b] = cv2.addWeighted(img[fg_b], 0.65, cyan[fg_b], 0.35, 0)
+            if np.any(union_mask > 127):
+                mb = union_mask > 127
+                overlay[mb] = cv2.addWeighted(img[mb], 0.45, red[mb], 0.55, 0)
+            for pb in preserve_boxes:
+                cv2.rectangle(overlay, (int(pb["x1"]), int(pb["y1"])), (int(pb["x2"]), int(pb["y2"])), (80, 220, 120), 2)
+            cv2.imwrite(os.path.join(args.output_dir, overlay_fn), overlay, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            people_removal["maskFilename"] = mask_fn
+            people_removal["overlayFilename"] = overlay_fn
+            people_removal["maskCoveragePercent"] = round(100.0 * int(np.count_nonzero(union_mask)) / float(orig_w * orig_h), 2)
 
-            people_removal["remainingCount"] = len(rem_final)
-            people_removal["removedCount"] = max(0, people_removal["initialDetectedCount"] - len(rem_final))
-            if len(rem_final) == 0:
-                if reconstruction_quality["overallVerdict"] == "COMMERCIAL_CLEAN":
-                    people_removal["status"] = "PEOPLE_REMOVED_VERIFIED"
-                    people_removal["verificationPassed"] = True
-                else:
-                    people_removal["status"] = "PEOPLE_REMOVED_REVIEW_RECOMMENDED"
-                    people_removal["verificationPassed"] = True
-                    warn_msg = (
-                        f"Bystanders were removed, but {reconstruction_quality['flaggedRegionCount']} restored region(s) "
-                        "occluded adjacent booth structure/fixtures whose unseen detail cannot be factually reconstructed "
-                        "from a single photo. Inspect before/after or keep the original."
-                    )
-                    warnings.append(warn_msg)
-            else:
-                people_removal["status"] = "PARTIAL_REMOVAL_RETRY_AVAILABLE"
-                people_removal["verificationPassed"] = False
-                msg = f"{len(rem_final)} bystander(s) may still be partially visible after cleanup; review before/after or retry cleanup."
-                people_removal["error"] = msg
-                warnings.append(msg)
+            # Capture ALL actually altered pixels pre-SR (union_mask | dilated support where any pass/feathering modified pixels)
+            pre_diff = np.max(np.abs(working.astype(np.int16) - img.astype(np.int16)), axis=2)
+            altered_mask_orig = cv2.bitwise_or(
+                union_mask,
+                ((pre_diff >= 6) & (cv2.dilate(union_mask, np.ones((11, 11), np.uint8)) > 0)).astype(np.uint8) * 255
+            )
 
     # Stage 3: Detail-Preserving Neural Super-Resolution (Pinned BSD-3-Clause Real-ESRGAN x4v3 ONNX)
     sr_info = {
@@ -1848,6 +2187,50 @@ def mode_local_onnx_pipeline(args):
         "sharpnessBefore": sharp_pre, "sharpnessAfter": sharp_post,
     })
 
+    # Stage 5: Final-Deliverable Visual & Product-Preservation Quality Audit ON THE FINAL MASTERED/SR IMAGE!
+    if altered_mask_orig is not None:
+        final_master_disk = read_image_bgr(master_info["path"])
+        reconstruction_quality = audit_final_master_quality(
+            img, final_master_disk, altered_mask_orig, fg_protect_u8=fg_protect_orig, pin_transform=pin_transform
+        )
+        stages.append({
+            "stage": "FINAL_MASTER_VISUAL_QUALITY_AUDIT",
+            "status": reconstruction_quality["overallVerdict"],
+            "auditedOnFinalMaster": True,
+            "globalEdgeScale": reconstruction_quality["globalEdgeScale"],
+            "regionCount": reconstruction_quality["regionCount"],
+            "flaggedRegionCount": reconstruction_quality["flaggedRegionCount"],
+        })
+
+        people_removal["remainingCount"] = len(rem_final_after_inpaint)
+        people_removal["removedCount"] = max(0, people_removal["initialDetectedCount"] - len(rem_final_after_inpaint))
+        if len(rem_final_after_inpaint) == 0:
+            if reconstruction_quality["overallVerdict"] == "COMMERCIAL_CLEAN":
+                people_removal["status"] = "PEOPLE_REMOVED_VERIFIED"
+                people_removal["verificationPassed"] = True
+            else:
+                people_removal["status"] = "PEOPLE_REMOVED_REVIEW_RECOMMENDED"
+                people_removal["verificationPassed"] = True
+                if reconstruction_quality["overallVerdict"] == "PRODUCT_BOUNDARY_REVIEW_RECOMMENDED":
+                    warn_msg = (
+                        f"Bystanders were removed, but {reconstruction_quality['flaggedRegionCount']} region(s) in the final "
+                        "delivered master showed potential edge softening near a visible foreground product or logo. "
+                        "Inspect before/after or keep the original."
+                    )
+                else:
+                    warn_msg = (
+                        f"Bystanders were removed, but {reconstruction_quality['flaggedRegionCount']} restored region(s) in the final "
+                        "delivered master occluded adjacent booth structure/fixtures whose unseen detail cannot be factually "
+                        "reconstructed from a single photo. Inspect before/after or keep the original."
+                    )
+                warnings.append(warn_msg)
+        else:
+            people_removal["status"] = "PARTIAL_REMOVAL_RETRY_AVAILABLE"
+            people_removal["verificationPassed"] = False
+            msg = f"{len(rem_final_after_inpaint)} bystander(s) may still be partially visible after cleanup; review before/after or retry cleanup."
+            people_removal["error"] = msg
+            warnings.append(msg)
+
     print(json.dumps({
         "ok": True,
         "engine": "LOCAL_ONNX",
@@ -1875,7 +2258,7 @@ def mode_local_onnx_pipeline(args):
 
 def main():
     p = argparse.ArgumentParser(description="3D2 Commercial FREE BOOTH Image Mastering Worker")
-    p.add_argument("--mode", required=True, choices=["forensics", "refine-mask", "composite-only", "composite-and-master", "local-onnx-health", "local-onnx-pipeline"])
+    p.add_argument("--mode", required=True, choices=["forensics", "refine-mask", "composite-only", "composite-and-master", "audit-final-master", "local-onnx-health", "local-onnx-pipeline"])
     p.add_argument("--image", help="Input image path (forensics / refine-mask)")
     p.add_argument("--sam-mask", help="SAM mask path")
     p.add_argument("--boxes-json", help="Boxes JSON path")
@@ -1883,8 +2266,11 @@ def main():
     p.add_argument("--output-mask", help="Output refined binary mask PNG")
     p.add_argument("--output-overlay", help="Output overlay JPEG")
     p.add_argument("--original", help="Original image path")
+    p.add_argument("--master", help="Final mastered image path (audit-final-master)")
     p.add_argument("--inpainted", help="Inpainted image path")
     p.add_argument("--mask", help="Mask image path")
+    p.add_argument("--fg-protect", help="Optional protected foreground binary mask PNG (audit-final-master)")
+    p.add_argument("--pin-transform-json", help="Optional pinTransform JSON path (audit-final-master)")
     p.add_argument("--upscaled", help="Neural SR upscaled image path")
     p.add_argument("--output", help="Single output file path (composite-only)")
     p.add_argument("--output-dir", help="Output directory (composite-and-master / local-onnx-pipeline)")
@@ -1905,6 +2291,8 @@ def main():
             mode_composite_only(args)
         elif args.mode == "composite-and-master":
             mode_composite_and_master(args)
+        elif args.mode == "audit-final-master":
+            mode_audit_final_master(args)
         elif args.mode == "local-onnx-health":
             mode_local_onnx_health(args)
         elif args.mode == "local-onnx-pipeline":

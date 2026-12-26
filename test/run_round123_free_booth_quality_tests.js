@@ -327,7 +327,97 @@ print(json.dumps({"diffOutside": diff_outside, "meanInsideG": mean_inside[1]}))
     assert(html.includes('this.isEnabled = !riExplicitOff && riExplicitOn;'), 'Default ordinary Preview path must NOT mount RI DIAG without explicit opt-in');
     console.log('  [PASS] Test 5: Client viewer, Clean Full-View, compact pins, honest review badge & RI DIAG opt-in verified.\n');
 
-    console.log('=== ALL 5 ROUND 123 FREE BOOTH COMMERCIAL QUALITY TESTS PASSED ===');
+    // ── TEST 6: Pixel/Output-Based Small-Region Final-Master Audit & Foreground Product-Preservation Regression ──
+    console.log('Test 6: Output-based small-region (<0.8%) final-master audit (catches degraded product/logo boundary; passes intact preserved boundary)');
+    const auditFixtureScript = `
+import cv2, numpy as np, os, sys
+sys.path.insert(0, sys.argv[2])
+import free_booth_mastering_worker as w
+
+# 1. Verify asymmetric 0px-downward dilation kernel polarity directly
+probe = np.zeros((32, 32), dtype=np.uint8)
+probe[16, 16] = 255
+dil_nd = cv2.dilate(probe, w._make_no_downward_kernel(5), iterations=1)
+assert int(np.count_nonzero(dil_nd[17:, :])) == 0, "no-downward kernel leaked downward"
+assert int(np.count_nonzero(dil_nd[11:16, 16])) == 5, "no-downward kernel failed upward"
+
+d = sys.argv[1]
+H, W = 900, 1600
+# Crisp synthetic booth with realistic fine photographic wall grain & vertical exhibition slats behind a bright white cabinet + "DOBOT" logo + white robot arm
+rng = np.random.default_rng(42)
+wall_bg = np.clip(188.0 + rng.normal(0, 6.5, (H, W, 3)), 0, 255).astype(np.uint8)
+for x in range(0, W, 16):
+    cv2.line(wall_bg, (x, 0), (x, H), (142, 146, 152), 2)
+orig = wall_bg.copy()
+# Small 0.44% dark bystander standing behind the foreground cabinet & robot arm (x=180..260, y=440..520 -> 80x80 = 6400px = 0.444%!)
+cv2.rectangle(orig, (180, 440), (260, 520), (25, 25, 30), -1)
+# Bright foreground white cabinet directly below bystander (y=520..820) with sharp edge + logo + robot arm joint right at boundary!
+cv2.rectangle(orig, (140, 520), (420, 820), (242, 244, 246), -1)
+cv2.rectangle(orig, (140, 520), (420, 525), (125, 130, 138), -1)
+cv2.putText(orig, "DOBOT", (175, 585), cv2.FONT_HERSHEY_SIMPLEX, 1.5, (25, 45, 95), 4, cv2.LINE_AA)
+# Foreground robot arm rising directly adjacent to bystander (x=260..320, y=430..535)
+cv2.rectangle(orig, (260, 430), (315, 535), (235, 238, 242), -1)
+cv2.rectangle(orig, (260, 430), (315, 535), (90, 95, 105), 3)
+cv2.circle(orig, (288, 475), 18, (80, 90, 110), 4)
+cv2.imwrite(os.path.join(d, "prod_orig.png"), orig)
+
+# Mask covers ONLY the small 0.44% bystander region (well below the legacy 0.8% blind spot!)
+mask = np.zeros((H, W), dtype=np.uint8)
+cv2.rectangle(mask, (180, 440), (260, 520), 255, -1)
+cv2.imwrite(os.path.join(d, "prod_mask.png"), mask)
+
+fg_prot = np.zeros((H, W), dtype=np.uint8)
+cv2.rectangle(fg_prot, (140, 520), (420, 820), 255, -1)
+cv2.rectangle(fg_prot, (260, 430), (315, 535), 255, -1)
+cv2.imwrite(os.path.join(d, "prod_fg_protect.png"), fg_prot)
+
+# CASE A: Intact clean 2x mastered output (strictly replaces inside mask with true textured wall background; zero bleed onto cabinet/robot arm!)
+clean = orig.copy()
+clean[440:520, 180:260] = wall_bg[440:520, 180:260]
+clean_2x = cv2.resize(clean, (W * 2, H * 2), interpolation=cv2.INTER_LANCZOS4)
+cv2.imwrite(os.path.join(d, "prod_master_clean_2x.jpg"), clean_2x, [cv2.IMWRITE_JPEG_QUALITY, 94])
+
+# CASE B: Degraded 2x mastered output simulating V2 outward feathering / contact-shadow bleed onto cabinet rim & robot arm!
+degraded = clean.copy()
+# Smear/darken 6px band directly outside mask onto foreground cabinet top & adjacent robot arm edge
+degraded[520:528, 175:266] = (165, 165, 168)
+degraded[438:524, 260:268] = (150, 152, 156)
+degraded[435:532, 172:274] = cv2.GaussianBlur(degraded[435:532, 172:274], (9, 9), 2.5)
+degraded_2x = cv2.resize(degraded, (W * 2, H * 2), interpolation=cv2.INTER_LANCZOS4)
+cv2.imwrite(os.path.join(d, "prod_master_degraded_2x.jpg"), degraded_2x, [cv2.IMWRITE_JPEG_QUALITY, 94])
+`;
+    execFileSync('python', ['-c', auditFixtureScript, tmpDir, path.join(APP_BUILD, 'server')], { stdio: 'inherit' });
+
+    const audDegraded = runPy([
+      '--mode', 'audit-final-master',
+      '--original', path.join(tmpDir, 'prod_orig.png'),
+      '--master', path.join(tmpDir, 'prod_master_degraded_2x.jpg'),
+      '--mask', path.join(tmpDir, 'prod_mask.png'),
+      '--fg-protect', path.join(tmpDir, 'prod_fg_protect.png')
+    ]);
+    assert.strictEqual(audDegraded.auditedOnFinalMaster, true, 'Audit must confirm evaluation on final delivered master');
+    assert.strictEqual(audDegraded.regionCount, 1, 'Small 0.44% altered region MUST NOT be skipped by area blind spot');
+    assert(audDegraded.regions[0].areaPercent < 0.8, `Expected small region <0.8%, got ${audDegraded.regions[0].areaPercent}%`);
+    assert.strictEqual(audDegraded.overallVerdict, 'PRODUCT_BOUNDARY_REVIEW_RECOMMENDED', `Degraded product/robot boundary MUST flag AMBER, got ${audDegraded.overallVerdict}`);
+    assert.strictEqual(audDegraded.flaggedRegionCount, 1);
+    assert.strictEqual(audDegraded.regions[0].verdict, 'PRODUCT_BOUNDARY_REVIEW_NEEDED');
+
+    const audClean = runPy([
+      '--mode', 'audit-final-master',
+      '--original', path.join(tmpDir, 'prod_orig.png'),
+      '--master', path.join(tmpDir, 'prod_master_clean_2x.jpg'),
+      '--mask', path.join(tmpDir, 'prod_mask.png'),
+      '--fg-protect', path.join(tmpDir, 'prod_fg_protect.png')
+    ]);
+    assert.strictEqual(audClean.auditedOnFinalMaster, true);
+    assert.strictEqual(audClean.regionCount, 1);
+    assert.strictEqual(audClean.overallVerdict, 'COMMERCIAL_CLEAN', `Intact preserved product/robot boundary MUST pass GREEN, got ${audClean.overallVerdict}`);
+    assert.strictEqual(audClean.flaggedRegionCount, 0);
+    assert.strictEqual(audClean.regions[0].fgOverlapPx, 0);
+    assert(audClean.regions[0].fgBoundaryCorr >= 0.990, `Expected intact fgBoundaryCorr >= 0.990, got ${audClean.regions[0].fgBoundaryCorr}`);
+    console.log(`  [PASS] Test 6: Small-region (${audDegraded.regions[0].areaPercent}%) final-master audit caught degraded product edge (${audDegraded.overallVerdict}, fgRet=${audDegraded.regions[0].fgBoundaryEdgeRetention}, corr=${audDegraded.regions[0].fgBoundaryCorr}) and passed intact boundary (${audClean.overallVerdict}, fgRet=${audClean.regions[0].fgBoundaryEdgeRetention}, corr=${audClean.regions[0].fgBoundaryCorr}).\n`);
+
+    console.log('=== ALL 6 ROUND 123 FREE BOOTH COMMERCIAL QUALITY TESTS PASSED ===');
   } finally {
     await new Promise(r => setTimeout(r, 300));
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}

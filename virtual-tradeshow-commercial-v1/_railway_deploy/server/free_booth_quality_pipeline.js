@@ -1026,6 +1026,42 @@ class FreeBoothQualityPipeline {
         registeredUploadUrls.push(peopleRemoval.overlayUrl);
       }
 
+      // ── STAGE 5: Final-Deliverable Visual & Product-Preservation Audit (Cloud Fallback Parity) ──
+      let reconstructionQuality = {
+        overallVerdict: 'NOT_APPLICABLE',
+        auditedOnFinalMaster: true,
+        regionCount: 0,
+        flaggedRegionCount: 0,
+        regions: [],
+        flaggedRegions: []
+      };
+      if (finalMaskPathForMaster && fs.existsSync(finalMaskPathForMaster) && masterOut.master?.path && fs.existsSync(masterOut.master.path)) {
+        try {
+          const pinJsonPath = path.join(tmpDir, 'pin_transform.json');
+          fs.writeFileSync(pinJsonPath, JSON.stringify(masterOut.pinTransform || {}));
+          const audRes = runPythonWorker([
+            '--mode', 'audit-final-master',
+            '--original', sourcePath,
+            '--master', masterOut.master.path,
+            '--mask', finalMaskPathForMaster,
+            '--pin-transform-json', pinJsonPath
+          ]);
+          const { ok: _ok, ...audBody } = audRes;
+          reconstructionQuality = audBody;
+          recordStage('FINAL_MASTER_VISUAL_QUALITY_AUDIT', reconstructionQuality.overallVerdict, {
+            auditedOnFinalMaster: true,
+            regionCount: reconstructionQuality.regionCount,
+            flaggedRegionCount: reconstructionQuality.flaggedRegionCount
+          });
+          if (peopleRemoval.status === 'PEOPLE_REMOVED_VERIFIED' && reconstructionQuality.overallVerdict !== 'COMMERCIAL_CLEAN' && reconstructionQuality.overallVerdict !== 'NOT_APPLICABLE') {
+            peopleRemoval.status = 'PEOPLE_REMOVED_REVIEW_RECOMMENDED';
+            warnings.push(`Final delivered master flagged ${reconstructionQuality.flaggedRegionCount} region(s) for visual review (${reconstructionQuality.overallVerdict}); inspect before/after or keep original.`);
+          }
+        } catch (audErr) {
+          recordStage('FINAL_MASTER_VISUAL_QUALITY_AUDIT', 'AUDIT_ERROR', { error: audErr.message });
+        }
+      }
+
       const versionId = `bver-free-${ts}-${tag}`;
       const assetId = `asset-free-${ts}-${tag}`;
       const totalLatencyMs = Date.now() - tStart;
@@ -1035,7 +1071,12 @@ class FreeBoothQualityPipeline {
       if (peopleRemoval.status === 'PROVIDER_UNAVAILABLE') overallStatus = 'DEGRADED_PROVIDER_UNAVAILABLE';
       else if (peopleRemoval.status === 'FAILED') overallStatus = 'DEGRADED_CLEANUP_FAILED';
       else if (peopleRemoval.status === 'PARTIAL_REMOVAL_RETRY_AVAILABLE') overallStatus = 'PARTIAL_REMOVAL_REVIEW_NEEDED';
-      else if (forensics.isLowResolution || forensics.isBlurry) overallStatus = 'COMPLETED_WITH_SOURCE_QUALITY_WARNING';
+      else if (
+        peopleRemoval.status === 'PEOPLE_REMOVED_REVIEW_RECOMMENDED' ||
+        (reconstructionQuality.overallVerdict && reconstructionQuality.overallVerdict !== 'COMMERCIAL_CLEAN' && reconstructionQuality.overallVerdict !== 'NOT_APPLICABLE')
+      ) {
+        overallStatus = 'COMPLETED_REVIEW_RECOMMENDED';
+      } else if (forensics.isLowResolution || forensics.isBlurry) overallStatus = 'COMPLETED_WITH_SOURCE_QUALITY_WARNING';
 
       return {
         ok: true,
@@ -1060,6 +1101,7 @@ class FreeBoothQualityPipeline {
         derivatives: derivMap,
         activeAssetUrl: derivMap.desktop4k?.url || derivMap.master.url,
         peopleRemoval,
+        reconstructionQuality,
         superResolution: srInfo,
         geometryCorrection: masterOut.pinTransform,
         colorCorrection: masterOut.colorCorrection,
