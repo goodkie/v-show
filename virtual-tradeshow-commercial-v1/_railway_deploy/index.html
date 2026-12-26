@@ -1068,6 +1068,22 @@
       color: #fff; font-family: 'JetBrains Mono', monospace; backdrop-filter: blur(10px);
     }
 
+    /* Commercial FREE BOOTH Wide Rectilinear Viewer Chrome Polish */
+    #viewer-container.rectilinear-wide-mode #viewerInteractionHint,
+    #viewer-container.rectilinear-wide-mode #immersiveViewPresetsBar {
+      display: none !important;
+    }
+    @media (min-width: 900px) {
+      #viewer-container.rectilinear-wide-mode .viewer-landscape-btn {
+        display: none !important;
+      }
+    }
+    #viewer-container.rectilinear-wide-mode .viewer-rotate-prompt {
+      top: auto !important;
+      bottom: 10px !important;
+      transform: translateX(-50%) !important;
+    }
+
     /* 3D Floating Hotspots Layer */
     #hotspot-layer { position: absolute; inset: 0; pointer-events: none; z-index: 20; }
     .hotspot-tag { pointer-events: auto !important; }
@@ -2484,20 +2500,6 @@
     }
     #viewer-container .viewer-landscape-btn {
       z-index: 55 !important;
-    }
-    #viewer-container.rectilinear-wide-mode #viewerInteractionHint,
-    #viewer-container.rectilinear-wide-mode #immersiveViewPresetsBar {
-      display: none !important;
-    }
-    @media (min-width: 900px) {
-      #viewer-container.rectilinear-wide-mode .viewer-landscape-btn {
-        display: none !important;
-      }
-    }
-    #viewer-container.rectilinear-wide-mode .viewer-rotate-prompt {
-      top: auto !important;
-      bottom: 10px !important;
-      transform: translateX(-50%) !important;
     }
     .pano-floating-arrow {
       width: 40px !important;
