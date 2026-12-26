@@ -1,0 +1,1308 @@
+{
+  "executedAt": "2026-12-26T13:35:10.855Z",
+  "previewOrigin": "https://3d2r-dark-minimal-flow-preview-production.up.railway.app",
+  "previewGitCommit": "940effa74cfc599bd5abd90c3c732b633f974c38",
+  "productionOrigin": "https://v-show-commercial-v1-production.up.railway.app",
+  "productionGitCommitFrozen": "ab7c13f62aee54ab6f55dd4ffae08857db695949",
+  "ordinaryAccountType": "FREE BOOTH (isInternalQa=false, 0 customer tokens)",
+  "pinnedModelManifest": {
+    "maskrcnn": {
+      "repo": "onnxmodelzoo/MaskRCNN-10",
+      "revision": "82192d49245d62e72edb2dc3c351e7634cadd354",
+      "license": "Apache-2.0",
+      "filename": "MaskRCNN-10.onnx",
+      "sha256": "a519d8102cb162e78cbf123615aa5a8f3bf9d0fa1dec61a2fbbb42fa3f0e0757",
+      "url": "https://huggingface.co/onnxmodelzoo/MaskRCNN-10/resolve/82192d49245d62e72edb2dc3c351e7634cadd354/MaskRCNN-10.onnx",
+      "label": "onnxmodelzoo/MaskRCNN-10@82192d49 (Apache-2.0)"
+    },
+    "mobilesam": {
+      "repo": "vietanhdev/segment-anything-onnx-models",
+      "revision": "9effc01a9e135621d710d49159f1ffb0b6f724dc",
+      "license": "Apache-2.0",
+      "filename": "mobile_sam_20230629.zip",
+      "sha256": "41aff2660b7531becfee21fb257c49933ddc892c554507bdb775bf504d443942",
+      "url": "https://huggingface.co/vietanhdev/segment-anything-onnx-models/resolve/9effc01a9e135621d710d49159f1ffb0b6f724dc/mobile_sam_20230629.zip",
+      "label": "vietanhdev/MobileSAM@9effc01a (Apache-2.0)",
+      "extractedFiles": {
+        "encoder": {
+          "filename": "mobile_sam.encoder.onnx",
+          "sha256": "20deef402855b31222b528f52b04807e41ebe47216ac0e39a0729f43491a0209"
+        },
+        "decoder": {
+          "filename": "sam_vit_h_4b8939.decoder.onnx",
+          "sha256": "22cf85e35d14182f4b4712364264c06b22edbef63f065189586f080ef4e2f325"
+        }
+      }
+    },
+    "lama": {
+      "repo": "Carve/LaMa-ONNX",
+      "revision": "c3c0c9e468934d62e79c329e35d82dd09ff8c444",
+      "license": "Apache-2.0",
+      "filename": "lama_fp32.onnx",
+      "sha256": "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
+      "url": "https://huggingface.co/Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx",
+      "label": "Carve/LaMa-ONNX@c3c0c9e4 lama_fp32 (Apache-2.0)"
+    },
+    "realesrgan": {
+      "repo": "CoderViking/realesr-general-x4v3-onnx",
+      "revision": "c6a971706797c7502945a2b4c4274fce4900d4ab",
+      "license": "BSD-3-Clause",
+      "filename": "realesr-general-x4v3.onnx",
+      "sha256": "1940a93ee08283a0a7286183186357b1688fe9fa8ede74604b424586aaddf112",
+      "url": "https://huggingface.co/CoderViking/realesr-general-x4v3-onnx/resolve/c6a971706797c7502945a2b4c4274fce4900d4ab/realesr-general-x4v3.onnx",
+      "label": "CoderViking/realesr-general-x4v3-onnx@c6a97170 (BSD-3-Clause)"
+    }
+  },
+  "calibrationProofs": {
+    "v2KnownBrokenDobot4kMaster": {
+      "verdict": "PRODUCT_BOUNDARY_REVIEW_RECOMMENDED",
+      "flaggedRegionCount": 1,
+      "flaggedRegions": [
+        {
+          "regionIndex": 1,
+          "bbox": {
+            "x1": 58,
+            "y1": 629,
+            "x2": 173,
+            "y2": 805
+          },
+          "normalizedBbox": {
+            "x1": 0.0341,
+            "y1": 0.4929,
+            "x2": 0.1016,
+            "y2": 0.6309
+          },
+          "areaPercent": 0.58,
+          "occludedFixtureEdgeDensity": 0.1446,
+          "seamGradientRatio": 0.912,
+          "interiorSharpnessRatio": 0.476,
+          "interiorLuminanceStd": 24.2,
+          "fgBoundaryEdgeRetention": 1.012,
+          "fgBoundaryCorr": 0.9881,
+          "fgOverlapPx": 0,
+          "verdict": "PRODUCT_BOUNDARY_REVIEW_NEEDED",
+          "reasons": [
+            "Visible foreground product/logo edge near restored boundary (0.58% frame) degraded in final master (norm edge retention 1.012, border corr 0.9881, fg overlap px 0); inspect or keep original."
+          ]
+        }
+      ]
+    },
+    "v3KnownBrokenApex4kMaster": {
+      "passed": false,
+      "confirmedResidualCount": 2,
+      "ambiguousCandidateCount": 0,
+      "confirmedResiduals": [
+        {
+          "bbox": {
+            "x1": 1277,
+            "y1": 308,
+            "x2": 1320,
+            "y2": 484
+          },
+          "confidence": 0.9918,
+          "source": "tile_right"
+        },
+        {
+          "bbox": {
+            "x1": 1316,
+            "y1": 316,
+            "x2": 1342,
+            "y2": 499
+          },
+          "confidence": 0.9327,
+          "source": "tile_right"
+        }
+      ]
+    },
+    "v4LiveApex4kMaster": {
+      "auditedOnFinalMaster": true,
+      "evaluatedDimensions": {
+        "width": 1344,
+        "height": 756
+      },
+      "scanCoverage": {
+        "fullFrame": true,
+        "tilesScanned": 2,
+        "edgeStripsPadded": true,
+        "tileOverlapBand": "36%-64%"
+      },
+      "latencyMs": 1734,
+      "confirmedResidualCount": 0,
+      "ambiguousCandidateCount": 0,
+      "ambiguousHumanLikeCount": 0,
+      "preservedMediaHitCount": 0,
+      "passed": true,
+      "confirmedResiduals": [],
+      "ambiguousCandidates": []
+    },
+    "v4LiveDobot4kMaster": {
+      "auditedOnFinalMaster": true,
+      "evaluatedDimensions": {
+        "width": 1702,
+        "height": 1276
+      },
+      "scanCoverage": {
+        "fullFrame": true,
+        "tilesScanned": 2,
+        "edgeStripsPadded": true,
+        "tileOverlapBand": "36%-64%"
+      },
+      "latencyMs": 1420,
+      "confirmedResidualCount": 0,
+      "ambiguousCandidateCount": 0,
+      "ambiguousHumanLikeCount": 0,
+      "preservedMediaHitCount": 0,
+      "passed": true,
+      "confirmedResiduals": [],
+      "ambiguousCandidates": []
+    },
+    "v4LiveNova4kMaster": {
+      "auditedOnFinalMaster": true,
+      "evaluatedDimensions": {
+        "width": 1324,
+        "height": 723
+      },
+      "scanCoverage": {
+        "fullFrame": true,
+        "tilesScanned": 2,
+        "edgeStripsPadded": true,
+        "tileOverlapBand": "36%-64%"
+      },
+      "latencyMs": 1395,
+      "confirmedResidualCount": 0,
+      "ambiguousCandidateCount": 0,
+      "ambiguousHumanLikeCount": 0,
+      "preservedMediaHitCount": 1,
+      "passed": true,
+      "confirmedResiduals": [],
+      "ambiguousCandidates": []
+    }
+  },
+  "fixture1_apex_seated_obstructed": {
+    "projectId": "prj-free-c6dfea0e",
+    "sourceSha256": "eb02dd5bce50c19774b16a2ec49991b98310d7542014d8c87dac2b4e3dec3392",
+    "sourceProvenance": "Same synthetic authorized fixture (APEX OPTICS BOOTH 218; zero private Owner imagery)",
+    "latencyMs": 33892,
+    "status": "COMPLETED_REVIEW_RECOMMENDED",
+    "versionId": "bver-free-1798291887864-31f00d",
+    "original": {
+      "url": "/uploads/capture-1798291885866-676965448.jpg",
+      "width": 1344,
+      "height": 756,
+      "aspectRatio": 1.7778,
+      "bytes": 684754,
+      "sha256": "eb02dd5bce50c19774b16a2ec49991b98310d7542014d8c87dac2b4e3dec3392",
+      "qualityTier": "MEDIUM",
+      "isLowResolution": false,
+      "isBlurry": false
+    },
+    "master": {
+      "url": "/uploads/booth_free_master_prj-free-c6dfea0e_1798291887864_31f00d_master.jpg",
+      "filename": "booth_free_master_prj-free-c6dfea0e_1798291887864_31f00d_master.jpg",
+      "width": 4096,
+      "height": 2304,
+      "bytes": 1393723,
+      "sha256": "4d554e550bec9400754d9f05cf124efbdc7441f2c27df27defdb40ad7885d650"
+    },
+    "derivatives": {
+      "master": {
+        "url": "/uploads/booth_free_master_prj-free-c6dfea0e_1798291887864_31f00d_master.jpg",
+        "filename": "booth_free_master_prj-free-c6dfea0e_1798291887864_31f00d_master.jpg",
+        "width": 4096,
+        "height": 2304,
+        "bytes": 1393723,
+        "sha256": "4d554e550bec9400754d9f05cf124efbdc7441f2c27df27defdb40ad7885d650"
+      },
+      "desktop4k": {
+        "url": "/uploads/booth_free_master_prj-free-c6dfea0e_1798291887864_31f00d_4k.jpg",
+        "filename": "booth_free_master_prj-free-c6dfea0e_1798291887864_31f00d_4k.jpg",
+        "width": 3840,
+        "height": 2160,
+        "bytes": 1037193,
+        "sha256": "a11277c3506582a51e6a35d2c0224a12041ea3481d1795f6f32d642fee10d258"
+      },
+      "standard2k": {
+        "url": "/uploads/booth_free_master_prj-free-c6dfea0e_1798291887864_31f00d_2k.jpg",
+        "filename": "booth_free_master_prj-free-c6dfea0e_1798291887864_31f00d_2k.jpg",
+        "width": 2560,
+        "height": 1440,
+        "bytes": 505119,
+        "sha256": "b9aefd0ae3fd3d6fa368e2f6bbca9d5da34d8484e6c55acad0d8b7db03f9dece"
+      },
+      "mobile1080p": {
+        "url": "/uploads/booth_free_master_prj-free-c6dfea0e_1798291887864_31f00d_1080p.jpg",
+        "filename": "booth_free_master_prj-free-c6dfea0e_1798291887864_31f00d_1080p.jpg",
+        "width": 1920,
+        "height": 1080,
+        "bytes": 301432,
+        "sha256": "56c4d7c896185800540e592d3bb23d4994cd4a43b5b3d1956bbf551f1d31984a"
+      }
+    },
+    "peopleRemoval": {
+      "requested": true,
+      "providerConfigured": true,
+      "provider": "LOCAL_ONNX",
+      "modelsUsed": [
+        "onnxmodelzoo/MaskRCNN-10@82192d49 (Apache-2.0)",
+        "vietanhdev/MobileSAM@9effc01a (Apache-2.0)",
+        "Carve/LaMa-ONNX@c3c0c9e4 lama_fp32 (Apache-2.0)"
+      ],
+      "initialDetectedCount": 17,
+      "preservedMediaCount": 0,
+      "removedCount": 17,
+      "remainingCount": 0,
+      "verificationPassed": true,
+      "refinementPasses": 1,
+      "status": "PEOPLE_REMOVED_REVIEW_RECOMMENDED",
+      "error": null,
+      "maskCoveragePercent": 7.44,
+      "maskUrl": "/uploads/booth_free_master_prj-free-c6dfea0e_1798291887864_31f00d_mask.png",
+      "overlayUrl": "/uploads/booth_free_master_prj-free-c6dfea0e_1798291887864_31f00d_overlay.jpg"
+    },
+    "reconstructionQuality": {
+      "overallVerdict": "REVIEW_RECOMMENDED",
+      "auditedOnFinalMaster": true,
+      "globalEdgeScale": 1.01,
+      "regionCount": 4,
+      "flaggedRegionCount": 1,
+      "regions": [
+        {
+          "regionIndex": 0,
+          "bbox": {
+            "x1": 818,
+            "y1": 280,
+            "x2": 1005,
+            "y2": 598
+          },
+          "normalizedBbox": {
+            "x1": 0.6086,
+            "y1": 0.3704,
+            "x2": 0.7478,
+            "y2": 0.791
+          },
+          "areaPercent": 3.13,
+          "occludedFixtureEdgeDensity": 0.1149,
+          "seamGradientRatio": 1.182,
+          "interiorSharpnessRatio": 0.683,
+          "interiorLuminanceStd": 30.19,
+          "fgBoundaryEdgeRetention": 0.979,
+          "fgBoundaryCorr": 0.9932,
+          "fgOverlapPx": 0,
+          "verdict": "CLEAN",
+          "reasons": []
+        },
+        {
+          "regionIndex": 1,
+          "bbox": {
+            "x1": 482,
+            "y1": 291,
+            "x2": 659,
+            "y2": 444
+          },
+          "normalizedBbox": {
+            "x1": 0.3586,
+            "y1": 0.3849,
+            "x2": 0.4903,
+            "y2": 0.5873
+          },
+          "areaPercent": 1.59,
+          "occludedFixtureEdgeDensity": 0.0701,
+          "seamGradientRatio": 1.75,
+          "interiorSharpnessRatio": 0.68,
+          "interiorLuminanceStd": 49.47,
+          "fgBoundaryEdgeRetention": 0.98,
+          "fgBoundaryCorr": 0.9982,
+          "fgOverlapPx": 0,
+          "verdict": "CLEAN",
+          "reasons": []
+        },
+        {
+          "regionIndex": 2,
+          "bbox": {
+            "x1": 1251,
+            "y1": 298,
+            "x2": 1344,
+            "y2": 531
+          },
+          "normalizedBbox": {
+            "x1": 0.9308,
+            "y1": 0.3942,
+            "x2": 1,
+            "y2": 0.7024
+          },
+          "areaPercent": 1.52,
+          "occludedFixtureEdgeDensity": 0.133,
+          "seamGradientRatio": 0.929,
+          "interiorSharpnessRatio": 0.542,
+          "interiorLuminanceStd": 35.85,
+          "fgBoundaryEdgeRetention": 0.989,
+          "fgBoundaryCorr": 0.994,
+          "fgOverlapPx": 0,
+          "verdict": "REVIEW_RECOMMENDED",
+          "reasons": [
+            "Restored area (1.52% frame) exhibits softer reconstructed texture than surrounding booth geometry (sharpness ratio 0.54, tone std 35.9); inspect before publishing."
+          ]
+        },
+        {
+          "regionIndex": 3,
+          "bbox": {
+            "x1": 0,
+            "y1": 322,
+            "x2": 124,
+            "y2": 445
+          },
+          "normalizedBbox": {
+            "x1": 0,
+            "y1": 0.4259,
+            "x2": 0.0923,
+            "y2": 0.5886
+          },
+          "areaPercent": 1.2,
+          "occludedFixtureEdgeDensity": 0.1143,
+          "seamGradientRatio": 1.232,
+          "interiorSharpnessRatio": 0.386,
+          "interiorLuminanceStd": 24.69,
+          "fgBoundaryEdgeRetention": 1.016,
+          "fgBoundaryCorr": 0.9958,
+          "fgOverlapPx": 0,
+          "verdict": "CLEAN",
+          "reasons": []
+        }
+      ],
+      "flaggedRegions": [
+        {
+          "regionIndex": 2,
+          "bbox": {
+            "x1": 1251,
+            "y1": 298,
+            "x2": 1344,
+            "y2": 531
+          },
+          "normalizedBbox": {
+            "x1": 0.9308,
+            "y1": 0.3942,
+            "x2": 1,
+            "y2": 0.7024
+          },
+          "areaPercent": 1.52,
+          "occludedFixtureEdgeDensity": 0.133,
+          "seamGradientRatio": 0.929,
+          "interiorSharpnessRatio": 0.542,
+          "interiorLuminanceStd": 35.85,
+          "fgBoundaryEdgeRetention": 0.989,
+          "fgBoundaryCorr": 0.994,
+          "fgOverlapPx": 0,
+          "verdict": "REVIEW_RECOMMENDED",
+          "reasons": [
+            "Restored area (1.52% frame) exhibits softer reconstructed texture than surrounding booth geometry (sharpness ratio 0.54, tone std 35.9); inspect before publishing."
+          ]
+        }
+      ]
+    },
+    "finalMasterResidualCheck": {
+      "auditedOnFinalMaster": true,
+      "evaluatedDimensions": {
+        "width": 1344,
+        "height": 756
+      },
+      "scanCoverage": {
+        "fullFrame": true,
+        "tilesScanned": 2,
+        "edgeStripsPadded": true,
+        "tileOverlapBand": "36%-64%"
+      },
+      "latencyMs": 1734,
+      "confirmedResidualCount": 0,
+      "ambiguousCandidateCount": 0,
+      "ambiguousHumanLikeCount": 0,
+      "preservedMediaHitCount": 0,
+      "passed": true,
+      "confirmedResiduals": [],
+      "ambiguousCandidates": []
+    },
+    "superResolution": {
+      "requested": true,
+      "executed": true,
+      "provider": "LOCAL_ONNX",
+      "model": "CoderViking/realesr-general-x4v3-onnx@c6a97170 (BSD-3-Clause)",
+      "scaleFactor": 4,
+      "nativeOutputDimensions": {
+        "width": 5376,
+        "height": 3024
+      },
+      "latencyMs": 3839,
+      "skippedReason": null,
+      "detailHonestyNote": "Neural super-resolution output derived from 1344x756 captured source; improves edge crispness without substituting for native optical 4K capture."
+    },
+    "geometryCorrection": {
+      "applied": false,
+      "tiltDeg": 0,
+      "supportingLines": 5,
+      "origW": 1344,
+      "origH": 756,
+      "cropX": 0,
+      "cropY": 0,
+      "cropW": 1344,
+      "cropH": 756,
+      "affine2x3": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ]
+      ]
+    },
+    "qualityWarnings": [
+      "Bystanders were removed, but 1 restored region(s) in the final delivered master occluded adjacent booth structure/fixtures whose unseen detail cannot be factually reconstructed from a single photo. Inspect before/after or keep the original."
+    ]
+  },
+  "fixture2_dobot_irex2022": {
+    "projectId": "prj-free-74e44f1d",
+    "sourceSha256": "f3d8d3645d3baf623062a1580be4674b06a659ddd7fb3c1f526e4b37ace7d654",
+    "latencyMs": 23213,
+    "status": "COMPLETED_CLEAN",
+    "versionId": "bver-free-1798291921533-8bf7a5",
+    "original": {
+      "url": "/uploads/capture-1798291921077-54476050.jpg",
+      "width": 1702,
+      "height": 1276,
+      "aspectRatio": 1.3339,
+      "bytes": 260861,
+      "sha256": "f3d8d3645d3baf623062a1580be4674b06a659ddd7fb3c1f526e4b37ace7d654",
+      "qualityTier": "MEDIUM",
+      "isLowResolution": false,
+      "isBlurry": false
+    },
+    "master": {
+      "url": "/uploads/booth_free_master_prj-free-74e44f1d_1798291921533_8bf7a5_master.jpg",
+      "filename": "booth_free_master_prj-free-74e44f1d_1798291921533_8bf7a5_master.jpg",
+      "width": 4096,
+      "height": 3072,
+      "bytes": 1845369,
+      "sha256": "d48de1284c2e7268e3b5a25446a267e1cbff828e14621279faacd581a27f845f"
+    },
+    "derivatives": {
+      "master": {
+        "url": "/uploads/booth_free_master_prj-free-74e44f1d_1798291921533_8bf7a5_master.jpg",
+        "filename": "booth_free_master_prj-free-74e44f1d_1798291921533_8bf7a5_master.jpg",
+        "width": 4096,
+        "height": 3072,
+        "bytes": 1845369,
+        "sha256": "d48de1284c2e7268e3b5a25446a267e1cbff828e14621279faacd581a27f845f"
+      },
+      "desktop4k": {
+        "url": "/uploads/booth_free_master_prj-free-74e44f1d_1798291921533_8bf7a5_4k.jpg",
+        "filename": "booth_free_master_prj-free-74e44f1d_1798291921533_8bf7a5_4k.jpg",
+        "width": 3840,
+        "height": 2880,
+        "bytes": 1382183,
+        "sha256": "61c042a8a025cf16b74b109536f3aca9cb0c15b93e1e976736e61e79407c1e42"
+      },
+      "standard2k": {
+        "url": "/uploads/booth_free_master_prj-free-74e44f1d_1798291921533_8bf7a5_2k.jpg",
+        "filename": "booth_free_master_prj-free-74e44f1d_1798291921533_8bf7a5_2k.jpg",
+        "width": 2560,
+        "height": 1920,
+        "bytes": 685235,
+        "sha256": "86fd8056097bc22153423c0ea86105325e31b221864546eef8ce38b0055febd0"
+      },
+      "mobile1080p": {
+        "url": "/uploads/booth_free_master_prj-free-74e44f1d_1798291921533_8bf7a5_1080p.jpg",
+        "filename": "booth_free_master_prj-free-74e44f1d_1798291921533_8bf7a5_1080p.jpg",
+        "width": 1920,
+        "height": 1440,
+        "bytes": 416386,
+        "sha256": "4bc7fe5d6702723db4f4f691686418295d3c5e7d26dedc497c22f3343011ce8b"
+      }
+    },
+    "peopleRemoval": {
+      "requested": true,
+      "providerConfigured": true,
+      "provider": "LOCAL_ONNX",
+      "modelsUsed": [
+        "onnxmodelzoo/MaskRCNN-10@82192d49 (Apache-2.0)",
+        "vietanhdev/MobileSAM@9effc01a (Apache-2.0)",
+        "Carve/LaMa-ONNX@c3c0c9e4 lama_fp32 (Apache-2.0)"
+      ],
+      "initialDetectedCount": 8,
+      "preservedMediaCount": 0,
+      "removedCount": 8,
+      "remainingCount": 0,
+      "verificationPassed": true,
+      "refinementPasses": 0,
+      "status": "PEOPLE_REMOVED_VERIFIED",
+      "error": null,
+      "maskCoveragePercent": 1.66,
+      "maskUrl": "/uploads/booth_free_master_prj-free-74e44f1d_1798291921533_8bf7a5_mask.png",
+      "overlayUrl": "/uploads/booth_free_master_prj-free-74e44f1d_1798291921533_8bf7a5_overlay.jpg"
+    },
+    "reconstructionQuality": {
+      "overallVerdict": "COMMERCIAL_CLEAN",
+      "auditedOnFinalMaster": true,
+      "globalEdgeScale": 0.922,
+      "regionCount": 3,
+      "flaggedRegionCount": 0,
+      "regions": [
+        {
+          "regionIndex": 0,
+          "bbox": {
+            "x1": 394,
+            "y1": 618,
+            "x2": 548,
+            "y2": 807
+          },
+          "normalizedBbox": {
+            "x1": 0.2315,
+            "y1": 0.4843,
+            "x2": 0.322,
+            "y2": 0.6324
+          },
+          "areaPercent": 0.92,
+          "occludedFixtureEdgeDensity": 0.1581,
+          "seamGradientRatio": 1.108,
+          "interiorSharpnessRatio": 0.601,
+          "interiorLuminanceStd": 37.56,
+          "fgBoundaryEdgeRetention": 0.955,
+          "fgBoundaryCorr": 0.9938,
+          "fgOverlapPx": 0,
+          "verdict": "CLEAN",
+          "reasons": []
+        },
+        {
+          "regionIndex": 1,
+          "bbox": {
+            "x1": 61,
+            "y1": 631,
+            "x2": 170,
+            "y2": 783
+          },
+          "normalizedBbox": {
+            "x1": 0.0358,
+            "y1": 0.4945,
+            "x2": 0.0999,
+            "y2": 0.6136
+          },
+          "areaPercent": 0.5,
+          "occludedFixtureEdgeDensity": 0.1571,
+          "seamGradientRatio": 1.031,
+          "interiorSharpnessRatio": 0.599,
+          "interiorLuminanceStd": 29.33,
+          "fgBoundaryEdgeRetention": 1.014,
+          "fgBoundaryCorr": 0.9927,
+          "fgOverlapPx": 0,
+          "verdict": "CLEAN",
+          "reasons": []
+        },
+        {
+          "regionIndex": 2,
+          "bbox": {
+            "x1": 717,
+            "y1": 694,
+            "x2": 786,
+            "y2": 817
+          },
+          "normalizedBbox": {
+            "x1": 0.4213,
+            "y1": 0.5439,
+            "x2": 0.4618,
+            "y2": 0.6403
+          },
+          "areaPercent": 0.24,
+          "occludedFixtureEdgeDensity": 0.1234,
+          "seamGradientRatio": 1.118,
+          "interiorSharpnessRatio": 0.622,
+          "interiorLuminanceStd": 45.19,
+          "fgBoundaryEdgeRetention": 0.922,
+          "fgBoundaryCorr": 0.9952,
+          "fgOverlapPx": 0,
+          "verdict": "CLEAN",
+          "reasons": []
+        }
+      ],
+      "flaggedRegions": []
+    },
+    "finalMasterResidualCheck": {
+      "auditedOnFinalMaster": true,
+      "evaluatedDimensions": {
+        "width": 1702,
+        "height": 1276
+      },
+      "scanCoverage": {
+        "fullFrame": true,
+        "tilesScanned": 2,
+        "edgeStripsPadded": true,
+        "tileOverlapBand": "36%-64%"
+      },
+      "latencyMs": 1420,
+      "confirmedResidualCount": 0,
+      "ambiguousCandidateCount": 0,
+      "ambiguousHumanLikeCount": 0,
+      "preservedMediaHitCount": 0,
+      "passed": true,
+      "confirmedResiduals": [],
+      "ambiguousCandidates": []
+    },
+    "superResolution": {
+      "requested": true,
+      "executed": true,
+      "provider": "LOCAL_ONNX",
+      "model": "CoderViking/realesr-general-x4v3-onnx@c6a97170 (BSD-3-Clause)",
+      "scaleFactor": 4,
+      "nativeOutputDimensions": {
+        "width": 6400,
+        "height": 4800
+      },
+      "latencyMs": 6736,
+      "skippedReason": null,
+      "detailHonestyNote": "Neural super-resolution output derived from 1702x1276 captured source; improves edge crispness without substituting for native optical 4K capture."
+    },
+    "geometryCorrection": {
+      "applied": false,
+      "tiltDeg": 0,
+      "supportingLines": 1,
+      "origW": 1702,
+      "origH": 1276,
+      "cropX": 0,
+      "cropY": 0,
+      "cropW": 1702,
+      "cropH": 1276,
+      "affine2x3": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ]
+      ]
+    },
+    "qualityWarnings": []
+  },
+  "fixture3_nova_original": {
+    "projectId": "prj-free-8208a805",
+    "sourceSha256": "0bcb081c522c84cd7623aaa4a22836020544cf42a17d0bf84cffcd0e985eb90a",
+    "latencyMs": 27409,
+    "status": "COMPLETED_REVIEW_RECOMMENDED",
+    "versionId": "bver-free-1798291946457-92990b",
+    "original": {
+      "url": "/uploads/capture-1798291945247-549733302.jpg",
+      "width": 1344,
+      "height": 756,
+      "aspectRatio": 1.7778,
+      "bytes": 644314,
+      "sha256": "0bcb081c522c84cd7623aaa4a22836020544cf42a17d0bf84cffcd0e985eb90a",
+      "qualityTier": "MEDIUM",
+      "isLowResolution": false,
+      "isBlurry": false
+    },
+    "master": {
+      "url": "/uploads/booth_free_master_prj-free-8208a805_1798291946457_92990b_master.jpg",
+      "filename": "booth_free_master_prj-free-8208a805_1798291946457_92990b_master.jpg",
+      "width": 4096,
+      "height": 2237,
+      "bytes": 1514463,
+      "sha256": "00e0a9a1c51690448a935c80a48ce65c985821c491a48792784b2092bb8e979f"
+    },
+    "derivatives": {
+      "master": {
+        "url": "/uploads/booth_free_master_prj-free-8208a805_1798291946457_92990b_master.jpg",
+        "filename": "booth_free_master_prj-free-8208a805_1798291946457_92990b_master.jpg",
+        "width": 4096,
+        "height": 2237,
+        "bytes": 1514463,
+        "sha256": "00e0a9a1c51690448a935c80a48ce65c985821c491a48792784b2092bb8e979f"
+      },
+      "desktop4k": {
+        "url": "/uploads/booth_free_master_prj-free-8208a805_1798291946457_92990b_4k.jpg",
+        "filename": "booth_free_master_prj-free-8208a805_1798291946457_92990b_4k.jpg",
+        "width": 3840,
+        "height": 2097,
+        "bytes": 1132894,
+        "sha256": "d17f3aa56a292b2b0f5b6ab80f43f274ef3d9242b1303ce85c7e8636bc9415f7"
+      },
+      "standard2k": {
+        "url": "/uploads/booth_free_master_prj-free-8208a805_1798291946457_92990b_2k.jpg",
+        "filename": "booth_free_master_prj-free-8208a805_1798291946457_92990b_2k.jpg",
+        "width": 2560,
+        "height": 1398,
+        "bytes": 555312,
+        "sha256": "60b0887cd93b3c94b301a52dd0820748599001480df04045df79d2fa2ce2c0fb"
+      },
+      "mobile1080p": {
+        "url": "/uploads/booth_free_master_prj-free-8208a805_1798291946457_92990b_1080p.jpg",
+        "filename": "booth_free_master_prj-free-8208a805_1798291946457_92990b_1080p.jpg",
+        "width": 1920,
+        "height": 1049,
+        "bytes": 331974,
+        "sha256": "d7c1d8ddb3da577f63c833ee29df6d36236ccaffaaeb80e2d61d6f1859a67b2c"
+      }
+    },
+    "peopleRemoval": {
+      "requested": true,
+      "providerConfigured": true,
+      "provider": "LOCAL_ONNX",
+      "modelsUsed": [
+        "onnxmodelzoo/MaskRCNN-10@82192d49 (Apache-2.0)",
+        "vietanhdev/MobileSAM@9effc01a (Apache-2.0)",
+        "Carve/LaMa-ONNX@c3c0c9e4 lama_fp32 (Apache-2.0)"
+      ],
+      "initialDetectedCount": 10,
+      "preservedMediaCount": 1,
+      "removedCount": 10,
+      "remainingCount": 0,
+      "verificationPassed": true,
+      "refinementPasses": 0,
+      "status": "PEOPLE_REMOVED_REVIEW_RECOMMENDED",
+      "error": null,
+      "maskCoveragePercent": 11.5,
+      "maskUrl": "/uploads/booth_free_master_prj-free-8208a805_1798291946457_92990b_mask.png",
+      "overlayUrl": "/uploads/booth_free_master_prj-free-8208a805_1798291946457_92990b_overlay.jpg"
+    },
+    "reconstructionQuality": {
+      "overallVerdict": "PRODUCT_BOUNDARY_REVIEW_RECOMMENDED",
+      "auditedOnFinalMaster": true,
+      "globalEdgeScale": 0.989,
+      "regionCount": 5,
+      "flaggedRegionCount": 4,
+      "regions": [
+        {
+          "regionIndex": 0,
+          "bbox": {
+            "x1": 935,
+            "y1": 290,
+            "x2": 1042,
+            "y2": 667
+          },
+          "normalizedBbox": {
+            "x1": 0.7062,
+            "y1": 0.4011,
+            "x2": 0.787,
+            "y2": 0.9225
+          },
+          "areaPercent": 2.66,
+          "occludedFixtureEdgeDensity": 0.1496,
+          "seamGradientRatio": 0.974,
+          "interiorSharpnessRatio": 0.662,
+          "interiorLuminanceStd": 39.25,
+          "fgBoundaryEdgeRetention": 0.975,
+          "fgBoundaryCorr": 0.9936,
+          "fgOverlapPx": 0,
+          "verdict": "UNCERTAIN_OCCLUSION",
+          "reasons": [
+            "Large foreground bystander (2.66% frame) occluded high-detail adjacent booth fixture (boundary edge density 0.15, interior sharpness ratio 0.66); unseen hidden details cannot be factually invented from one photo — review or keep original."
+          ]
+        },
+        {
+          "regionIndex": 1,
+          "bbox": {
+            "x1": 810,
+            "y1": 304,
+            "x2": 946,
+            "y2": 723
+          },
+          "normalizedBbox": {
+            "x1": 0.6118,
+            "y1": 0.4205,
+            "x2": 0.7145,
+            "y2": 1
+          },
+          "areaPercent": 4.06,
+          "occludedFixtureEdgeDensity": 0.0912,
+          "seamGradientRatio": 0.816,
+          "interiorSharpnessRatio": 0.281,
+          "interiorLuminanceStd": 24.29,
+          "fgBoundaryEdgeRetention": 1.028,
+          "fgBoundaryCorr": 0.9884,
+          "fgOverlapPx": 0,
+          "verdict": "PRODUCT_BOUNDARY_REVIEW_NEEDED",
+          "reasons": [
+            "Visible foreground product/logo edge near restored boundary (4.06% frame) degraded in final master (norm edge retention 1.028, border corr 0.9884, fg overlap px 0); inspect or keep original."
+          ]
+        },
+        {
+          "regionIndex": 2,
+          "bbox": {
+            "x1": 1302,
+            "y1": 324,
+            "x2": 1324,
+            "y2": 391
+          },
+          "normalizedBbox": {
+            "x1": 0.9834,
+            "y1": 0.4481,
+            "x2": 1,
+            "y2": 0.5408
+          },
+          "areaPercent": 0.1,
+          "occludedFixtureEdgeDensity": 0.2688,
+          "seamGradientRatio": 0.87,
+          "interiorSharpnessRatio": 0.953,
+          "interiorLuminanceStd": 37.18,
+          "fgBoundaryEdgeRetention": 1.046,
+          "fgBoundaryCorr": 0.9883,
+          "fgOverlapPx": 0,
+          "verdict": "PRODUCT_BOUNDARY_REVIEW_NEEDED",
+          "reasons": [
+            "Visible foreground product/logo edge near restored boundary (0.1% frame) degraded in final master (norm edge retention 1.046, border corr 0.9883, fg overlap px 0); inspect or keep original."
+          ]
+        },
+        {
+          "regionIndex": 3,
+          "bbox": {
+            "x1": 72,
+            "y1": 336,
+            "x2": 229,
+            "y2": 723
+          },
+          "normalizedBbox": {
+            "x1": 0.0544,
+            "y1": 0.4647,
+            "x2": 0.173,
+            "y2": 1
+          },
+          "areaPercent": 4.03,
+          "occludedFixtureEdgeDensity": 0.0701,
+          "seamGradientRatio": 0.786,
+          "interiorSharpnessRatio": 0.498,
+          "interiorLuminanceStd": 35.27,
+          "fgBoundaryEdgeRetention": 0.98,
+          "fgBoundaryCorr": 0.9978,
+          "fgOverlapPx": 0,
+          "verdict": "REVIEW_RECOMMENDED",
+          "reasons": [
+            "Restored area (4.03% frame) exhibits softer reconstructed texture than surrounding booth geometry (sharpness ratio 0.50, tone std 35.3); inspect before publishing."
+          ]
+        },
+        {
+          "regionIndex": 4,
+          "bbox": {
+            "x1": 0,
+            "y1": 379,
+            "x2": 70,
+            "y2": 515
+          },
+          "normalizedBbox": {
+            "x1": 0,
+            "y1": 0.5242,
+            "x2": 0.0529,
+            "y2": 0.7123
+          },
+          "areaPercent": 0.79,
+          "occludedFixtureEdgeDensity": 0.1386,
+          "seamGradientRatio": 1.266,
+          "interiorSharpnessRatio": 0.527,
+          "interiorLuminanceStd": 29.84,
+          "fgBoundaryEdgeRetention": 1.01,
+          "fgBoundaryCorr": 0.9966,
+          "fgOverlapPx": 0,
+          "verdict": "CLEAN",
+          "reasons": []
+        }
+      ],
+      "flaggedRegions": [
+        {
+          "regionIndex": 0,
+          "bbox": {
+            "x1": 935,
+            "y1": 290,
+            "x2": 1042,
+            "y2": 667
+          },
+          "normalizedBbox": {
+            "x1": 0.7062,
+            "y1": 0.4011,
+            "x2": 0.787,
+            "y2": 0.9225
+          },
+          "areaPercent": 2.66,
+          "occludedFixtureEdgeDensity": 0.1496,
+          "seamGradientRatio": 0.974,
+          "interiorSharpnessRatio": 0.662,
+          "interiorLuminanceStd": 39.25,
+          "fgBoundaryEdgeRetention": 0.975,
+          "fgBoundaryCorr": 0.9936,
+          "fgOverlapPx": 0,
+          "verdict": "UNCERTAIN_OCCLUSION",
+          "reasons": [
+            "Large foreground bystander (2.66% frame) occluded high-detail adjacent booth fixture (boundary edge density 0.15, interior sharpness ratio 0.66); unseen hidden details cannot be factually invented from one photo — review or keep original."
+          ]
+        },
+        {
+          "regionIndex": 1,
+          "bbox": {
+            "x1": 810,
+            "y1": 304,
+            "x2": 946,
+            "y2": 723
+          },
+          "normalizedBbox": {
+            "x1": 0.6118,
+            "y1": 0.4205,
+            "x2": 0.7145,
+            "y2": 1
+          },
+          "areaPercent": 4.06,
+          "occludedFixtureEdgeDensity": 0.0912,
+          "seamGradientRatio": 0.816,
+          "interiorSharpnessRatio": 0.281,
+          "interiorLuminanceStd": 24.29,
+          "fgBoundaryEdgeRetention": 1.028,
+          "fgBoundaryCorr": 0.9884,
+          "fgOverlapPx": 0,
+          "verdict": "PRODUCT_BOUNDARY_REVIEW_NEEDED",
+          "reasons": [
+            "Visible foreground product/logo edge near restored boundary (4.06% frame) degraded in final master (norm edge retention 1.028, border corr 0.9884, fg overlap px 0); inspect or keep original."
+          ]
+        },
+        {
+          "regionIndex": 2,
+          "bbox": {
+            "x1": 1302,
+            "y1": 324,
+            "x2": 1324,
+            "y2": 391
+          },
+          "normalizedBbox": {
+            "x1": 0.9834,
+            "y1": 0.4481,
+            "x2": 1,
+            "y2": 0.5408
+          },
+          "areaPercent": 0.1,
+          "occludedFixtureEdgeDensity": 0.2688,
+          "seamGradientRatio": 0.87,
+          "interiorSharpnessRatio": 0.953,
+          "interiorLuminanceStd": 37.18,
+          "fgBoundaryEdgeRetention": 1.046,
+          "fgBoundaryCorr": 0.9883,
+          "fgOverlapPx": 0,
+          "verdict": "PRODUCT_BOUNDARY_REVIEW_NEEDED",
+          "reasons": [
+            "Visible foreground product/logo edge near restored boundary (0.1% frame) degraded in final master (norm edge retention 1.046, border corr 0.9883, fg overlap px 0); inspect or keep original."
+          ]
+        },
+        {
+          "regionIndex": 3,
+          "bbox": {
+            "x1": 72,
+            "y1": 336,
+            "x2": 229,
+            "y2": 723
+          },
+          "normalizedBbox": {
+            "x1": 0.0544,
+            "y1": 0.4647,
+            "x2": 0.173,
+            "y2": 1
+          },
+          "areaPercent": 4.03,
+          "occludedFixtureEdgeDensity": 0.0701,
+          "seamGradientRatio": 0.786,
+          "interiorSharpnessRatio": 0.498,
+          "interiorLuminanceStd": 35.27,
+          "fgBoundaryEdgeRetention": 0.98,
+          "fgBoundaryCorr": 0.9978,
+          "fgOverlapPx": 0,
+          "verdict": "REVIEW_RECOMMENDED",
+          "reasons": [
+            "Restored area (4.03% frame) exhibits softer reconstructed texture than surrounding booth geometry (sharpness ratio 0.50, tone std 35.3); inspect before publishing."
+          ]
+        }
+      ]
+    },
+    "finalMasterResidualCheck": {
+      "auditedOnFinalMaster": true,
+      "evaluatedDimensions": {
+        "width": 1324,
+        "height": 723
+      },
+      "scanCoverage": {
+        "fullFrame": true,
+        "tilesScanned": 2,
+        "edgeStripsPadded": true,
+        "tileOverlapBand": "36%-64%"
+      },
+      "latencyMs": 1395,
+      "confirmedResidualCount": 0,
+      "ambiguousCandidateCount": 0,
+      "ambiguousHumanLikeCount": 0,
+      "preservedMediaHitCount": 1,
+      "passed": true,
+      "confirmedResiduals": [],
+      "ambiguousCandidates": []
+    },
+    "superResolution": {
+      "requested": true,
+      "executed": true,
+      "provider": "LOCAL_ONNX",
+      "model": "CoderViking/realesr-general-x4v3-onnx@c6a97170 (BSD-3-Clause)",
+      "scaleFactor": 4,
+      "nativeOutputDimensions": {
+        "width": 5376,
+        "height": 3024
+      },
+      "latencyMs": 3957,
+      "skippedReason": null,
+      "detailHonestyNote": "Neural super-resolution output derived from 1344x756 captured source; improves edge crispness without substituting for native optical 4K capture."
+    },
+    "geometryCorrection": {
+      "applied": true,
+      "tiltDeg": 1.314,
+      "supportingLines": 33,
+      "origW": 1344,
+      "origH": 756,
+      "cropX": 10,
+      "cropY": 16,
+      "cropW": 1324,
+      "cropH": 723,
+      "affine2x3": [
+        [
+          0.99973704,
+          0.02293162,
+          -18.49143902
+        ],
+        [
+          -0.02293162,
+          0.99973704,
+          -0.49055356
+        ]
+      ]
+    },
+    "qualityWarnings": [
+      "Bystanders were removed, but 4 region(s) in the final delivered master showed potential edge softening near a visible foreground product or logo. Inspect before/after or keep the original."
+    ],
+    "revertAndPinRestorationVerified": true
+  },
+  "edgeFailureAndQualityChecks": {
+    "aiUnavailableStatus": "PROVIDER_UNAVAILABLE",
+    "aiUnavailableTokensCharged": 0,
+    "lowResDetected": true,
+    "lowResMasterWidthHonest": 480
+  },
+  "securityBoundaryChecks": {
+    "novaUnauthMaster": 401,
+    "novaCrossMaster": 403,
+    "dobotUnauthMaster": 401,
+    "dobotCrossMaster": 403,
+    "apexUnauthMaster": 401,
+    "apexCrossMaster": 403,
+    "pano360GuardStatus": 409,
+    "pano360GuardCode": "PANORAMIC_360_PROTECTED",
+    "pano360Unauth": 401,
+    "pano360Cross": 403,
+    "pano360Owner": 200
+  },
+  "browserLiveVerification": {
+    "desktopApex": {
+      "href": "https://3d2r-dark-minimal-flow-preview-production.up.railway.app/?projectId=prj-free-c6dfea0e",
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-c6dfea0e_1798291887864_31f00d_4k.jpg",
+        "decodedWidth": 3840,
+        "decodedHeight": 2160,
+        "planeW": 177.78,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 966,
+        "viewportHeight": 543,
+        "viewportAspect": 1.778,
+        "sourceAspect": 1.778,
+        "renderedImageCssWidth": 966,
+        "renderedImageCssHeight": 543,
+        "renderedAreaRatio": 0.458,
+        "cleanFullViewActive": false,
+        "pinsHidden": false,
+        "compactPinsMode": false,
+        "maxTextureSize": 8192,
+        "pixelRatio": 1
+      },
+      "resPill": "3840×2160 · 4K CLEANED MASTER",
+      "riHudPresent": false,
+      "qualityBadgeText": "REVIEW RECOMMENDED · Occluded Fixture",
+      "warningVisible": true,
+      "containerRect": {
+        "w": 966,
+        "h": 543
+      },
+      "overflowX": false
+    },
+    "desktopDobot": {
+      "href": "https://3d2r-dark-minimal-flow-preview-production.up.railway.app/?projectId=prj-free-74e44f1d",
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-74e44f1d_1798291921533_8bf7a5_4k.jpg",
+        "decodedWidth": 3840,
+        "decodedHeight": 2880,
+        "planeW": 133.33,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 966,
+        "viewportHeight": 644,
+        "viewportAspect": 1.5,
+        "sourceAspect": 1.333,
+        "renderedImageCssWidth": 859,
+        "renderedImageCssHeight": 644,
+        "renderedAreaRatio": 0.482,
+        "cleanFullViewActive": false,
+        "pinsHidden": false,
+        "compactPinsMode": false,
+        "maxTextureSize": 8192,
+        "pixelRatio": 1
+      },
+      "resPill": "3840×2880 · 4K CLEANED MASTER",
+      "riHudPresent": false,
+      "qualityBadgeText": "4096×3072 · 8 Bystander(s) Removed",
+      "warningVisible": false,
+      "containerRect": {
+        "w": 966,
+        "h": 644
+      },
+      "overflowX": false
+    },
+    "desktopNova": {
+      "href": "https://3d2r-dark-minimal-flow-preview-production.up.railway.app/?projectId=prj-free-8208a805",
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-8208a805_1798291946457_92990b_4k.jpg",
+        "decodedWidth": 3840,
+        "decodedHeight": 2097,
+        "planeW": 183.12,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 966,
+        "viewportHeight": 528,
+        "viewportAspect": 1.831,
+        "sourceAspect": 1.831,
+        "renderedImageCssWidth": 966,
+        "renderedImageCssHeight": 528,
+        "renderedAreaRatio": 0.445,
+        "cleanFullViewActive": false,
+        "pinsHidden": false,
+        "compactPinsMode": false,
+        "maxTextureSize": 8192,
+        "pixelRatio": 1
+      },
+      "resPill": "3840×2097 · 4K CLEANED MASTER",
+      "riHudPresent": false,
+      "qualityBadgeText": "REVIEW RECOMMENDED · Occluded Fixture",
+      "warningVisible": true,
+      "containerRect": {
+        "w": 966,
+        "h": 528
+      },
+      "overflowX": false
+    },
+    "mobileCleanFullViewEnter": {
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-8208a805_1798291946457_92990b_4k.jpg",
+        "decodedWidth": 3840,
+        "decodedHeight": 2097,
+        "planeW": 183.12,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 801,
+        "viewportHeight": 344,
+        "viewportAspect": 2.328,
+        "sourceAspect": 1.831,
+        "renderedImageCssWidth": 630,
+        "renderedImageCssHeight": 344,
+        "renderedAreaRatio": 0.786,
+        "cleanFullViewActive": true,
+        "pinsHidden": true,
+        "compactPinsMode": true,
+        "maxTextureSize": 8192,
+        "pixelRatio": 1
+      },
+      "pins": {
+        "visibleCount": 0,
+        "overlapCount": 0,
+        "rects": [],
+        "pinsHidden": true
+      }
+    },
+    "mobileCleanFullViewReveal": {
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-8208a805_1798291946457_92990b_4k.jpg",
+        "decodedWidth": 3840,
+        "decodedHeight": 2097,
+        "planeW": 183.12,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 801,
+        "viewportHeight": 344,
+        "viewportAspect": 2.328,
+        "sourceAspect": 1.831,
+        "renderedImageCssWidth": 630,
+        "renderedImageCssHeight": 344,
+        "renderedAreaRatio": 0.786,
+        "cleanFullViewActive": true,
+        "pinsHidden": false,
+        "compactPinsMode": true,
+        "maxTextureSize": 8192,
+        "pixelRatio": 1
+      },
+      "pins": {
+        "visibleCount": 3,
+        "overlapCount": 0,
+        "rects": [
+          {
+            "id": "pin-slot-1",
+            "x": 398,
+            "y": 190,
+            "w": 26,
+            "h": 26
+          },
+          {
+            "id": "pin-slot-2",
+            "x": 251,
+            "y": 197,
+            "w": 26,
+            "h": 26
+          },
+          {
+            "id": "pin-slot-3",
+            "x": 285,
+            "y": 144,
+            "w": 26,
+            "h": 26
+          }
+        ],
+        "pinsHidden": false
+      }
+    }
+  },
+  "cropComparisonMeta": {
+    "apexCrops": [
+      1290,
+      1440
+    ],
+    "dobot200": [
+      1680,
+      1280
+    ],
+    "nova100": [
+      1410,
+      1420
+    ]
+  }
+}
