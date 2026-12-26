@@ -6657,6 +6657,7 @@
 
       camera.position.set(st.panX, st.panY, curZ);
       camera.lookAt(st.panX, st.panY, 0);
+      camera.updateMatrixWorld(true);
       if (controls) {
         controls.enabled = false;
       }
@@ -6679,6 +6680,9 @@
         pixelRatio: renderer ? renderer.getPixelRatio() : 1
       };
       if (typeof updateFovButtonLabel === 'function') updateFovButtonLabel();
+      if (typeof recalculatePinpointPositions === 'function' && window.activeProjectData) {
+        recalculatePinpointPositions(window.activeProjectData);
+      }
       if (typeof updateHotspots === 'function') updateHotspots();
       if (renderer && scene && camera) renderer.render(scene, camera);
     }
@@ -8737,7 +8741,12 @@
         if (!spot.domElement) return;
         
         let wp = spot.worldPos;
-        if (!(wp instanceof THREE.Vector3)) {
+        if (isRectilinear) {
+          const u = typeof spot.u === 'number' ? spot.u : (typeof spot.pinData?.u === 'number' ? spot.pinData.u : 0.5);
+          const v = typeof spot.v === 'number' ? spot.v : (typeof spot.pinData?.v === 'number' ? spot.pinData.v : 0.5);
+          wp = new THREE.Vector3((u - 0.5) * st.planeW, (0.5 - v) * st.planeH, 0.25);
+          spot.worldPos = wp;
+        } else if (!(wp instanceof THREE.Vector3)) {
           if (wp && typeof wp.x === 'number') {
             wp = new THREE.Vector3(wp.x, wp.y, wp.z);
           } else {
