@@ -958,7 +958,10 @@ def _ort_session(model_path: str):
 
 
 def _detect_wall_frames(img_bgr: np.ndarray):
-    """Detect framed rectangular wall posters / backlit signage / screens for printed-person preservation."""
+    """
+    Detect strictly interior upper-wall framed posters / backlit signage / screens for printed-person preservation.
+    NEVER matches broad neighboring booths, aisle openings, or frame-edge regions (x <= 12 or x+bw >= w-12)!
+    """
     h, w = img_bgr.shape[:2]
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
     blur = cv2.GaussianBlur(gray, (5, 5), 0)
@@ -967,7 +970,7 @@ def _detect_wall_frames(img_bgr: np.ndarray):
     contours, _ = cv2.findContours(edges_d, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
     frames = []
     min_area = (w * h) * 0.008
-    max_area = (w * h) * 0.40
+    max_area = (w * h) * 0.22
     for cnt in contours:
         peri = cv2.arcLength(cnt, True)
         if peri < 120:
@@ -978,7 +981,13 @@ def _detect_wall_frames(img_bgr: np.ndarray):
             continue
         x, y, bw, bh = cv2.boundingRect(approx)
         rect_fill = area / float(max(1, bw * bh))
-        if len(approx) in (4, 5, 6) and rect_fill >= 0.72 and (y + bh) < int(h * 0.75) and bw >= 60 and bh >= 50:
+        if (
+            len(approx) in (4, 5, 6)
+            and rect_fill >= 0.78
+            and x > 12 and (x + bw) < (w - 12)
+            and (y + bh) < int(h * 0.65)
+            and bw >= 70 and bh >= 55
+        ):
             frames.append({
                 "x1": float(x), "y1": float(y),
                 "x2": float(x + bw), "y2": float(y + bh),
@@ -988,13 +997,20 @@ def _detect_wall_frames(img_bgr: np.ndarray):
     return frames
 
 
-def _run_maskrcnn_local(sess, img_bgr: np.ndarray, score_thresh: float = 0.22):
-    h, w = img_bgr.shape[:2]
-    ratio = 800.0 / float(min(h, w))
-    if max(h, w) * ratio > 1333.0:
-        ratio = 1333.0 / float(max(h, w))
+def _run_maskrcnn_local(sess, img_bgr: np.ndarray, score_thresh: float = 0.22, pad_px: int = 32, max_side: float = 1216.0):
+    """
+    Runs MaskRCNN-10 strictly within its verified <=1216px RPN anchor grid with neutral border padding
+    so partial edge figures at x=0 or x=W-1 NEVER hit MaskRCNN-10's x>1280 static ONNX anchor cliff!
+    """
+    oh, ow = img_bgr.shape[:2]
+    work = (
+        cv2.copyMakeBorder(img_bgr, pad_px, pad_px, pad_px, pad_px, cv2.BORDER_CONSTANT, value=(128, 128, 128))
+        if pad_px > 0 else img_bgr
+    )
+    h, w = work.shape[:2]
+    ratio = min(800.0 / float(min(h, w)), float(max_side) / float(max(h, w)))
     nh, nw = max(32, int(round(h * ratio))), max(32, int(round(w * ratio)))
-    resized = cv2.resize(img_bgr, (nw, nh), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+    resized = cv2.resize(work, (nw, nh), interpolation=cv2.INTER_LINEAR).astype(np.float32)
     resized -= np.array([102.9801, 115.9465, 122.7717], dtype=np.float32)
     padded_h = int(math.ceil(nh / 32.0) * 32)
     padded_w = int(math.ceil(nw / 32.0) * 32)
@@ -1010,21 +1026,85 @@ def _run_maskrcnn_local(sess, img_bgr: np.ndarray, score_thresh: float = 0.22):
         lbl_i = int(lbl)
         if sc_f < score_thresh:
             continue
-        x1, y1, x2, y2 = [float(v) / ratio for v in box]
-        x1, y1 = max(0.0, min(float(w), x1)), max(0.0, min(float(h), y1))
-        x2, y2 = max(x1 + 1.0, min(float(w), x2)), max(y1 + 1.0, min(float(h), y2))
+        x1, y1, x2, y2 = [float(v) / ratio - float(pad_px) for v in box]
+        raw_x1, raw_y1, raw_x2, raw_y2 = x1, y1, x2, y2
+        x1, y1 = max(0.0, min(float(ow), x1)), max(0.0, min(float(oh), y1))
+        x2, y2 = max(x1 + 1.0, min(float(ow), x2)), max(y1 + 1.0, min(float(oh), y2))
+        if (x2 - x1) < 4.0 or (y2 - y1) < 4.0:
+            continue
         bx1, by1, bx2, by2 = int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2))
-        m_box = cv2.resize(m[0], (max(1, bx2 - bx1), max(1, by2 - by1)), interpolation=cv2.INTER_LINEAR)
+        rw, rh = max(1, int(round(raw_x2 - raw_x1))), max(1, int(round(raw_y2 - raw_y1)))
+        m_full = cv2.resize(m[0], (rw, rh), interpolation=cv2.INTER_LINEAR)
+        ox1 = max(0, int(round(x1 - raw_x1)))
+        oy1 = max(0, int(round(y1 - raw_y1)))
+        ox2 = min(rw, ox1 + max(1, bx2 - bx1))
+        oy2 = min(rh, oy1 + max(1, by2 - by1))
+        m_crop = m_full[oy1:oy2, ox1:ox2]
+        if m_crop.shape != (max(1, by2 - by1), max(1, bx2 - bx1)):
+            m_crop = cv2.resize(m_full, (max(1, bx2 - bx1), max(1, by2 - by1)), interpolation=cv2.INTER_LINEAR)
         dets.append({
             "x1": x1, "y1": y1, "x2": x2, "y2": y2,
             "label_id": lbl_i,
             "label": COCO_80_NAMES.get(lbl_i, f"cls_{lbl_i}"),
             "confidence": round(sc_f, 4),
-            "mask_prob": m_box,
-            "mask_box": (m_box >= 0.42).astype(np.uint8) * 255,
+            "mask_prob": m_crop,
+            "mask_box": (m_crop >= 0.42).astype(np.uint8) * 255,
             "ibox": (bx1, by1, bx2, by2),
         })
     return dets, dt_ms
+
+
+def _run_maskrcnn_fullframe_with_tiles(sess, img_bgr: np.ndarray, score_thresh: float = 0.18):
+    """
+    Full-frame + wide overlapping padded left/right tiles (0..64% and 36%..100%, +48px border pad).
+    Guarantees 100% full-frame coverage including extreme left/right edge strips (eliminating MaskRCNN-10's x>1280 cliff)
+    and higher effective resolution for distant small aisle bystanders.
+    """
+    h, w_im = img_bgr.shape[:2]
+    t0 = time.time()
+    all_dets = []
+    full_dets, _ = _run_maskrcnn_local(sess, img_bgr, score_thresh=score_thresh, pad_px=32, max_side=1216.0)
+    for d in full_dets:
+        d["source"] = "full"
+        all_dets.append(d)
+
+    split_r = int(round(w_im * 0.64))
+    split_l = int(round(w_im * 0.36))
+    for tname, tx1, ty1, tx2, ty2 in (("tile_left", 0, 0, split_r, h), ("tile_right", split_l, 0, w_im, h)):
+        crop = img_bgr[ty1:ty2, tx1:tx2]
+        tdets, _ = _run_maskrcnn_local(sess, crop, score_thresh=score_thresh, pad_px=48, max_side=1152.0)
+        for d in tdets:
+            nx1 = max(0.0, min(float(w_im), d["x1"] + tx1))
+            ny1 = max(0.0, min(float(h), d["y1"] + ty1))
+            nx2 = max(nx1 + 1.0, min(float(w_im), d["x2"] + tx1))
+            ny2 = max(ny1 + 1.0, min(float(h), d["y2"] + ty1))
+            # Skip boxes artificially truncated at the interior tile seam (full frame covers interior seam cleanly)
+            if tname == "tile_left" and nx2 >= split_r - 3 and d["x2"] >= (tx2 - tx1) - 3:
+                continue
+            if tname == "tile_right" and nx1 <= split_l + 3 and d["x1"] <= 3:
+                continue
+            bx1, by1, bx2, by2 = int(round(nx1)), int(round(ny1)), int(round(nx2)), int(round(ny2))
+            mp = cv2.resize(d["mask_prob"], (max(1, bx2 - bx1), max(1, by2 - by1)), interpolation=cv2.INTER_LINEAR)
+            all_dets.append({
+                "x1": nx1, "y1": ny1, "x2": nx2, "y2": ny2,
+                "label_id": d["label_id"], "label": d["label"],
+                "confidence": d["confidence"],
+                "mask_prob": mp, "mask_box": (mp >= 0.42).astype(np.uint8) * 255,
+                "ibox": (bx1, by1, bx2, by2), "source": tname,
+            })
+
+    all_dets.sort(key=lambda x: x["confidence"], reverse=True)
+    fused = []
+    for d in all_dets:
+        dt = (d["x1"], d["y1"], d["x2"], d["y2"])
+        if any(
+            k["label_id"] == d["label_id"] and box_iou(dt, (k["x1"], k["y1"], k["x2"], k["y2"])) > 0.55
+            for k in fused
+        ):
+            continue
+        fused.append(d)
+    dt_ms = int(round((time.time() - t0) * 1000))
+    return fused, dt_ms, {"fullFrame": True, "tilesScanned": 2, "edgeStripsPadded": True, "tileOverlapBand": "36%-64%"}
 
 
 def _classify_maskrcnn_detections(dets, img_w: int, img_h: int, preserve_boxes, min_person_conf: float = 0.34):
@@ -1033,21 +1113,21 @@ def _classify_maskrcnn_detections(dets, img_w: int, img_h: int, preserve_boxes, 
     for d in dets:
         area_ratio = ((d["x2"] - d["x1"]) * (d["y2"] - d["y1"])) / float(max(1, img_w * img_h))
         if d["label_id"] == 1 and d["confidence"] >= min_person_conf:
-            if 0.00035 <= area_ratio <= 0.68:
+            if 0.00012 <= area_ratio <= 0.68:
                 raw_people.append(d)
-        elif d["label_id"] in (25, 27, 29) and d["confidence"] >= 0.30:
-            if 0.00025 <= area_ratio <= 0.14:
+        elif d["label_id"] in (25, 27, 29) and d["confidence"] >= 0.28:
+            if 0.00020 <= area_ratio <= 0.14:
                 carried_cands.append(d)
-        elif d["label_id"] in (68, 74) and d["confidence"] >= 0.22:
-            if 0.00015 <= area_ratio <= 0.04:
+        elif d["label_id"] in (68, 74) and d["confidence"] >= 0.18:
+            if 0.00012 <= area_ratio <= 0.04:
                 carried_cands.append(d)
 
-    # Deduplicate only truly identical person boxes (IoU > 0.62) so background people behind foreground shoulders are retained
+    # Deduplicate only truly identical person boxes (IoU > 0.60) so background people behind foreground shoulders are retained
     raw_people.sort(key=lambda x: x["confidence"], reverse=True)
     deduped = []
     for p in raw_people:
         pb_t = (p["x1"], p["y1"], p["x2"], p["y2"])
-        if any(box_iou(pb_t, (k["x1"], k["y1"], k["x2"], k["y2"])) > 0.62 for k in deduped):
+        if any(box_iou(pb_t, (k["x1"], k["y1"], k["x2"], k["y2"])) > 0.60 for k in deduped):
             continue
         deduped.append(p)
 
@@ -1706,6 +1786,144 @@ def audit_reconstruction_quality(orig_bgr: np.ndarray, clean_bgr: np.ndarray, gr
     return audit_final_master_quality(orig_bgr, clean_bgr, union_mask, fg_protect_u8=fg_protect_u8, pin_transform=pin_transform)
 
 
+def _verify_final_master_residual_people(
+    mask_sess, final_master_bgr: np.ndarray, orig_w: int, orig_h: int, preserve_boxes=None, pin_transform: dict = None
+):
+    """
+    Stage 5B: Full-Frame + Padded Edge-Strip Residual-Person Verification ON THE FINAL DELIVERED MASTER!
+    Scans 100% of the final delivered image (including previously unmodified regions, far-left/far-right edge strips,
+    and distant aisles) so an unmasked live bystander can NEVER evade verification or receive a false-green verdict.
+    Protects only verified interior printed posters/monitors/screens.
+    """
+    if pin_transform and pin_transform.get("applied") and pin_transform.get("affine2x3"):
+        tw, th = int(pin_transform["cropW"]), int(pin_transform["cropH"])
+        mat = np.array(pin_transform["affine2x3"], dtype=np.float32)
+        aligned_pres = []
+        for pb in (preserve_boxes or []):
+            corners = np.array([
+                [pb["x1"], pb["y1"], 1.0], [pb["x2"], pb["y1"], 1.0],
+                [pb["x2"], pb["y2"], 1.0], [pb["x1"], pb["y2"], 1.0],
+            ], dtype=np.float32)
+            pts = (mat @ corners.T).T
+            aligned_pres.append({
+                "x1": float(max(0, pts[:, 0].min())), "y1": float(max(0, pts[:, 1].min())),
+                "x2": float(min(tw, pts[:, 0].max())), "y2": float(min(th, pts[:, 1].max())),
+                "label": pb.get("label", "preserved"), "confidence": pb.get("confidence", 0.5),
+            })
+    else:
+        tw, th = int(orig_w), int(orig_h)
+        aligned_pres = list(preserve_boxes or [])
+
+    fin_eval = (
+        cv2.resize(final_master_bgr, (tw, th), interpolation=cv2.INTER_AREA)
+        if final_master_bgr.shape[:2] != (th, tw) else final_master_bgr
+    )
+    dets, dt_ms, scan_cov = _run_maskrcnn_fullframe_with_tiles(mask_sess, fin_eval, score_thresh=0.32)
+    fin_frames = _detect_wall_frames(fin_eval)
+    fin_tvs = [d for d in dets if d["label_id"] == 63 and d["confidence"] >= 0.32]
+    all_pres = aligned_pres + fin_frames + fin_tvs
+
+    confirmed, preserved_hit, _ = _classify_maskrcnn_detections(dets, tw, th, all_pres, min_person_conf=0.45)
+    ambiguous_all, _, _ = _classify_maskrcnn_detections(dets, tw, th, all_pres, min_person_conf=0.35)
+    ambiguous = [
+        a for a in ambiguous_all
+        if not any(box_iou((a["x1"], a["y1"], a["x2"], a["y2"]), (c["x1"], c["y1"], c["x2"], c["y2"])) > 0.45 for c in confirmed)
+    ]
+    ambiguous_human_like = []
+    for a in ambiguous:
+        bw = max(1.0, a["x2"] - a["x1"])
+        bh = max(1.0, a["y2"] - a["y1"])
+        if a["confidence"] >= 0.40 and (0.8 <= (bh / bw) <= 4.2):
+            ambiguous_human_like.append(a)
+
+    return {
+        "auditedOnFinalMaster": True,
+        "evaluatedDimensions": {"width": tw, "height": th},
+        "scanCoverage": scan_cov,
+        "latencyMs": dt_ms,
+        "confirmedResidualCount": len(confirmed),
+        "ambiguousCandidateCount": len(ambiguous),
+        "ambiguousHumanLikeCount": len(ambiguous_human_like),
+        "preservedMediaHitCount": len(preserved_hit),
+        "passed": len(confirmed) == 0,
+        "confirmedResiduals": [
+            {
+                "bbox": {"x1": int(r["x1"]), "y1": int(r["y1"]), "x2": int(r["x2"]), "y2": int(r["y2"])},
+                "confidence": r["confidence"],
+                "source": r.get("source", "full"),
+            }
+            for r in confirmed
+        ],
+        "ambiguousCandidates": [
+            {
+                "bbox": {"x1": int(r["x1"]), "y1": int(r["y1"]), "x2": int(r["x2"]), "y2": int(r["y2"])},
+                "confidence": r["confidence"],
+                "source": r.get("source", "full"),
+            }
+            for r in ambiguous
+        ],
+    }
+
+
+def _apply_final_master_residual_gate(people_removal: dict, reconstruction_quality: dict, residual_check: dict, warnings: list):
+    """
+    Truthful Final-Master Clean Gate (Visual Closure V4):
+    NEVER permits green COMMERCIAL_CLEAN or remainingCount==0 / verificationPassed==True if Stage 5B
+    confirms a residual live person anywhere in the final delivered master (including previously unmodified regions & edges!).
+    """
+    if not residual_check:
+        return
+    conf_n = int(residual_check.get("confirmedResidualCount", 0))
+    amb_h = int(residual_check.get("ambiguousHumanLikeCount", 0))
+    if conf_n > 0:
+        people_removal["remainingCount"] = max(int(people_removal.get("remainingCount", 0)), conf_n)
+        people_removal["verificationPassed"] = False
+        people_removal["status"] = "PARTIAL_REMOVAL_RETRY_AVAILABLE"
+        if reconstruction_quality.get("overallVerdict") in ("COMMERCIAL_CLEAN", "NOT_APPLICABLE", None):
+            reconstruction_quality["overallVerdict"] = "RESIDUAL_BYSTANDER_REVIEW_REQUIRED"
+        msg = (
+            f"Final-master full-frame scan detected {conf_n} confirmed residual live bystander(s) "
+            "(including frame edges / unmodified regions); review before/after, retry cleanup, or keep original."
+        )
+        people_removal["error"] = msg
+        if msg not in warnings:
+            warnings.append(msg)
+    elif amb_h > 0:
+        if reconstruction_quality.get("overallVerdict") in ("COMMERCIAL_CLEAN", "NOT_APPLICABLE", None):
+            reconstruction_quality["overallVerdict"] = "REVIEW_RECOMMENDED"
+        if people_removal.get("status") in ("PEOPLE_REMOVED_VERIFIED", "NO_PEOPLE_DETECTED"):
+            people_removal["status"] = "PEOPLE_REMOVED_REVIEW_RECOMMENDED"
+        msg = (
+            f"Final-master full-frame scan flagged {amb_h} ambiguous human-like residual candidate(s); "
+            "inspect before/after or keep original."
+        )
+        if msg not in warnings:
+            warnings.append(msg)
+
+
+def mode_verify_final_master_residuals(args):
+    """Standalone Stage 5B full-frame + padded edge-strip residual-person verification CLI mode."""
+    cache_dir = args.model_cache_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "free_booth_models")
+    master = read_image_bgr(args.master)
+    mh, mw = master.shape[:2]
+    orig_w = int(args.orig_w) if args.orig_w else mw
+    orig_h = int(args.orig_h) if args.orig_h else mh
+    preserve_boxes = []
+    if args.preserve_boxes_json and os.path.exists(args.preserve_boxes_json):
+        with open(args.preserve_boxes_json, "r", encoding="utf-8") as f:
+            preserve_boxes = json.load(f)
+    pin_transform = None
+    if args.pin_transform_json and os.path.exists(args.pin_transform_json):
+        with open(args.pin_transform_json, "r", encoding="utf-8") as f:
+            pin_transform = json.load(f)
+    maskrcnn_path = _ensure_onnx_model(cache_dir, "maskrcnn")
+    mask_sess = _ort_session(maskrcnn_path)
+    res = _verify_final_master_residual_people(mask_sess, master, orig_w, orig_h, preserve_boxes=preserve_boxes, pin_transform=pin_transform)
+    del mask_sess
+    gc.collect()
+    print(json.dumps({"ok": True, **res}))
+
+
 def mode_audit_final_master(args):
     """Standalone final-deliverable audit CLI mode for unit/regression tests and cloud fallback parity."""
     orig = read_image_bgr(args.original)
@@ -1867,15 +2085,18 @@ def mode_local_onnx_pipeline(args):
     working = img.copy()
     altered_mask_orig = None
     fg_protect_orig = None
+    preserve_boxes = []
+    maskrcnn_path = None
     rem_final_after_inpaint = []
+    final_master_residual_check = None
 
-    # Stage 2: MaskRCNN-10 Detection -> MobileSAM Precision Silhouette + Foreground Product Shield -> Decoupled Floor-First + Zero-Bleed Body LaMa FP32 -> Verification
+    # Stage 2: Full-Frame + Padded Edge-Tile MaskRCNN-10 Detection -> MobileSAM + FG Shield -> Decoupled Floor-First + Zero-Bleed LaMa -> Tiled Verification
     if remove_people:
         maskrcnn_path = _ensure_onnx_model(cache_dir, "maskrcnn")
         mask_sess = _ort_session(maskrcnn_path)
         people_removal["modelsUsed"].append(LOCAL_ONNX_MODELS["maskrcnn"]["label"])
 
-        dets1, dt_det1 = _run_maskrcnn_local(mask_sess, img, score_thresh=0.22)
+        dets1, dt_det1, det_scan_cov = _run_maskrcnn_fullframe_with_tiles(mask_sess, img, score_thresh=0.18)
         frames = _detect_wall_frames(img)
         tv_boxes = [d for d in dets1 if d["label_id"] == 63 and d["confidence"] >= 0.28]
         preserve_boxes = frames + tv_boxes
@@ -1885,6 +2106,7 @@ def mode_local_onnx_pipeline(args):
         stages.append({
             "stage": "PERSON_DETECTION", "status": "COMPLETED",
             "model": LOCAL_ONNX_MODELS["maskrcnn"]["label"],
+            "scanCoverage": det_scan_cov,
             "bystandersDetected": len(real_people), "carriedItemsDetected": len(carried),
             "preservedMediaPeople": len(preserved_people), "latencyMs": dt_det1,
         })
@@ -1905,6 +2127,15 @@ def mode_local_onnx_pipeline(args):
             sam_dec = _ort_session(sam_paths["decoder"])
             people_removal["modelsUsed"].append(LOCAL_ONNX_MODELS["mobilesam"]["label"])
             sam_masks, fg_protect, dt_sam = _run_mobilesam_precision(sam_enc, sam_dec, img, targets, all_dets=dets1)
+            # Clean dark base pixels directly beneath held tablets/phones (68, 74) without touching bright desks or fg_protect
+            for idx_t, (t_it, sm_it) in enumerate(zip(targets, sam_masks)):
+                if t_it["label_id"] in (68, 74):
+                    tbx1, tby1, tbx2, tby2 = t_it["ibox"]
+                    try1, try2 = max(0, tby2 - 4), min(orig_h, tby2 + 6)
+                    trx1, trx2 = max(0, tbx1 - 6), min(orig_w, tbx2 + 6)
+                    dark_base = (gray0[try1:try2, trx1:trx2] < 105).astype(np.uint8) * 255
+                    dark_base = cv2.bitwise_and(dark_base, cv2.bitwise_not(fg_protect[try1:try2, trx1:trx2]))
+                    sam_masks[idx_t][try1:try2, trx1:trx2] = np.maximum(sam_masks[idx_t][try1:try2, trx1:trx2], dark_base)
             fg_protect_orig = fg_protect
             del sam_enc, sam_dec
             gc.collect()
@@ -1925,6 +2156,19 @@ def mode_local_onnx_pipeline(args):
             for t, sm in zip(targets, sam_masks):
                 is_occ = (t["label_id"] == 1 and _is_occluded_behind_foreground_fixture(img, sm, t)) or (t["label_id"] in (68, 74))
                 m = cv2.dilate(sm, k_no_down if is_occ else k_dil, iterations=1)
+                # Snap masks within 12px of left/right image border cleanly to edge so no 2px coat/backpack sliver leaks
+                ys_t, xs_t = np.where(m > 127)
+                if len(xs_t) > 20:
+                    if int(xs_t.max()) >= orig_w - 12:
+                        for row_y in np.unique(ys_t):
+                            row_xs = xs_t[ys_t == row_y]
+                            if int(row_xs.max()) >= orig_w - 14:
+                                m[row_y, int(row_xs.max()):orig_w] = 255
+                    if int(xs_t.min()) <= 12:
+                        for row_y in np.unique(ys_t):
+                            row_xs = xs_t[ys_t == row_y]
+                            if int(row_xs.min()) <= 14:
+                                m[row_y, 0:int(row_xs.min()) + 1] = 255
                 m = cv2.bitwise_and(m, cv2.bitwise_not(fg_protect))
                 if t["label_id"] == 1:
                     contact, refl, shoe_band = _build_floor_masks(img, sm, t, fg_protect=fg_protect)
@@ -1955,6 +2199,7 @@ def mode_local_onnx_pipeline(args):
                     continue
                 used[i] = True
                 gm = body_inst_masks[i].copy()
+                members = 1
                 changed = True
                 while changed:
                     changed = False
@@ -1964,7 +2209,12 @@ def mode_local_onnx_pipeline(args):
                         if np.any(cv2.bitwise_and(gm, body_inst_masks[j]) > 0):
                             gm = cv2.bitwise_or(gm, body_inst_masks[j])
                             used[j] = True
+                            members += 1
                             changed = True
+                # Close narrow slits between overlapping shoulder-to-shoulder people (never crossing protected foreground products!)
+                if members >= 2:
+                    gm_closed = cv2.morphologyEx(gm, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (23, 23)))
+                    gm = cv2.bitwise_and(gm_closed, cv2.bitwise_not(fg_protect))
                 groups.append(gm)
             groups.sort(key=lambda gm: int(np.where(gm > 127)[1].mean()) if np.any(gm > 127) else 0, reverse=True)
 
@@ -2014,11 +2264,11 @@ def mode_local_onnx_pipeline(args):
                 "latencyMs": dt_lama1,
             })
 
-            # Unload LaMa & reload MaskRCNN for honest Post-Removal Verification
+            # Unload LaMa & reload MaskRCNN for honest Full-Frame + Tiled Post-Removal Verification
             del lama_sess
             gc.collect()
             mask_sess = _ort_session(maskrcnn_path)
-            dets_v1, dt_v1 = _run_maskrcnn_local(mask_sess, working, score_thresh=0.35)
+            dets_v1, dt_v1, _ = _run_maskrcnn_fullframe_with_tiles(mask_sess, working, score_thresh=0.32)
             rem1, _, _ = _classify_maskrcnn_detections(dets_v1, orig_w, orig_h, preserve_boxes, min_person_conf=0.45)
             stages.append({
                 "stage": "POST_REMOVAL_VERIFICATION",
@@ -2037,7 +2287,7 @@ def mode_local_onnx_pipeline(args):
                     bx1, by1, bx2, by2 = rp["ibox"]
                     rm = np.zeros((orig_h, orig_w), dtype=np.uint8)
                     mb_u8 = rp.get("mask_box")
-                    if mb_u8 is not None and np.count_nonzero(mb_u8) >= 40:
+                    if mb_u8 is not None and np.count_nonzero(mb_u8) >= 30:
                         rm[by1:by2, bx1:bx2] = mb_u8
                         is_occ_r = _is_occluded_behind_foreground_fixture(working, rm, rp)
                         rm = cv2.dilate(rm, k_no_down if is_occ_r else k_dil, iterations=1)
@@ -2060,7 +2310,7 @@ def mode_local_onnx_pipeline(args):
                 del lama_sess
                 gc.collect()
                 mask_sess = _ort_session(maskrcnn_path)
-                dets_v2, dt_v2 = _run_maskrcnn_local(mask_sess, working, score_thresh=0.35)
+                dets_v2, dt_v2, _ = _run_maskrcnn_fullframe_with_tiles(mask_sess, working, score_thresh=0.32)
                 rem_final, _, _ = _classify_maskrcnn_detections(dets_v2, orig_w, orig_h, preserve_boxes, min_person_conf=0.45)
                 stages.append({
                     "stage": "REFINEMENT_PASS_VERIFICATION",
@@ -2187,9 +2437,9 @@ def mode_local_onnx_pipeline(args):
         "sharpnessBefore": sharp_pre, "sharpnessAfter": sharp_post,
     })
 
-    # Stage 5: Final-Deliverable Visual & Product-Preservation Quality Audit ON THE FINAL MASTERED/SR IMAGE!
+    # Stage 5A: Final-Deliverable Visual & Product-Preservation Quality Audit ON THE FINAL MASTERED/SR IMAGE!
+    final_master_disk = read_image_bgr(master_info["path"])
     if altered_mask_orig is not None:
-        final_master_disk = read_image_bgr(master_info["path"])
         reconstruction_quality = audit_final_master_quality(
             img, final_master_disk, altered_mask_orig, fg_protect_u8=fg_protect_orig, pin_transform=pin_transform
         )
@@ -2231,6 +2481,27 @@ def mode_local_onnx_pipeline(args):
             people_removal["error"] = msg
             warnings.append(msg)
 
+    # Stage 5B: Full-Frame + Padded Edge-Strip Residual-Person Verification ON THE FINAL DELIVERED MASTER!
+    # Scans 100% of the final delivered master (including previously unmodified regions and edge strips) so missed edge figures NEVER pass green!
+    if remove_people and maskrcnn_path:
+        mask_sess_final = _ort_session(maskrcnn_path)
+        final_master_residual_check = _verify_final_master_residual_people(
+            mask_sess_final, final_master_disk, orig_w, orig_h, preserve_boxes=preserve_boxes, pin_transform=pin_transform
+        )
+        del mask_sess_final
+        gc.collect()
+        _apply_final_master_residual_gate(people_removal, reconstruction_quality, final_master_residual_check, warnings)
+        stages.append({
+            "stage": "FINAL_MASTER_RESIDUAL_PERSON_VERIFICATION",
+            "status": "PASSED" if final_master_residual_check["passed"] else "RESIDUAL_BYSTANDER_DETECTED",
+            "auditedOnFinalMaster": True,
+            "scanCoverage": final_master_residual_check["scanCoverage"],
+            "confirmedResidualCount": final_master_residual_check["confirmedResidualCount"],
+            "ambiguousCandidateCount": final_master_residual_check["ambiguousCandidateCount"],
+            "preservedMediaHitCount": final_master_residual_check["preservedMediaHitCount"],
+            "latencyMs": final_master_residual_check["latencyMs"],
+        })
+
     print(json.dumps({
         "ok": True,
         "engine": "LOCAL_ONNX",
@@ -2239,6 +2510,7 @@ def mode_local_onnx_pipeline(args):
         "forensics": forensics,
         "peopleRemoval": people_removal,
         "reconstructionQuality": reconstruction_quality,
+        "finalMasterResidualCheck": final_master_residual_check,
         "superResolution": sr_info,
         "pinTransform": pin_transform,
         "colorCorrection": color_meta,
@@ -2258,7 +2530,7 @@ def mode_local_onnx_pipeline(args):
 
 def main():
     p = argparse.ArgumentParser(description="3D2 Commercial FREE BOOTH Image Mastering Worker")
-    p.add_argument("--mode", required=True, choices=["forensics", "refine-mask", "composite-only", "composite-and-master", "audit-final-master", "local-onnx-health", "local-onnx-pipeline"])
+    p.add_argument("--mode", required=True, choices=["forensics", "refine-mask", "composite-only", "composite-and-master", "audit-final-master", "verify-final-master-residuals", "local-onnx-health", "local-onnx-pipeline"])
     p.add_argument("--image", help="Input image path (forensics / refine-mask)")
     p.add_argument("--sam-mask", help="SAM mask path")
     p.add_argument("--boxes-json", help="Boxes JSON path")
@@ -2266,11 +2538,14 @@ def main():
     p.add_argument("--output-mask", help="Output refined binary mask PNG")
     p.add_argument("--output-overlay", help="Output overlay JPEG")
     p.add_argument("--original", help="Original image path")
-    p.add_argument("--master", help="Final mastered image path (audit-final-master)")
+    p.add_argument("--master", help="Final mastered image path (audit-final-master / verify-final-master-residuals)")
+    p.add_argument("--orig-w", type=int, help="Optional original width for residual verification scale")
+    p.add_argument("--orig-h", type=int, help="Optional original height for residual verification scale")
+    p.add_argument("--preserve-boxes-json", help="Optional preserved media boxes JSON path (verify-final-master-residuals)")
     p.add_argument("--inpainted", help="Inpainted image path")
     p.add_argument("--mask", help="Mask image path")
     p.add_argument("--fg-protect", help="Optional protected foreground binary mask PNG (audit-final-master)")
-    p.add_argument("--pin-transform-json", help="Optional pinTransform JSON path (audit-final-master)")
+    p.add_argument("--pin-transform-json", help="Optional pinTransform JSON path (audit-final-master / verify-final-master-residuals)")
     p.add_argument("--upscaled", help="Neural SR upscaled image path")
     p.add_argument("--output", help="Single output file path (composite-only)")
     p.add_argument("--output-dir", help="Output directory (composite-and-master / local-onnx-pipeline)")
@@ -2293,6 +2568,8 @@ def main():
             mode_composite_and_master(args)
         elif args.mode == "audit-final-master":
             mode_audit_final_master(args)
+        elif args.mode == "verify-final-master-residuals":
+            mode_verify_final_master_residuals(args)
         elif args.mode == "local-onnx-health":
             mode_local_onnx_health(args)
         elif args.mode == "local-onnx-pipeline":

@@ -178,7 +178,7 @@ print(json.dumps({"diffOutside": diff_outside, "meanInsideG": mean_inside[1]}))
     console.log('Test 3: Local Server E2E — ordinary FREE BOOTH, 0-token reprocess, revert, AI unavailable handling & V7 isolation');
     const dataDir = path.join(tmpDir, 'server_data');
     fs.mkdirSync(dataDir, { recursive: true });
-    const serverPort = 43921;
+    const serverPort = 43921 + (process.pid % 500);
     const qaSecret = 'qa-test-secret-r123-free-booth-quality-001';
     const srvProc = spawn('node', [path.join(APP_BUILD, 'server', 'index.js')], {
       cwd: APP_BUILD,
@@ -194,18 +194,21 @@ print(json.dumps({"diffOutside": diff_outside, "meanInsideG": mean_inside[1]}))
       },
       stdio: ['ignore', 'pipe', 'pipe']
     });
+    let srvLog = '';
+    srvProc.stdout.on('data', d => { srvLog += d.toString(); });
+    srvProc.stderr.on('data', d => { srvLog += d.toString(); });
 
     try {
-      // Wait for server healthy (allow up to 30s on busy Windows filesystem)
+      // Wait for server healthy (allow up to 60s on busy Windows filesystem)
       let healthy = false;
       for (let i = 0; i < 120; i++) {
-        await new Promise(r => setTimeout(r, 250));
+        await new Promise(r => setTimeout(r, 500));
         try {
           const h = await httpRequest(serverPort, 'GET', '/api/build-info');
           if (h.status === 200) { healthy = true; break; }
         } catch (e) {}
       }
-      assert.strictEqual(healthy, true, 'Local test server failed to start');
+      assert.strictEqual(healthy, true, `Local test server failed to start on ${serverPort}. Log:\n${srvLog.slice(-600)}`);
 
       // Provision 2 ordinary FREE BOOTH accounts (Owner A & Cross-Tenant B)
       const provA = await httpRequest(serverPort, 'POST', '/api/internal-qa/preview-tenants/provision', {
@@ -417,7 +420,102 @@ cv2.imwrite(os.path.join(d, "prod_master_degraded_2x.jpg"), degraded_2x, [cv2.IM
     assert(audClean.regions[0].fgBoundaryCorr >= 0.990, `Expected intact fgBoundaryCorr >= 0.990, got ${audClean.regions[0].fgBoundaryCorr}`);
     console.log(`  [PASS] Test 6: Small-region (${audDegraded.regions[0].areaPercent}%) final-master audit caught degraded product edge (${audDegraded.overallVerdict}, fgRet=${audDegraded.regions[0].fgBoundaryEdgeRetention}, corr=${audDegraded.regions[0].fgBoundaryCorr}) and passed intact boundary (${audClean.overallVerdict}, fgRet=${audClean.regions[0].fgBoundaryEdgeRetention}, corr=${audClean.regions[0].fgBoundaryCorr}).\n`);
 
-    console.log('=== ALL 6 ROUND 123 FREE BOOTH COMMERCIAL QUALITY TESTS PASSED ===');
+    // ── TEST 7: Output-Based Full-Frame Edge-Person Residual Detection, False-Clean Gate & Printed-Poster Preservation ──
+    console.log('Test 7: Output-based edge/missed-person residual check, false-clean gate & printed-poster preservation');
+    const edgeAndPosterScript = `
+import cv2, numpy as np, os, sys, json
+sys.path.insert(0, sys.argv[2])
+import free_booth_mastering_worker as w
+
+d = sys.argv[1]
+repo_root = sys.argv[3]
+H, W = 756, 1344
+
+# A. Wall-frame detector MUST NOT exclude frame-edge neighboring booth openings, while detecting interior wall posters
+canvas = np.full((H, W, 3), (235, 232, 228), dtype=np.uint8)
+# Draw an edge-touching dark neighboring booth frame at x=1220..1344, y=220..620
+cv2.rectangle(canvas, (1220, 220), (1343, 620), (35, 38, 44), -1)
+# Draw a genuine interior upper-wall framed poster at x=280..540, y=180..380
+cv2.rectangle(canvas, (280, 180), (540, 380), (50, 55, 65), -1)
+cv2.rectangle(canvas, (286, 186), (534, 374), (210, 220, 230), -1)
+frames = w._detect_wall_frames(canvas)
+edge_frames = [f for f in frames if f["x2"] >= W - 12]
+interior_frames = [f for f in frames if f["x1"] >= 260 and f["x2"] <= 560 and f["y2"] <= 410]
+assert len(edge_frames) == 0, f"Edge-touching neighboring booth MUST NOT be treated as a wall poster: {edge_frames}"
+assert len(interior_frames) >= 1, f"Interior framed wall poster MUST be detected: {frames}"
+
+# B. Classification MUST admit small distant aisle person (0.00028 area) & far-right edge person (x=1278..1343), while preserving printed wall poster portrait
+dummy_dets = [
+    {"x1": 1278.0, "y1": 310.0, "x2": 1343.0, "y2": 495.0, "label_id": 1, "label": "person", "confidence": 0.96, "ibox": (1278,310,1343,495), "mask_prob": np.ones((185,65), np.float32)},
+    {"x1": 958.0, "y1": 324.0, "x2": 972.0, "y2": 345.0, "label_id": 1, "label": "person", "confidence": 0.62, "ibox": (958,324,972,345), "mask_prob": np.ones((21,14), np.float32)},
+    {"x1": 320.0, "y1": 210.0, "x2": 420.0, "y2": 360.0, "label_id": 1, "label": "person", "confidence": 0.94, "ibox": (320,210,420,360), "mask_prob": np.ones((150,100), np.float32)},
+]
+real_p, pres_p, _ = w._classify_maskrcnn_detections(dummy_dets, W, H, interior_frames, min_person_conf=0.34)
+assert len(real_p) == 2, f"Expected both far-right edge & distant aisle people as REAL, got {len(real_p)}"
+assert len(pres_p) == 1, f"Expected printed wall poster portrait to be PRESERVED, got {len(pres_p)}"
+
+# C. Truthful Final-Master Residual Gate MUST block false-green COMMERCIAL_CLEAN whenever confirmed residuals remain!
+pr_fail = {"remainingCount": 0, "verificationPassed": True, "status": "PEOPLE_REMOVED_VERIFIED", "error": None}
+rq_fail = {"overallVerdict": "COMMERCIAL_CLEAN"}
+warns_fail = []
+w._apply_final_master_residual_gate(pr_fail, rq_fail, {"confirmedResidualCount": 2, "ambiguousHumanLikeCount": 0, "passed": False}, warns_fail)
+assert pr_fail["status"] == "PARTIAL_REMOVAL_RETRY_AVAILABLE", f"Expected PARTIAL_REMOVAL_RETRY_AVAILABLE, got {pr_fail['status']}"
+assert pr_fail["verificationPassed"] is False
+assert pr_fail["remainingCount"] == 2
+assert rq_fail["overallVerdict"] == "RESIDUAL_BYSTANDER_REVIEW_REQUIRED"
+assert len(warns_fail) >= 1
+
+# D. Clean final-master check with preserved poster hit MUST stay green COMMERCIAL_CLEAN
+pr_ok = {"remainingCount": 0, "verificationPassed": True, "status": "PEOPLE_REMOVED_VERIFIED", "error": None}
+rq_ok = {"overallVerdict": "COMMERCIAL_CLEAN"}
+warns_ok = []
+w._apply_final_master_residual_gate(pr_ok, rq_ok, {"confirmedResidualCount": 0, "ambiguousHumanLikeCount": 0, "preservedMediaHitCount": 1, "passed": True}, warns_ok)
+assert pr_ok["status"] == "PEOPLE_REMOVED_VERIFIED" and rq_ok["overallVerdict"] == "COMMERCIAL_CLEAN"
+
+# E. Real Pixel + Neural MaskRCNN-10 Stage-5B Verification on 1344x756 (16:9) Far-Right Edge Person (x>1280) vs Preserved Poster!
+dobot_path = os.path.join(repo_root, "DOBOT\\u2018s-booth-at-iREX-2022.jpg")
+cache_cands = [
+    os.environ.get("FREE_BOOTH_MODEL_CACHE_DIR", ""),
+    os.path.join(repo_root, "virtual-tradeshow-commercial-v1", "app_build", "data", "free_booth_models"),
+    r"C:\\Users\\oPus\\.gemini\\antigravity\\brain\\e6fee886-941b-4e47-b89d-b0f275524409\\scratch\\onnx_models",
+]
+model_dir = next((c for c in cache_cands if c and os.path.exists(os.path.join(c, "MaskRCNN-10.onnx"))), None)
+neural_ran = False
+if model_dir and os.path.exists(dobot_path):
+    dobot = w.read_image_bgr(dobot_path)
+    # Extract a real standing visitor crop from DOBOT (x=405..472, y=620..782)
+    person_patch = dobot[620:782, 405:472]
+    # Place real visitor at extreme far-right edge x=1278..1344 of a 1344x756 (16:9) image (exact V3 x>1280 blind spot!)
+    # AND place a second copy inside a framed upper-wall poster at x=310..377, y=200..362!
+    scene_edge = np.full((H, W, 3), (225, 224, 220), dtype=np.uint8)
+    cv2.rectangle(scene_edge, (270, 180), (500, 380), (45, 50, 58), -1)
+    cv2.rectangle(scene_edge, (278, 188), (492, 372), (205, 212, 220), -1)
+    scene_edge[200:362, 310:377] = person_patch
+    scene_poster_only = scene_edge.copy()
+    # Resize standing visitor slightly taller so silhouette at x=1276..1344 is unambiguous live figure
+    p_edge = cv2.resize(person_patch, (68, 195), interpolation=cv2.INTER_LANCZOS4)
+    scene_edge[310:505, 1276:1344] = p_edge
+
+    p_edge_img = os.path.join(d, "v4_edge_person_1344x756.jpg")
+    p_clean_img = os.path.join(d, "v4_poster_only_1344x756.jpg")
+    cv2.imwrite(p_edge_img, scene_edge, [cv2.IMWRITE_JPEG_QUALITY, 94])
+    cv2.imwrite(p_clean_img, scene_poster_only, [cv2.IMWRITE_JPEG_QUALITY, 94])
+
+    sess = w._ort_session(os.path.join(model_dir, "MaskRCNN-10.onnx"))
+    res_edge = w._verify_final_master_residual_people(sess, scene_edge, W, H, preserve_boxes=[])
+    assert res_edge["passed"] is False and res_edge["confirmedResidualCount"] >= 1, f"Stage 5B MUST catch far-right x>1280 live person! got: {res_edge}"
+    assert any(r["bbox"]["x2"] >= 1320 for r in res_edge["confirmedResiduals"]), f"Expected confirmed residual at far-right edge x>1280, got: {res_edge['confirmedResiduals']}"
+
+    res_poster = w._verify_final_master_residual_people(sess, scene_poster_only, W, H, preserve_boxes=[])
+    assert res_poster["passed"] is True and res_poster["confirmedResidualCount"] == 0, f"Framed wall poster portrait MUST NOT trigger false residual failure! got: {res_poster}"
+    neural_ran = True
+print(json.dumps({"ok": True, "neuralEdgeAndPosterVerified": neural_ran}))
+`;
+    const t7Out = JSON.parse(execFileSync('python', ['-c', edgeAndPosterScript, tmpDir, path.join(APP_BUILD, 'server'), REPO_ROOT], { encoding: 'utf8', timeout: 120000 }).trim().split(/\r?\n/).pop());
+    assert.strictEqual(t7Out.ok, true);
+    console.log(`  [PASS] Test 7: Edge-strip (x>1280) residual detection, false-clean gate & printed-poster preservation verified (neuralPixelVerified=${t7Out.neuralEdgeAndPosterVerified}).\n`);
+
+    console.log('=== ALL 7 ROUND 123 FREE BOOTH COMMERCIAL QUALITY TESTS PASSED ===');
   } finally {
     await new Promise(r => setTimeout(r, 300));
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}

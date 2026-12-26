@@ -690,10 +690,11 @@ class FreeBoothQualityPipeline {
           regions: [],
           flaggedRegions: []
         };
+        const residualCheck = localRes.finalMasterResidualCheck || null;
         let overallStatus = 'COMPLETED_CLEAN';
         if (pr.status === 'PROVIDER_UNAVAILABLE') overallStatus = 'DEGRADED_PROVIDER_UNAVAILABLE';
         else if (pr.status === 'FAILED') overallStatus = 'DEGRADED_CLEANUP_FAILED';
-        else if (pr.status === 'PARTIAL_REMOVAL_RETRY_AVAILABLE') overallStatus = 'PARTIAL_REMOVAL_REVIEW_NEEDED';
+        else if (pr.status === 'PARTIAL_REMOVAL_RETRY_AVAILABLE' || (residualCheck && residualCheck.passed === false)) overallStatus = 'PARTIAL_REMOVAL_REVIEW_NEEDED';
         else if (pr.status === 'PEOPLE_REMOVED_REVIEW_RECOMMENDED' || (rq.overallVerdict && rq.overallVerdict !== 'COMMERCIAL_CLEAN' && rq.overallVerdict !== 'NOT_APPLICABLE')) {
           overallStatus = 'COMPLETED_REVIEW_RECOMMENDED';
         } else if (forensics.isLowResolution || forensics.isBlurry) overallStatus = 'COMPLETED_WITH_SOURCE_QUALITY_WARNING';
@@ -724,6 +725,7 @@ class FreeBoothQualityPipeline {
           activeAssetUrl: derivMap.desktop4k?.url || derivMap.master.url,
           peopleRemoval: pr,
           reconstructionQuality: rq,
+          finalMasterResidualCheck: residualCheck,
           superResolution: localRes.superResolution,
           geometryCorrection: localRes.pinTransform,
           colorCorrection: localRes.colorCorrection,
