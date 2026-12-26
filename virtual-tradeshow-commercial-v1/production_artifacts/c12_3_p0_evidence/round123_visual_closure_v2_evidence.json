@@ -1,0 +1,997 @@
+{
+  "verifiedAt": "2026-12-26T02:28:21.449Z",
+  "directiveCursor": "8081111234",
+  "previewOrigin": "https://3d2r-dark-minimal-flow-preview-production.up.railway.app",
+  "previewGitCommit": "54184daa20477d73d12cb551cdcbbef3994b7c51",
+  "productionGitCommitFrozen": "ab7c13f62aee54ab6f55dd4ffae08857db695949",
+  "uatAccountEntitlement": "FREE BOOTH",
+  "uatAccountIsInternalQa": false,
+  "commercialTokensCharged": 0,
+  "includedInFreeBooth": true,
+  "pinnedModelManifest": {
+    "maskrcnn": {
+      "repo": "onnxmodelzoo/MaskRCNN-10",
+      "revision": "82192d49245d62e72edb2dc3c351e7634cadd354",
+      "license": "Apache-2.0",
+      "filename": "MaskRCNN-10.onnx",
+      "sha256": "a519d8102cb162e78cbf123615aa5a8f3bf9d0fa1dec61a2fbbb42fa3f0e0757",
+      "url": "https://huggingface.co/onnxmodelzoo/MaskRCNN-10/resolve/82192d49245d62e72edb2dc3c351e7634cadd354/MaskRCNN-10.onnx",
+      "label": "onnxmodelzoo/MaskRCNN-10@82192d49 (Apache-2.0)"
+    },
+    "mobilesam": {
+      "repo": "vietanhdev/segment-anything-onnx-models",
+      "revision": "9effc01a9e135621d710d49159f1ffb0b6f724dc",
+      "license": "Apache-2.0",
+      "filename": "mobile_sam_20230629.zip",
+      "sha256": "41aff2660b7531becfee21fb257c49933ddc892c554507bdb775bf504d443942",
+      "url": "https://huggingface.co/vietanhdev/segment-anything-onnx-models/resolve/9effc01a9e135621d710d49159f1ffb0b6f724dc/mobile_sam_20230629.zip",
+      "label": "vietanhdev/MobileSAM@9effc01a (Apache-2.0)",
+      "extractedFiles": {
+        "encoder": {
+          "filename": "mobile_sam.encoder.onnx",
+          "sha256": "20deef402855b31222b528f52b04807e41ebe47216ac0e39a0729f43491a0209"
+        },
+        "decoder": {
+          "filename": "sam_vit_h_4b8939.decoder.onnx",
+          "sha256": "22cf85e35d14182f4b4712364264c06b22edbef63f065189586f080ef4e2f325"
+        }
+      }
+    },
+    "lama": {
+      "repo": "Carve/LaMa-ONNX",
+      "revision": "c3c0c9e468934d62e79c329e35d82dd09ff8c444",
+      "license": "Apache-2.0",
+      "filename": "lama_fp32.onnx",
+      "sha256": "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
+      "url": "https://huggingface.co/Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx",
+      "label": "Carve/LaMa-ONNX@c3c0c9e4 lama_fp32 (Apache-2.0)"
+    },
+    "realesrgan": {
+      "repo": "CoderViking/realesr-general-x4v3-onnx",
+      "revision": "c6a971706797c7502945a2b4c4274fce4900d4ab",
+      "license": "BSD-3-Clause",
+      "filename": "realesr-general-x4v3.onnx",
+      "sha256": "1940a93ee08283a0a7286183186357b1688fe9fa8ede74604b424586aaddf112",
+      "url": "https://huggingface.co/CoderViking/realesr-general-x4v3-onnx/resolve/c6a971706797c7502945a2b4c4274fce4900d4ab/realesr-general-x4v3.onnx",
+      "label": "CoderViking/realesr-general-x4v3-onnx@c6a97170 (BSD-3-Clause)"
+    }
+  },
+  "fixture1_nova": {
+    "projectId": "prj-free-f2e702b5",
+    "sourceSha256": "0bcb081c522c84cd7623aaa4a22836020544cf42a17d0bf84cffcd0e985eb90a",
+    "latencyMs": 48472,
+    "status": "COMPLETED_REVIEW_RECOMMENDED",
+    "versionId": "bver-free-1798251840795-276608",
+    "original": {
+      "url": "/uploads/capture-1798251838396-312187724.jpg",
+      "width": 1344,
+      "height": 756,
+      "aspectRatio": 1.7778,
+      "bytes": 644314,
+      "sha256": "0bcb081c522c84cd7623aaa4a22836020544cf42a17d0bf84cffcd0e985eb90a",
+      "qualityTier": "MEDIUM",
+      "isLowResolution": false,
+      "isBlurry": false
+    },
+    "master": {
+      "url": "/uploads/booth_free_master_prj-free-f2e702b5_1798251840795_276608_master.jpg",
+      "filename": "booth_free_master_prj-free-f2e702b5_1798251840795_276608_master.jpg",
+      "width": 4096,
+      "height": 2238,
+      "bytes": 1524254,
+      "sha256": "0f8a3dac81e45fd18ef68a805f132d5387aa7143879f778d26e92e3fa13cdccd"
+    },
+    "derivatives": {
+      "master": {
+        "url": "/uploads/booth_free_master_prj-free-f2e702b5_1798251840795_276608_master.jpg",
+        "filename": "booth_free_master_prj-free-f2e702b5_1798251840795_276608_master.jpg",
+        "width": 4096,
+        "height": 2238,
+        "bytes": 1524254,
+        "sha256": "0f8a3dac81e45fd18ef68a805f132d5387aa7143879f778d26e92e3fa13cdccd"
+      },
+      "desktop4k": {
+        "url": "/uploads/booth_free_master_prj-free-f2e702b5_1798251840795_276608_4k.jpg",
+        "filename": "booth_free_master_prj-free-f2e702b5_1798251840795_276608_4k.jpg",
+        "width": 3840,
+        "height": 2098,
+        "bytes": 1140062,
+        "sha256": "f2658869e90895380ef174f6dc8942e76c4e1da44b99f947085dc7df9d10e1f5"
+      },
+      "standard2k": {
+        "url": "/uploads/booth_free_master_prj-free-f2e702b5_1798251840795_276608_2k.jpg",
+        "filename": "booth_free_master_prj-free-f2e702b5_1798251840795_276608_2k.jpg",
+        "width": 2560,
+        "height": 1399,
+        "bytes": 559289,
+        "sha256": "ac19edfdc7870e43114bf3387a7f956aac4ee0cae35646bdacb9edb9166c33a3"
+      },
+      "mobile1080p": {
+        "url": "/uploads/booth_free_master_prj-free-f2e702b5_1798251840795_276608_1080p.jpg",
+        "filename": "booth_free_master_prj-free-f2e702b5_1798251840795_276608_1080p.jpg",
+        "width": 1920,
+        "height": 1049,
+        "bytes": 334403,
+        "sha256": "d5712a5b94d1d043a64b74f50fce9109745f83994b8fc784014db535371ba077"
+      }
+    },
+    "peopleRemoval": {
+      "requested": true,
+      "providerConfigured": true,
+      "provider": "LOCAL_ONNX",
+      "modelsUsed": [
+        "onnxmodelzoo/MaskRCNN-10@82192d49 (Apache-2.0)",
+        "vietanhdev/MobileSAM@9effc01a (Apache-2.0)",
+        "Carve/LaMa-ONNX@c3c0c9e4 lama_fp32 (Apache-2.0)"
+      ],
+      "initialDetectedCount": 10,
+      "preservedMediaCount": 1,
+      "removedCount": 10,
+      "remainingCount": 0,
+      "verificationPassed": true,
+      "refinementPasses": 0,
+      "status": "PEOPLE_REMOVED_REVIEW_RECOMMENDED",
+      "error": null,
+      "maskCoveragePercent": 10.67,
+      "maskUrl": "/uploads/booth_free_master_prj-free-f2e702b5_1798251840795_276608_mask.png",
+      "overlayUrl": "/uploads/booth_free_master_prj-free-f2e702b5_1798251840795_276608_overlay.jpg"
+    },
+    "reconstructionQuality": {
+      "overallVerdict": "UNCERTAIN_OCCLUSION_REVIEW_RECOMMENDED",
+      "regionCount": 4,
+      "flaggedRegionCount": 3,
+      "regions": [
+        {
+          "regionIndex": 0,
+          "bbox": {
+            "x1": 827,
+            "y1": 311,
+            "x2": 1041,
+            "y2": 756
+          },
+          "normalizedBbox": {
+            "x1": 0.6153,
+            "y1": 0.4114,
+            "x2": 0.7746,
+            "y2": 1
+          },
+          "areaPercent": 3.23,
+          "occludedFixtureEdgeDensity": 0.1325,
+          "seamGradientRatio": 0.899,
+          "interiorSharpnessRatio": 0.632,
+          "interiorLuminanceStd": 46.08,
+          "verdict": "UNCERTAIN_OCCLUSION",
+          "reasons": [
+            "Large foreground bystander (3.23% frame) occluded high-detail adjacent booth fixture (boundary edge density 0.13, interior sharpness ratio 0.63); unseen hidden details cannot be factually invented from one photo — review or keep original."
+          ]
+        },
+        {
+          "regionIndex": 1,
+          "bbox": {
+            "x1": 813,
+            "y1": 322,
+            "x2": 1036,
+            "y2": 756
+          },
+          "normalizedBbox": {
+            "x1": 0.6049,
+            "y1": 0.4259,
+            "x2": 0.7708,
+            "y2": 1
+          },
+          "areaPercent": 4.07,
+          "occludedFixtureEdgeDensity": 0.0828,
+          "seamGradientRatio": 0.777,
+          "interiorSharpnessRatio": 0.335,
+          "interiorLuminanceStd": 34.66,
+          "verdict": "REVIEW_RECOMMENDED",
+          "reasons": [
+            "Restored area (4.07% frame) exhibits softer reconstructed texture than surrounding booth geometry (sharpness ratio 0.34, tone std 34.7); inspect before publishing."
+          ]
+        },
+        {
+          "regionIndex": 2,
+          "bbox": {
+            "x1": 77,
+            "y1": 335,
+            "x2": 228,
+            "y2": 736
+          },
+          "normalizedBbox": {
+            "x1": 0.0573,
+            "y1": 0.4431,
+            "x2": 0.1696,
+            "y2": 0.9735
+          },
+          "areaPercent": 3.73,
+          "occludedFixtureEdgeDensity": 0.0573,
+          "seamGradientRatio": 0.713,
+          "interiorSharpnessRatio": 0.448,
+          "interiorLuminanceStd": 38.62,
+          "verdict": "REVIEW_RECOMMENDED",
+          "reasons": [
+            "Restored area (3.73% frame) exhibits softer reconstructed texture than surrounding booth geometry (sharpness ratio 0.45, tone std 38.6); inspect before publishing."
+          ]
+        },
+        {
+          "regionIndex": 3,
+          "bbox": {
+            "x1": 0,
+            "y1": 380,
+            "x2": 75,
+            "y2": 512
+          },
+          "normalizedBbox": {
+            "x1": 0,
+            "y1": 0.5026,
+            "x2": 0.0558,
+            "y2": 0.6772
+          },
+          "areaPercent": 0.8,
+          "occludedFixtureEdgeDensity": 0.2011,
+          "seamGradientRatio": 1.053,
+          "interiorSharpnessRatio": 0.512,
+          "interiorLuminanceStd": 34.49,
+          "verdict": "CLEAN",
+          "reasons": []
+        }
+      ],
+      "flaggedRegions": [
+        {
+          "regionIndex": 0,
+          "bbox": {
+            "x1": 827,
+            "y1": 311,
+            "x2": 1041,
+            "y2": 756
+          },
+          "normalizedBbox": {
+            "x1": 0.6153,
+            "y1": 0.4114,
+            "x2": 0.7746,
+            "y2": 1
+          },
+          "areaPercent": 3.23,
+          "occludedFixtureEdgeDensity": 0.1325,
+          "seamGradientRatio": 0.899,
+          "interiorSharpnessRatio": 0.632,
+          "interiorLuminanceStd": 46.08,
+          "verdict": "UNCERTAIN_OCCLUSION",
+          "reasons": [
+            "Large foreground bystander (3.23% frame) occluded high-detail adjacent booth fixture (boundary edge density 0.13, interior sharpness ratio 0.63); unseen hidden details cannot be factually invented from one photo — review or keep original."
+          ]
+        },
+        {
+          "regionIndex": 1,
+          "bbox": {
+            "x1": 813,
+            "y1": 322,
+            "x2": 1036,
+            "y2": 756
+          },
+          "normalizedBbox": {
+            "x1": 0.6049,
+            "y1": 0.4259,
+            "x2": 0.7708,
+            "y2": 1
+          },
+          "areaPercent": 4.07,
+          "occludedFixtureEdgeDensity": 0.0828,
+          "seamGradientRatio": 0.777,
+          "interiorSharpnessRatio": 0.335,
+          "interiorLuminanceStd": 34.66,
+          "verdict": "REVIEW_RECOMMENDED",
+          "reasons": [
+            "Restored area (4.07% frame) exhibits softer reconstructed texture than surrounding booth geometry (sharpness ratio 0.34, tone std 34.7); inspect before publishing."
+          ]
+        },
+        {
+          "regionIndex": 2,
+          "bbox": {
+            "x1": 77,
+            "y1": 335,
+            "x2": 228,
+            "y2": 736
+          },
+          "normalizedBbox": {
+            "x1": 0.0573,
+            "y1": 0.4431,
+            "x2": 0.1696,
+            "y2": 0.9735
+          },
+          "areaPercent": 3.73,
+          "occludedFixtureEdgeDensity": 0.0573,
+          "seamGradientRatio": 0.713,
+          "interiorSharpnessRatio": 0.448,
+          "interiorLuminanceStd": 38.62,
+          "verdict": "REVIEW_RECOMMENDED",
+          "reasons": [
+            "Restored area (3.73% frame) exhibits softer reconstructed texture than surrounding booth geometry (sharpness ratio 0.45, tone std 38.6); inspect before publishing."
+          ]
+        }
+      ]
+    },
+    "superResolution": {
+      "requested": true,
+      "executed": true,
+      "provider": "LOCAL_ONNX",
+      "model": "CoderViking/realesr-general-x4v3-onnx@c6a97170 (BSD-3-Clause)",
+      "scaleFactor": 4,
+      "nativeOutputDimensions": {
+        "width": 5376,
+        "height": 3024
+      },
+      "latencyMs": 12836,
+      "skippedReason": null,
+      "detailHonestyNote": "Neural super-resolution output derived from 1344x756 captured source; improves edge crispness without substituting for native optical 4K capture."
+    },
+    "geometryCorrection": {
+      "applied": true,
+      "tiltDeg": 1.274,
+      "supportingLines": 29,
+      "origW": 1344,
+      "origH": 756,
+      "cropX": 9,
+      "cropY": 16,
+      "cropW": 1325,
+      "cropH": 724,
+      "affine2x3": [
+        [
+          0.9997528,
+          0.02223366,
+          -17.23820706
+        ],
+        [
+          -0.02223366,
+          0.9997528,
+          -0.96553783
+        ]
+      ]
+    },
+    "qualityWarnings": [
+      "Bystanders were removed, but 3 restored region(s) occluded adjacent booth structure/fixtures whose unseen detail cannot be factually reconstructed from a single photo. Inspect before/after or keep the original."
+    ],
+    "revertAndPinRestorationVerified": true
+  },
+  "fixture2_dobot_irex2022": {
+    "projectId": "prj-free-ef875309",
+    "sourceSha256": "f3d8d3645d3baf623062a1580be4674b06a659ddd7fb3c1f526e4b37ace7d654",
+    "latencyMs": 53325,
+    "status": "COMPLETED_CLEAN",
+    "versionId": "bver-free-1798251888546-1147fb",
+    "original": {
+      "url": "/uploads/capture-1798251887908-430775461.jpg",
+      "width": 1702,
+      "height": 1276,
+      "aspectRatio": 1.3339,
+      "bytes": 260861,
+      "sha256": "f3d8d3645d3baf623062a1580be4674b06a659ddd7fb3c1f526e4b37ace7d654",
+      "qualityTier": "MEDIUM",
+      "isLowResolution": false,
+      "isBlurry": false
+    },
+    "master": {
+      "url": "/uploads/booth_free_master_prj-free-ef875309_1798251888546_1147fb_master.jpg",
+      "filename": "booth_free_master_prj-free-ef875309_1798251888546_1147fb_master.jpg",
+      "width": 4096,
+      "height": 3072,
+      "bytes": 1845214,
+      "sha256": "28651d57c725d4d12dac2edb80a9550ea840d631d81958539da4a4d323475c18"
+    },
+    "derivatives": {
+      "master": {
+        "url": "/uploads/booth_free_master_prj-free-ef875309_1798251888546_1147fb_master.jpg",
+        "filename": "booth_free_master_prj-free-ef875309_1798251888546_1147fb_master.jpg",
+        "width": 4096,
+        "height": 3072,
+        "bytes": 1845214,
+        "sha256": "28651d57c725d4d12dac2edb80a9550ea840d631d81958539da4a4d323475c18"
+      },
+      "desktop4k": {
+        "url": "/uploads/booth_free_master_prj-free-ef875309_1798251888546_1147fb_4k.jpg",
+        "filename": "booth_free_master_prj-free-ef875309_1798251888546_1147fb_4k.jpg",
+        "width": 3840,
+        "height": 2880,
+        "bytes": 1382516,
+        "sha256": "b787a6f1a270cbc4dcf3cd622aeefed77cbb1dac00000f59a9b2534bbcfd2a29"
+      },
+      "standard2k": {
+        "url": "/uploads/booth_free_master_prj-free-ef875309_1798251888546_1147fb_2k.jpg",
+        "filename": "booth_free_master_prj-free-ef875309_1798251888546_1147fb_2k.jpg",
+        "width": 2560,
+        "height": 1920,
+        "bytes": 685082,
+        "sha256": "f03e24615a90e9a590460edddc7febb8f76498ddde0d0e820190ad1ebf007ae9"
+      },
+      "mobile1080p": {
+        "url": "/uploads/booth_free_master_prj-free-ef875309_1798251888546_1147fb_1080p.jpg",
+        "filename": "booth_free_master_prj-free-ef875309_1798251888546_1147fb_1080p.jpg",
+        "width": 1920,
+        "height": 1440,
+        "bytes": 416546,
+        "sha256": "fba8b4eb07461838b8bdd5150a0b127718f48c92cc313f5d696422aead2c1245"
+      }
+    },
+    "peopleRemoval": {
+      "requested": true,
+      "providerConfigured": true,
+      "provider": "LOCAL_ONNX",
+      "modelsUsed": [
+        "onnxmodelzoo/MaskRCNN-10@82192d49 (Apache-2.0)",
+        "vietanhdev/MobileSAM@9effc01a (Apache-2.0)",
+        "Carve/LaMa-ONNX@c3c0c9e4 lama_fp32 (Apache-2.0)"
+      ],
+      "initialDetectedCount": 6,
+      "preservedMediaCount": 0,
+      "removedCount": 6,
+      "remainingCount": 0,
+      "verificationPassed": true,
+      "refinementPasses": 0,
+      "status": "PEOPLE_REMOVED_VERIFIED",
+      "error": null,
+      "maskCoveragePercent": 1.67,
+      "maskUrl": "/uploads/booth_free_master_prj-free-ef875309_1798251888546_1147fb_mask.png",
+      "overlayUrl": "/uploads/booth_free_master_prj-free-ef875309_1798251888546_1147fb_overlay.jpg"
+    },
+    "reconstructionQuality": {
+      "overallVerdict": "COMMERCIAL_CLEAN",
+      "regionCount": 3,
+      "flaggedRegionCount": 0,
+      "regions": [
+        {
+          "regionIndex": 0,
+          "bbox": {
+            "x1": 727,
+            "y1": 695,
+            "x2": 781,
+            "y2": 809
+          },
+          "normalizedBbox": {
+            "x1": 0.4271,
+            "y1": 0.5447,
+            "x2": 0.4589,
+            "y2": 0.634
+          },
+          "areaPercent": 0.19,
+          "occludedFixtureEdgeDensity": 0.1123,
+          "seamGradientRatio": 1.081,
+          "interiorSharpnessRatio": 0.577,
+          "interiorLuminanceStd": 38.85,
+          "verdict": "CLEAN",
+          "reasons": []
+        },
+        {
+          "regionIndex": 1,
+          "bbox": {
+            "x1": 399,
+            "y1": 618,
+            "x2": 554,
+            "y2": 796
+          },
+          "normalizedBbox": {
+            "x1": 0.2344,
+            "y1": 0.4843,
+            "x2": 0.3255,
+            "y2": 0.6238
+          },
+          "areaPercent": 0.9,
+          "occludedFixtureEdgeDensity": 0.1465,
+          "seamGradientRatio": 0.926,
+          "interiorSharpnessRatio": 0.595,
+          "interiorLuminanceStd": 38.22,
+          "verdict": "CLEAN",
+          "reasons": []
+        },
+        {
+          "regionIndex": 2,
+          "bbox": {
+            "x1": 58,
+            "y1": 629,
+            "x2": 173,
+            "y2": 805
+          },
+          "normalizedBbox": {
+            "x1": 0.0341,
+            "y1": 0.4929,
+            "x2": 0.1016,
+            "y2": 0.6309
+          },
+          "areaPercent": 0.58,
+          "occludedFixtureEdgeDensity": 0.1397,
+          "seamGradientRatio": 0.889,
+          "interiorSharpnessRatio": 0.459,
+          "interiorLuminanceStd": 22.01,
+          "verdict": "CLEAN",
+          "reasons": []
+        }
+      ],
+      "flaggedRegions": []
+    },
+    "superResolution": {
+      "requested": true,
+      "executed": true,
+      "provider": "LOCAL_ONNX",
+      "model": "CoderViking/realesr-general-x4v3-onnx@c6a97170 (BSD-3-Clause)",
+      "scaleFactor": 4,
+      "nativeOutputDimensions": {
+        "width": 6400,
+        "height": 4800
+      },
+      "latencyMs": 22401,
+      "skippedReason": null,
+      "detailHonestyNote": "Neural super-resolution output derived from 1702x1276 captured source; improves edge crispness without substituting for native optical 4K capture."
+    },
+    "geometryCorrection": {
+      "applied": false,
+      "tiltDeg": 0,
+      "supportingLines": 1,
+      "origW": 1702,
+      "origH": 1276,
+      "cropX": 0,
+      "cropY": 0,
+      "cropW": 1702,
+      "cropH": 1276,
+      "affine2x3": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ]
+      ]
+    },
+    "qualityWarnings": []
+  },
+  "edgeFailureAndQualityChecks": {
+    "aiUnavailableStatus": "PROVIDER_UNAVAILABLE",
+    "aiUnavailableTokensCharged": 0,
+    "lowResDetected": true,
+    "lowResMasterWidthHonest": 480,
+    "oneClickReprocessFromRetainedOriginal": true
+  },
+  "securityBoundaryChecks": {
+    "novaUnauthMaster": 401,
+    "novaUnauthMask": 401,
+    "novaCrossMaster": 403,
+    "novaCrossReprocess": 403,
+    "dobotUnauthMaster": 401,
+    "dobotCrossMaster": 403,
+    "dobotOwnerMaster": 200,
+    "pano360GuardStatus": 409,
+    "pano360GuardCode": "PANORAMIC_360_PROTECTED",
+    "pano360Unauth": 401,
+    "pano360Cross": 403,
+    "pano360Owner": 200
+  },
+  "browserLiveVerification": {
+    "portalUiSignInVerified": true,
+    "desktopNova": {
+      "href": "https://3d2r-dark-minimal-flow-preview-production.up.railway.app/?projectId=prj-free-f2e702b5",
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-f2e702b5_1798251840795_276608_4k.jpg",
+        "decodedWidth": 3840,
+        "decodedHeight": 2098,
+        "planeW": 183.03,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 966,
+        "viewportHeight": 528,
+        "viewportAspect": 1.83,
+        "sourceAspect": 1.83,
+        "renderedImageCssWidth": 966,
+        "renderedImageCssHeight": 528,
+        "renderedAreaRatio": 0.445,
+        "cleanFullViewActive": false,
+        "pinsHidden": false,
+        "compactPinsMode": false,
+        "maxTextureSize": 8192,
+        "pixelRatio": 1
+      },
+      "resPill": "3840×2098 · 4K CLEANED MASTER",
+      "riHudPresent": false,
+      "qualityBadgeText": "REVIEW RECOMMENDED · Occluded Fixture",
+      "warningVisible": true,
+      "containerRect": {
+        "w": 966,
+        "h": 528
+      },
+      "overflowX": false
+    },
+    "desktopDobot": {
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-ef875309_1798251888546_1147fb_4k.jpg",
+        "decodedWidth": 3840,
+        "decodedHeight": 2880,
+        "planeW": 133.33,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 966,
+        "viewportHeight": 644,
+        "viewportAspect": 1.5,
+        "sourceAspect": 1.333,
+        "renderedImageCssWidth": 859,
+        "renderedImageCssHeight": 644,
+        "renderedAreaRatio": 0.482,
+        "cleanFullViewActive": false,
+        "pinsHidden": false,
+        "compactPinsMode": false,
+        "maxTextureSize": 8192,
+        "pixelRatio": 1
+      },
+      "resPill": "3840×2880 · 4K CLEANED MASTER",
+      "qualityBadgeText": "4096×3072 · 6 Bystander(s) Removed",
+      "riHudPresent": false
+    },
+    "mobilePortrait344x801": {
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-f2e702b5_1798251840795_276608_4k.jpg",
+        "decodedWidth": 3840,
+        "decodedHeight": 2098,
+        "planeW": 183.03,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 328,
+        "viewportHeight": 185,
+        "viewportAspect": 1.778,
+        "sourceAspect": 1.83,
+        "renderedImageCssWidth": 328,
+        "renderedImageCssHeight": 179,
+        "renderedAreaRatio": 0.213,
+        "cleanFullViewActive": false,
+        "pinsHidden": false,
+        "compactPinsMode": true,
+        "maxTextureSize": 8192,
+        "pixelRatio": 1
+      },
+      "pins": {
+        "visibleCount": 3,
+        "overlapCount": 0,
+        "rects": [
+          {
+            "id": "pin-slot-1",
+            "x": 165,
+            "y": 376,
+            "w": 26,
+            "h": 26
+          },
+          {
+            "id": "pin-slot-2",
+            "x": 89,
+            "y": 379,
+            "w": 26,
+            "h": 26
+          },
+          {
+            "id": "pin-slot-3",
+            "x": 107,
+            "y": 352,
+            "w": 26,
+            "h": 26
+          }
+        ],
+        "pinsHidden": false
+      },
+      "overflowX": false,
+      "riHudPresent": false
+    },
+    "mobileLandscapeInline801x344": {
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-f2e702b5_1798251840795_276608_4k.jpg",
+        "decodedWidth": 3840,
+        "decodedHeight": 2098,
+        "planeW": 183.03,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 538,
+        "viewportHeight": 294,
+        "viewportAspect": 1.83,
+        "sourceAspect": 1.83,
+        "renderedImageCssWidth": 538,
+        "renderedImageCssHeight": 294,
+        "renderedAreaRatio": 0.574,
+        "cleanFullViewActive": false,
+        "pinsHidden": false,
+        "compactPinsMode": true,
+        "maxTextureSize": 8192,
+        "pixelRatio": 1
+      },
+      "pins": {
+        "visibleCount": 3,
+        "overlapCount": 0,
+        "rects": [
+          {
+            "id": "pin-slot-1",
+            "x": 398,
+            "y": 186,
+            "w": 26,
+            "h": 26
+          },
+          {
+            "id": "pin-slot-2",
+            "x": 272,
+            "y": 192,
+            "w": 26,
+            "h": 26
+          },
+          {
+            "id": "pin-slot-3",
+            "x": 301,
+            "y": 146,
+            "w": 26,
+            "h": 26
+          }
+        ],
+        "pinsHidden": false
+      },
+      "overflowX": false
+    },
+    "mobileLandscapeCleanFullViewEnter": {
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-f2e702b5_1798251840795_276608_4k.jpg",
+        "decodedWidth": 3840,
+        "decodedHeight": 2098,
+        "planeW": 183.03,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 801,
+        "viewportHeight": 344,
+        "viewportAspect": 2.328,
+        "sourceAspect": 1.83,
+        "renderedImageCssWidth": 630,
+        "renderedImageCssHeight": 344,
+        "renderedAreaRatio": 0.786,
+        "cleanFullViewActive": true,
+        "pinsHidden": true,
+        "compactPinsMode": true,
+        "maxTextureSize": 8192,
+        "pixelRatio": 1
+      },
+      "landscapeOutcome": {
+        "trigger": "OFFICIAL_INITIAL",
+        "trustedActivation": true,
+        "viewportBefore": {
+          "w": 801,
+          "h": 344
+        },
+        "fullscreenResult": "REJECTED_FALLBACK",
+        "fullscreenError": "not granted",
+        "orientationLockResult": "REJECTED_FALLBACK",
+        "orientationLockError": "screen.orientation.lock() is not available on this device.",
+        "fallbackMode": "CSS_CLEAN_FULLVIEW",
+        "cleanFullViewActive": true,
+        "timestamp": 1798252014792
+      },
+      "pins": {
+        "visibleCount": 0,
+        "overlapCount": 0,
+        "rects": [],
+        "pinsHidden": true
+      },
+      "cleanBarVisible": true
+    },
+    "mobileLandscapeCleanFullViewRevealPins": {
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-f2e702b5_1798251840795_276608_4k.jpg",
+        "decodedWidth": 3840,
+        "decodedHeight": 2098,
+        "planeW": 183.03,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 801,
+        "viewportHeight": 344,
+        "viewportAspect": 2.328,
+        "sourceAspect": 1.83,
+        "renderedImageCssWidth": 630,
+        "renderedImageCssHeight": 344,
+        "renderedAreaRatio": 0.786,
+        "cleanFullViewActive": true,
+        "pinsHidden": false,
+        "compactPinsMode": true,
+        "maxTextureSize": 8192,
+        "pixelRatio": 1
+      },
+      "pins": {
+        "visibleCount": 3,
+        "overlapCount": 0,
+        "rects": [
+          {
+            "id": "pin-slot-1",
+            "x": 398,
+            "y": 189,
+            "w": 26,
+            "h": 26
+          },
+          {
+            "id": "pin-slot-2",
+            "x": 251,
+            "y": 196,
+            "w": 26,
+            "h": 26
+          },
+          {
+            "id": "pin-slot-3",
+            "x": 285,
+            "y": 143,
+            "w": 26,
+            "h": 26
+          }
+        ],
+        "pinsHidden": false
+      }
+    },
+    "cleanFullViewZoom": 1.28,
+    "cleanFullViewResetZoom": 1,
+    "mobileLandscapeAfterExit": {
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-f2e702b5_1798251840795_276608_4k.jpg",
+        "decodedWidth": 3840,
+        "decodedHeight": 2098,
+        "planeW": 183.03,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 538,
+        "viewportHeight": 294,
+        "viewportAspect": 1.83,
+        "sourceAspect": 1.83,
+        "renderedImageCssWidth": 538,
+        "renderedImageCssHeight": 294,
+        "renderedAreaRatio": 0.574,
+        "cleanFullViewActive": false,
+        "pinsHidden": false,
+        "compactPinsMode": true,
+        "maxTextureSize": 8192,
+        "pixelRatio": 1
+      },
+      "pins": {
+        "visibleCount": 3,
+        "overlapCount": 0,
+        "rects": [
+          {
+            "id": "pin-slot-1",
+            "x": 398,
+            "y": 186,
+            "w": 26,
+            "h": 26
+          },
+          {
+            "id": "pin-slot-2",
+            "x": 272,
+            "y": 192,
+            "w": 26,
+            "h": 26
+          },
+          {
+            "id": "pin-slot-3",
+            "x": 301,
+            "y": 146,
+            "w": 26,
+            "h": 26
+          }
+        ],
+        "pinsHidden": false
+      }
+    },
+    "mobileLandscapeAfterHardReload": {
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-f2e702b5_1798251840795_276608_2k.jpg",
+        "decodedWidth": 2560,
+        "decodedHeight": 1399,
+        "planeW": 182.99,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 538,
+        "viewportHeight": 294,
+        "viewportAspect": 1.83,
+        "sourceAspect": 1.83,
+        "renderedImageCssWidth": 538,
+        "renderedImageCssHeight": 294,
+        "renderedAreaRatio": 0.574,
+        "cleanFullViewActive": false,
+        "pinsHidden": false,
+        "compactPinsMode": true,
+        "maxTextureSize": 8192,
+        "pixelRatio": 2
+      },
+      "activeBgVersionId": "bver-free-1798251840795-276608",
+      "pins": {
+        "visibleCount": 3,
+        "overlapCount": 0,
+        "rects": [
+          {
+            "id": "pin-slot-1",
+            "x": 397,
+            "y": 587,
+            "w": 26,
+            "h": 26
+          },
+          {
+            "id": "pin-slot-2",
+            "x": 272,
+            "y": 593,
+            "w": 26,
+            "h": 26
+          },
+          {
+            "id": "pin-slot-3",
+            "x": 301,
+            "y": 547,
+            "w": 26,
+            "h": 26
+          }
+        ],
+        "pinsHidden": false
+      },
+      "riHudPresent": false
+    },
+    "screenshots": {
+      "nova100pctCrops": "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/v2_nova_before_after_100pct_crops.png",
+      "novaMaskOverlay": "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/v2_nova_mask_and_overlay.jpg",
+      "dobot100pctCrops": "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/v2_dobot_before_after_100pct_crops.png",
+      "dobotMaskOverlay": "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/v2_dobot_mask_and_overlay.jpg",
+      "desktopNova": "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/v2_live_desktop_nova.png",
+      "desktopDobot": "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/v2_live_desktop_dobot.png",
+      "mobilePortrait": "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/v2_live_mobile_portrait.png",
+      "mobileLandscapeInline": "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/v2_live_mobile_landscape_inline.png",
+      "mobileLandscapeCleanFullView": "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/v2_live_mobile_landscape_clean_fullview.png",
+      "mobileLandscapeCleanFullViewPins": "virtual-tradeshow-commercial-v1/production_artifacts/c12_3_p0_evidence/v2_live_mobile_landscape_clean_fullview_pins.png"
+    }
+  },
+  "cropComparisonMeta": {
+    "nova": {
+      "orig": [
+        1344,
+        756
+      ],
+      "master": [
+        4096,
+        2238
+      ],
+      "grid": [
+        1440,
+        1472
+      ]
+    },
+    "dobot": {
+      "orig": [
+        1702,
+        1276
+      ],
+      "master": [
+        4096,
+        3072
+      ],
+      "grid": [
+        1800,
+        960
+      ]
+    }
+  }
+}

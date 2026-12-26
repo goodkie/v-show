@@ -1,0 +1,30 @@
+{
+  "hydratedAt": "2026-12-26T02:31:34.539Z",
+  "previewOrigin": "https://3d2r-dark-minimal-flow-preview-production.up.railway.app",
+  "previewGitCommit": "54184daa20477d73d12cb551cdcbbef3994b7c51",
+  "productionGitCommitFrozen": "ab7c13f62aee54ab6f55dd4ffae08857db695949",
+  "llst42_360_booth": {
+    "projectId": "prj-free-4140e5ec",
+    "entitlement": "FREE BOOTH",
+    "isInternalQa": false,
+    "visibility": "PRIVATE_DRAFT",
+    "stitchedDimensions": "3368x1087",
+    "unauthStitchedAssetStatus": 401,
+    "portalLoginReloadLogoutReloginVerified": true,
+    "riHudAbsentOnOrdinaryUrl": true
+  },
+  "single_photo_free_booth": {
+    "projectId": "prj-free-5648a1bb",
+    "entitlement": "FREE BOOTH",
+    "isInternalQa": false,
+    "visibility": "PRIVATE_DRAFT",
+    "commercialTokensCharged": 0,
+    "qualityStatus": "COMPLETED_CLEAN",
+    "reconstructionVerdict": "COMMERCIAL_CLEAN",
+    "masterDimensions": "4096x3072",
+    "unauthMasterAssetStatus": 401,
+    "portalLoginReloadLogoutReloginVerified": true,
+    "riHudAbsentOnOrdinaryUrl": true
+  },
+  "storageNote": "Isolated Preview uses mounted /data volume (STORAGE_ROOT_IS_PERSISTENT_VOLUME=true), but any future Preview redeploy or volume reset requires re-verifying hydrated UAT booths before Owner testing."
+}
