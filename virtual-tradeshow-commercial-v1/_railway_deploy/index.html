@@ -2485,6 +2485,20 @@
     #viewer-container .viewer-landscape-btn {
       z-index: 55 !important;
     }
+    #viewer-container.rectilinear-wide-mode #viewerInteractionHint,
+    #viewer-container.rectilinear-wide-mode #immersiveViewPresetsBar {
+      display: none !important;
+    }
+    @media (min-width: 900px) {
+      #viewer-container.rectilinear-wide-mode .viewer-landscape-btn {
+        display: none !important;
+      }
+    }
+    #viewer-container.rectilinear-wide-mode .viewer-rotate-prompt {
+      top: auto !important;
+      bottom: 10px !important;
+      transform: translateX(-50%) !important;
+    }
     .pano-floating-arrow {
       width: 40px !important;
       height: 40px !important;
@@ -3356,7 +3370,7 @@
             <button class="viewer-ctrl-btn" onclick="toggleFullscreen()" title="Fullscreen"><i class="fa-solid fa-expand"></i></button>
           </div>
 
-          <div style="position: absolute; bottom: 14px; left: 14px; background: rgba(7,14,26,0.88); backdrop-filter: blur(8px); border: 1px solid rgba(56,189,248,0.35); color: #94a3b8; font-size: 11px; padding: 6px 14px; border-radius: 20px; pointer-events: none; z-index: 30;">
+          <div id="viewerInteractionHint" style="position: absolute; bottom: 14px; left: 14px; background: rgba(7,14,26,0.88); backdrop-filter: blur(8px); border: 1px solid rgba(56,189,248,0.35); color: #94a3b8; font-size: 11px; padding: 6px 14px; border-radius: 20px; pointer-events: none; z-index: 30;">
             <i class="fa-solid fa-hand" style="color:#38bdf8;"></i> Drag to Look Around 360° • Scroll/Pinch to Zoom • Click Hotspots to Inspect
           </div>
         </div>
@@ -6788,6 +6802,7 @@
       const container = document.getElementById('viewer-container');
 
       if (use360Sphere) {
+        if (container) container.classList.remove('rectilinear-wide-mode');
         window.__PHOTO_VIEWER_PROJECTION_MODE__ = 'SPHERE_360';
         if (photoSphere) photoSphere.visible = true;
         if (photoPlane) photoPlane.visible = false;
@@ -6811,6 +6826,11 @@
           maxTextureSize: renderer.capabilities.maxTextureSize
         };
       } else {
+        if (container) {
+          container.classList.add('rectilinear-wide-mode');
+          const rotLabel = container.querySelector('.viewer-rotate-prompt span');
+          if (rotLabel) rotLabel.textContent = 'Rotate phone for wide view';
+        }
         window.__PHOTO_VIEWER_PROJECTION_MODE__ = 'RECTILINEAR_WIDE';
         if (photoSphere) photoSphere.visible = false;
         // Faithful sRGB color presentation (no ACES exposure blow-out on commercial booth photos!)
@@ -18118,9 +18138,12 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
           'box-shadow: 0 4px 14px rgba(0,0,0,0.5)', 'pointer-events: auto',
           'max-width: 92%'
         ].join(';');
+        const rotCopy = container.classList.contains('rectilinear-wide-mode')
+          ? 'Rotate phone for wide view'
+          : 'Rotate phone for 360° view';
         promptEl.innerHTML = `
           <i class="fa-solid fa-mobile-screen-button" style="color: #38bdf8; transform: rotate(90deg);"></i>
-          <span style="white-space: nowrap;">Rotate phone for 360° view</span>
+          <span style="white-space: nowrap;">${rotCopy}</span>
           <button type="button" class="btn-lock-ls" style="background: #38bdf8; color: #020617; border: none; border-radius: 12px; padding: 2px 8px; font-size: 10px; font-weight: 800; cursor: pointer;">⛶ Enter</button>
           <button type="button" class="btn-dismiss-ls" style="background: none; border: none; color: #94a3b8; font-size: 14px; line-height: 1; cursor: pointer; padding: 0 2px;">×</button>
         `;
