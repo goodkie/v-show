@@ -5,6 +5,19 @@
   window.__3DZ_BUILD_INFO__ = { gitCommit: "a2dcda6", releaseId: "C11.16-P3.15-R4" };
   fetch('/api/build-info').then(function(r){return r.json();}).then(function(d){if(d&&d.gitCommit)window.__3DZ_BUILD_INFO__.gitCommit=d.gitCommit;}).catch(function(){});
   </script>
+  <script>
+  /* Round 124: TEST DIAGNOSTICS bootstrap — inert unless a tester enrolled (?testDiag=<code> or active enrollment) AND the server
+     reports diagnostics enabled (isolated Preview/local test only). Production: /api/test-diag/config => 404 => nothing loads. */
+  (function(){try{
+    var has=false; try{has=Boolean(sessionStorage.getItem('vshow_testdiag_enroll')||sessionStorage.getItem('vshow_testdiag_session'));}catch(e){}
+    var code=new URLSearchParams(location.search).get('testDiag');
+    if(!code&&!has) return;
+    fetch('/api/test-diag/config',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(c){
+      if(!c||!c.enabled){try{sessionStorage.removeItem('vshow_testdiag_enroll');sessionStorage.removeItem('vshow_testdiag_session');}catch(e){} return;}
+      var s=document.createElement('script');s.src='/test-diagnostics.js';s.async=false;document.head.appendChild(s);
+    }).catch(function(){});
+  }catch(e){}})();
+  </script>
 
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -5692,6 +5705,7 @@
     let verifiedEmailToken = null;
     let verifiedEmailAddress = null;
     let currentPendingEmail = null;
+    let currentPollSecret = null;
     let existingDuplicateProjectId = null;
     let otpTimerInterval = null;
     let resendCooldownInterval = null;
@@ -6080,20 +6094,19 @@
         return showFormInlineError('Please select or drop your exhibition booth photo.');
       }
 
-            // Check Developer Bypass up-front for instant 0-second testing without waiting for confirmation code
-      const devBypassEmails = ['goodkie.com@gmail.com', 'lead-dev@internal.vshow.com', 'architect@dn-a.com'];
-      if (devBypassEmails.includes(workEmail.toLowerCase())) {
-        verifiedEmailToken = 'dev_bypass_token_' + Date.now();
-        verifiedEmailAddress = workEmail.toLowerCase();
+      // If caller already has a verified active customer session for this exact email, proceed directly without redundant OTP
+      const authedEmail = (currentViewerAccount?.emailNormalized || currentViewerAccount?.email || '').toLowerCase();
+      if (currentViewerAccount && currentViewerAccount.emailVerified === true && authedEmail && authedEmail === workEmail.toLowerCase()) {
+        verifiedEmailAddress = authedEmail;
         return executeBoothGeneration();
       }
 
-      // If already verified for this exact email
+      // If already verified for this exact email in this session (real cryptographic token)
       if (verifiedEmailToken && verifiedEmailAddress === workEmail.toLowerCase()) {
         return executeBoothGeneration();
       }
 
-      // Initiate Clean Email Verification
+      // Initiate Clean Email Verification (no unauthenticated client-side bypasses)
       await initiateCleanEmailVerification(workEmail, bizName);
     }
 
@@ -6103,17 +6116,31 @@
         btnSubmit.disabled = true;
         btnSubmit.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> SENDING CONFIRMATION CODE...';
       }
+      if (window.__VSHOW_TEST_DIAG__) {
+        window.__VSHOW_TEST_DIAG__.record('AUTH', 'OTP_DISPATCH_START', {
+          severity: 'INFO',
+          result: 'PENDING',
+          meta: { hasSelectedFile: Boolean(selectedFile), fileBytes: selectedFile ? selectedFile.size : 0, fileType: selectedFile ? selectedFile.type : null }
+        });
+      }
 
       try {
         const formData = new FormData();
         formData.append('email', email);
         formData.append('businessName', businessName);
+        const chkInitPeople = document.getElementById('chkInitialRemovePeople');
+        formData.append('removePeople', chkInitPeople ? String(chkInitPeople.checked) : 'true');
         if (selectedFile) {
           formData.append('photo', selectedFile);
         }
 
+        const headers = {};
+        const token = localStorage.getItem('3d2_customer_token') || localStorage.getItem('token');
+        if (token) headers['Authorization'] = 'Bearer ' + token;
+
         const res = await fetch('/api/free-funnel/email/send-verification', {
           method: 'POST',
+          headers,
           body: formData
         });
 
@@ -6123,19 +6150,24 @@
           btnSubmit.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles"></i> CREATE 3D BOOTH';
         }
 
-        // Server-Side Developer Bypass Match
-        if (data.developerBypass) {
-          verifiedEmailToken = 'internal_dev_pass';
+        if (data.alreadyAuthenticated) {
           verifiedEmailAddress = email.toLowerCase();
           return executeBoothGeneration();
         }
 
         if (!res.ok) {
+          if (window.__VSHOW_TEST_DIAG__) {
+            window.__VSHOW_TEST_DIAG__.record('AUTH', 'OTP_DISPATCH_RESULT', { severity: 'ERROR', result: 'FAIL', meta: { httpStatus: res.status, errorCode: data.error || 'SEND_FAILED' } });
+          }
           return showFormInlineError(data.message || "We couldn't send your confirmation email. Please try again.");
         }
 
         // Switch to Clean Inline Verification Panel
         currentPendingEmail = email;
+        currentPollSecret = data.pollSecret || null;
+        if (window.__VSHOW_TEST_DIAG__) {
+          window.__VSHOW_TEST_DIAG__.record('AUTH', 'OTP_DISPATCH_RESULT', { severity: 'INFO', result: 'OK', meta: { httpStatus: res.status, hasPollSecret: Boolean(currentPollSecret) } });
+        }
         document.getElementById('form-initial-view').style.display = 'none';
         const panel = document.getElementById('inline-verify-panel');
         panel.style.display = 'block';
@@ -6157,38 +6189,84 @@
       }
     }
 
-    function onVerificationSuccess(data) {
+    async function completeBoothTransitionAndVerifyFirstFrame(data) {
+      if (data.customerToken) {
+        try { localStorage.setItem('3d2_customer_token', data.customerToken); } catch (e) {}
+      }
+
+      // 1. Atomically hydrate viewer authentication & navbar state BEFORE mounting studio
+      updateProgressDisplay(90, 'AUTHENTICATING SESSION', 'Verifying Booth Ownership', 'Confirming private session and asset authorization...');
+      const authState = await checkViewerAuth();
+      if (window.__VSHOW_TEST_DIAG__) {
+        window.__VSHOW_TEST_DIAG__.record('AUTH', 'POST_GENERATION_AUTH_HYDRATE', {
+          severity: authState?.authenticated ? 'INFO' : 'WARN',
+          result: authState?.authenticated ? 'OK' : 'DEGRADED',
+          projectId: data.projectId || data.project?.id || null,
+          meta: { authenticated: Boolean(authState?.authenticated), hasCustomerToken: Boolean(data.customerToken), accountEmailVerified: Boolean(data.assetReadiness?.accountEmailVerified) }
+        });
+      }
+
+      activeProjectId = data.projectId || data.project?.id;
+      activeProjectData = data.project;
+      window.activeProjectId = activeProjectId;
+      window.activeProjectData = data.project;
+
+      try {
+        const safeProject = {
+          id: activeProjectData?.id || activeProjectId,
+          businessName: activeProjectData?.businessName || '',
+          sourceAsset: activeProjectData?.sourceAsset || { previewUrl: data.previewUrl },
+          activeBackground: activeProjectData?.activeBackground || null,
+          activeBackgroundVersionId: activeProjectData?.activeBackgroundVersionId || null,
+          products: activeProjectData?.products || [],
+          pinpoints: activeProjectData?.pinpoints || [],
+          experienceType: activeProjectData?.experienceType || 'PHOTO_IMMERSIVE'
+        };
+        localStorage.setItem('dna_free_booth_session', JSON.stringify({
+          projectId: activeProjectId,
+          project: safeProject,
+          savedAt: new Date().toISOString()
+        }));
+      } catch (e) {}
+
+      logAnalyticsEvent('free_booth_created', { projectId: activeProjectId });
+      checkProjectOwnership();
+
+      // 2. Keep progress visible until the booth image is ACTUALLY decoded and a usable first frame renders!
+      updateProgressDisplay(95, 'VERIFYING BOOTH IMAGE', 'Rendering First Frame', 'Loading authorized booth asset and verifying visible pixels...');
+      const renderRes = await renderStudioBooth(data.project);
+
+      if (renderRes && renderRes.ok) {
+        updateProgressDisplay(100, 'YOUR FREE BOOTH IS READY', 'Commercial Virtual Booth Ready!', renderRes.renderEngine === '2D_RECTILINEAR_FALLBACK'
+          ? 'Verified 2D Safe View active (WebGL fallback).'
+          : 'Cleaned master decoded and verified on screen.');
+        setTimeout(() => { hideProgress(); }, 180);
+      } else {
+        hideProgress();
+      }
+      return renderRes;
+    }
+
+    async function onVerificationSuccess(data) {
       if (statusPollInterval) clearInterval(statusPollInterval);
       if (otpTimerInterval) clearInterval(otpTimerInterval);
       if (resendCooldownInterval) clearInterval(resendCooldownInterval);
       if (data.verificationToken) verifiedEmailToken = data.verificationToken;
       if (currentPendingEmail) verifiedEmailAddress = currentPendingEmail.toLowerCase();
 
+      if (window.__VSHOW_TEST_DIAG__) {
+        window.__VSHOW_TEST_DIAG__.record('AUTH', 'OTP_VERIFIED', {
+          severity: 'INFO',
+          result: 'OK',
+          projectId: data.projectId || data.project?.id || null,
+          meta: { autoPromoted: Boolean(data.project), hasCustomerToken: Boolean(data.customerToken) }
+        });
+      }
+
       if (data.project) {
         showProgress();
-        updateProgressDisplay(30, 'SECURING ORIGINAL (R2)', 'Protecting Master Asset', 'Tier 0 master backed up...');
-        setTimeout(() => {
-          updateProgressDisplay(70, 'GENERATING 3D BOOTH', 'Creating Virtual Showroom', 'Synthesizing 3D spatial viewport...');
-          setTimeout(() => {
-            updateProgressDisplay(100, 'YOUR 3D BOOTH IS READY', '3D Virtual Booth Ready!', 'Product Pinpoint Hotspots Initialized!');
-            setTimeout(() => {
-              hideProgress();
-              activeProjectId = data.projectId || data.project.id;
-              activeProjectData = data.project;
-              if (data.customerToken) {
-                try { localStorage.setItem('3d2_customer_token', data.customerToken); } catch(e) {}
-              }
-              try {
-                localStorage.setItem('dna_free_booth_session', JSON.stringify({
-                  projectId: activeProjectId,
-                  project: data.project,
-                  savedAt: new Date().toISOString()
-                }));
-              } catch(e) {}
-              renderStudioBooth(data.project);
-            }, 350);
-          }, 250);
-        }, 250);
+        updateProgressDisplay(82, 'PREPARING VERIFIED BOOTH', 'Activating Booth Session', 'Finalizing verified private session and loading booth image...');
+        await completeBoothTransitionAndVerifyFirstFrame(data);
       } else {
         executeBoothGeneration();
       }
@@ -6201,7 +6279,8 @@
           return clearInterval(statusPollInterval);
         }
         try {
-          const res = await fetch('/api/free-funnel/email/poll-status?email=' + encodeURIComponent(email));
+          const pollUrl = '/api/free-funnel/email/poll-status?email=' + encodeURIComponent(email) + (currentPollSecret ? '&pollSecret=' + encodeURIComponent(currentPollSecret) : '');
+          const res = await fetch(pollUrl);
           if (res.ok) {
             const data = await res.json();
             if (data && data.verified && (data.verificationToken || data.project)) {
@@ -6303,7 +6382,8 @@
       }
 
       try {
-        const res = await fetch('/api/free-funnel/email/poll-status?email=' + encodeURIComponent(currentPendingEmail));
+        const pollUrl = '/api/free-funnel/email/poll-status?email=' + encodeURIComponent(currentPendingEmail) + (currentPollSecret ? '&pollSecret=' + encodeURIComponent(currentPollSecret) : '');
+        const res = await fetch(pollUrl);
         const data = await res.json();
         if (btn) {
           btn.disabled = false;
@@ -6414,6 +6494,18 @@
         const headers = {};
         if (token) headers['Authorization'] = 'Bearer ' + token;
 
+        if (window.__VSHOW_TEST_DIAG__) {
+          window.__VSHOW_TEST_DIAG__.record('UPLOAD', 'UPLOAD_START', {
+            severity: 'INFO',
+            result: 'PENDING',
+            meta: {
+              fileBytes: selectedFile ? selectedFile.size : 0,
+              fileMime: selectedFile ? selectedFile.type : null,
+              removePeople: chkInitPeople ? Boolean(chkInitPeople.checked) : true
+            }
+          });
+        }
+
         const res = await fetch('/api/free-funnel/preview', {
           method: 'POST',
           headers,
@@ -6425,6 +6517,13 @@
 
         if (!res.ok) {
           hideProgress();
+          if (window.__VSHOW_TEST_DIAG__) {
+            window.__VSHOW_TEST_DIAG__.record('UPLOAD', 'UPLOAD_RESULT', {
+              severity: 'ERROR',
+              result: 'FAIL',
+              meta: { httpStatus: res.status, errorCode: data.error || 'UPLOAD_FAILED' }
+            });
+          }
           if (res.status === 409) {
             openDuplicateModal(
               data.error === 'BUSINESS_ALREADY_EXISTS' ? 'Business Free 3D Booth Already Created' : 'Email Already Used',
@@ -6436,48 +6535,36 @@
           return alert(data.message || 'Booth generation failed. Please try again.');
         }
 
-        if (data.customerToken) {
-          try { localStorage.setItem('3d2_customer_token', data.customerToken); } catch (e) {}
+        if (window.__VSHOW_TEST_DIAG__) {
+          const rep = data.freeBoothQualityReport || {};
+          window.__VSHOW_TEST_DIAG__.record('PROCESS', 'UPLOAD_AND_MASTER_COMPLETE', {
+            severity: 'INFO',
+            result: 'OK',
+            projectId: data.projectId || null,
+            assetVersionId: data.activeBackground?.versionId || null,
+            meta: {
+              httpStatus: res.status,
+              originalWidth: rep.original?.width || null,
+              originalHeight: rep.original?.height || null,
+              masterWidth: rep.master?.width || null,
+              masterHeight: rep.master?.height || null,
+              qualityStatus: rep.status || null,
+              verdict: rep.reconstructionQuality?.overallVerdict || null,
+              residualPassed: rep.finalMasterResidualCheck?.passed ?? null,
+              assetReadiness: data.assetReadiness || null
+            }
+          });
         }
 
-        // Final transition to 100%
-        updateProgressDisplay(96, 'FINALIZING BOOTH', 'Activating Clean Master Viewer', 'Persisting active version and connecting product pinpoints...');
-        
-        setTimeout(() => {
-          updateProgressDisplay(100, 'YOUR FREE BOOTH IS READY', 'Commercial Virtual Booth Ready!', 'Cleaned master persisted with reversible original.');
-          
-          setTimeout(() => {
-            hideProgress();
-            activeProjectId = data.projectId;
-            activeProjectData = data.project;
-            window.activeProjectId = data.projectId;
-            window.activeProjectData = data.project;
-            try {
-              const safeProject = {
-                id: activeProjectData?.id || activeProjectId,
-                businessName: activeProjectData?.businessName || '',
-                sourceAsset: activeProjectData?.sourceAsset || { previewUrl: data.previewUrl },
-                activeBackground: activeProjectData?.activeBackground || null,
-                activeBackgroundVersionId: activeProjectData?.activeBackgroundVersionId || null,
-                products: activeProjectData?.products || [],
-                pinpoints: activeProjectData?.pinpoints || [],
-                experienceType: activeProjectData?.experienceType || 'PHOTO_IMMERSIVE'
-              };
-              localStorage.setItem('dna_free_booth_session', JSON.stringify({
-                projectId: activeProjectId,
-                project: safeProject,
-                savedAt: new Date().toISOString()
-              }));
-            } catch(e) {}
-            logAnalyticsEvent('free_booth_created', { projectId: activeProjectId });
-            checkProjectOwnership();
-            renderStudioBooth(data.project);
-          }, 250);
-        }, 150);
+        // Atomic verified transition: hydrate auth, load & decode asset, verify visible first frame BEFORE declaring READY!
+        await completeBoothTransitionAndVerifyFirstFrame(data);
 
       } catch (err) {
         clearInterval(progressInterval);
         hideProgress();
+        if (window.__VSHOW_TEST_DIAG__) {
+          window.__VSHOW_TEST_DIAG__.record('UPLOAD', 'UPLOAD_ERROR', { severity: 'ERROR', result: 'FAIL', meta: { message: String(err?.message || err).slice(0, 180) } });
+        }
         alert('Network error while creating 3D booth: ' + err.message);
       }
     }
@@ -6588,6 +6675,20 @@
       isThreeInitialized = false;
       window.removeEventListener('resize', onStudioResize);
 
+      if (window.__LAST_VALID_BOOTH_TEXTURE__?.blobUrl) {
+        try { URL.revokeObjectURL(window.__LAST_VALID_BOOTH_TEXTURE__.blobUrl); } catch (e) {}
+      }
+      window.__LAST_VALID_BOOTH_TEXTURE__ = null;
+      const fbImg = document.getElementById('booth2dFallbackImg');
+      if (fbImg) {
+        if (fbImg.dataset.blobUrl) { try { URL.revokeObjectURL(fbImg.dataset.blobUrl); } catch (e) {} }
+        fbImg.remove();
+      }
+      const fbBadge = document.getElementById('booth2dFallbackBadge');
+      if (fbBadge) fbBadge.remove();
+      const recOverlay = document.getElementById('boothViewerRecoveryOverlay');
+      if (recOverlay) recOverlay.remove();
+
       const oldRail = document.getElementById('activeBoothSpatialRail');
       if (oldRail) oldRail.remove();
 
@@ -6604,7 +6705,102 @@
     }
     window.destroyCurrentBoothViewer = destroyCurrentBoothViewer;
 
-    function renderStudioBooth(projectData) {
+    function setBoothBannerReadyState(state, detailText = '') {
+      const titleWrap = document.getElementById('studioBannerTitle');
+      const titleEl = document.getElementById('studioBannerTitleText');
+      const iconEl = titleWrap ? titleWrap.querySelector('i') : null;
+      const isPilot = currentViewerAccount?.isPilot || currentViewerAccount?.billingState === 'PILOT_NOT_BILLED' || activeProjectData?.isPilot;
+      const ent = (currentViewerAccount?.entitlement || activeProjectData?.entitlement || 'FREE_BOOTH').toUpperCase();
+      const isFree = (ent === 'FREE_BOOTH' || ent === 'FREE') && !isPilot;
+
+      window.__BOOTH_VIEWER_READY_STATE__ = state;
+      if (!titleEl) return;
+      if (state === 'LOADING') {
+        if (iconEl) { iconEl.className = 'fa-solid fa-spinner fa-spin'; iconEl.style.color = '#38bdf8'; }
+        titleEl.textContent = 'LOADING VERIFIED BOOTH IMAGE...';
+      } else if (state === 'FAILED') {
+        if (iconEl) { iconEl.className = 'fa-solid fa-triangle-exclamation'; iconEl.style.color = '#f59e0b'; }
+        titleEl.textContent = detailText || 'BOOTH IMAGE NEEDS ATTENTION';
+      } else if (state === 'FALLBACK_2D') {
+        if (iconEl) { iconEl.className = 'fa-solid fa-circle-check'; iconEl.style.color = '#38bdf8'; }
+        titleEl.textContent = isFree ? 'YOUR FREE BOOTH IS READY (2D SAFE VIEW)' : 'YOUR ³D₂ BOOTH (2D SAFE VIEW)';
+      } else {
+        if (iconEl) { iconEl.className = 'fa-solid fa-circle-check'; iconEl.style.color = 'var(--success)'; }
+        titleEl.textContent = isFree ? 'YOUR FREE 3D BOOTH IS READY' : 'YOUR ³D₂ BOOTH';
+      }
+    }
+    window.setBoothBannerReadyState = setBoothBannerReadyState;
+
+    function hideBoothViewerRecoveryOverlay() {
+      const ov = document.getElementById('boothViewerRecoveryOverlay');
+      if (ov) ov.remove();
+    }
+
+    function showBoothViewerRecoveryOverlay(opts = {}) {
+      const container = document.getElementById('viewer-container');
+      if (!container) return;
+      hideBoothViewerRecoveryOverlay();
+      const { message, httpStatus, projectData, showOriginalBtn } = opts;
+      const isAuthErr = (httpStatus === 401 || httpStatus === 403);
+      const ov = document.createElement('div');
+      ov.id = 'boothViewerRecoveryOverlay';
+      ov.style.cssText = 'position:absolute; inset:0; z-index:45; background:rgba(5,11,22,0.92); backdrop-filter:blur(8px); display:flex; flex-direction:column; align-items:center; justify-content:center; padding:24px; text-align:center; color:#f8fafc; font-family:"Plus Jakarta Sans",sans-serif;';
+      ov.innerHTML = `
+        <div style="width:52px; height:52px; border-radius:50%; background:rgba(245,158,11,0.16); border:1.5px solid rgba(245,158,11,0.55); color:#fbbf24; display:flex; align-items:center; justify-content:center; font-size:22px; margin-bottom:14px;">
+          <i class="fa-solid fa-triangle-exclamation"></i>
+        </div>
+        <div style="font-size:16px; font-weight:800; color:#fff; margin-bottom:6px;">Booth Image Could Not Be Displayed</div>
+        <div id="boothRecoveryReasonText" style="font-size:12.5px; color:#cbd5e1; max-width:480px; line-height:1.5; margin-bottom:16px;"></div>
+        <div style="display:flex; gap:10px; flex-wrap:wrap; justify-content:center;">
+          <button type="button" id="btnBoothRecoveryRetry" style="padding:9px 16px; font-size:12.5px; font-weight:700; border-radius:8px; border:1px solid #38bdf8; background:linear-gradient(135deg,#0284c7,#2563eb); color:#fff; cursor:pointer;">
+            <i class="fa-solid fa-rotate-right"></i> Retry Loading Image
+          </button>
+          ${showOriginalBtn ? `<button type="button" id="btnBoothRecoveryOriginal" style="padding:9px 14px; font-size:12.5px; font-weight:700; border-radius:8px; border:1px solid rgba(255,255,255,0.25); background:rgba(255,255,255,0.08); color:#e2e8f0; cursor:pointer;"><i class="fa-solid fa-image"></i> Load Retained Original</button>` : ''}
+          ${isAuthErr ? `<a href="/portal" id="btnBoothRecoverySignIn" style="padding:9px 14px; font-size:12.5px; font-weight:700; border-radius:8px; border:1px solid rgba(245,158,11,0.5); background:rgba(245,158,11,0.16); color:#fde68a; text-decoration:none;"><i class="fa-solid fa-right-to-bracket"></i> Sign In / Refresh Session</a>` : ''}
+        </div>
+      `;
+      container.appendChild(ov);
+      const reasonEl = ov.querySelector('#boothRecoveryReasonText');
+      if (reasonEl) {
+        reasonEl.textContent = message || (isAuthErr
+          ? `Authorization check failed (HTTP ${httpStatus}). Refresh your session or sign in to view this private booth image.`
+          : 'Unable to load or render a valid image for this booth. No placeholder image was substituted.');
+      }
+      const retryBtn = ov.querySelector('#btnBoothRecoveryRetry');
+      if (retryBtn) {
+        retryBtn.onclick = async () => {
+          retryBtn.disabled = true;
+          retryBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Retrying...';
+          await checkViewerAuth();
+          const proj = projectData || window.activeProjectData;
+          const activeBg = getActiveBoothBackground(proj);
+          const u = activeBg?.url || proj?.sourceAsset?.previewUrl || proj?.sourceAsset?.originalUrl || '';
+          const res = await switchActiveBoothTexture(u, proj, { forceFresh: true });
+          if (!res || !res.ok) {
+            retryBtn.disabled = false;
+            retryBtn.innerHTML = '<i class="fa-solid fa-rotate-right"></i> Retry Loading Image';
+          }
+        };
+      }
+      const origBtn = ov.querySelector('#btnBoothRecoveryOriginal');
+      if (origBtn) {
+        origBtn.onclick = async () => {
+          const proj = projectData || window.activeProjectData;
+          const origUrl = proj?.sourceAsset?.originalUrl;
+          if (!origUrl) return;
+          origBtn.disabled = true;
+          origBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Loading Original...';
+          await checkViewerAuth();
+          const res = await switchActiveBoothTexture(origUrl, proj, { forceFresh: true, preferOriginal: true });
+          if (!res || !res.ok) {
+            origBtn.disabled = false;
+            origBtn.innerHTML = '<i class="fa-solid fa-image"></i> Load Retained Original';
+          }
+        };
+      }
+    }
+
+    async function renderStudioBooth(projectData) {
       document.getElementById('hero-funnel').style.display = 'none';
       const studio = document.getElementById('freeStudioSection');
       studio.style.display = 'block';
@@ -6624,19 +6820,25 @@
       window.VIEWER_BUSINESS_NAME_SOURCE = currentViewerAccount?.businessName ? 'ACCOUNT_METADATA' : 'PROJECT_METADATA';
 
       if (isFree) {
-        if (titleEl) titleEl.textContent = 'YOUR FREE 3D BOOTH IS READY';
         if (badgeEl) badgeEl.style.display = 'none';
       } else {
         const badgeText = isPilot ? 'BUSINESS — PILOT' : (currentViewerAccount?.entitlement || 'BUSINESS');
-        if (titleEl) titleEl.textContent = 'YOUR ³D₂ BOOTH';
         if (badgeEl) {
           badgeEl.textContent = badgeText;
           badgeEl.style.display = 'inline-block';
         }
       }
 
+      const isGenuine360Project = Boolean(
+        projectData?.viewerMode === 'PANORAMIC_IMMERSIVE' ||
+        projectData?.viewerMode === 'MULTI_POINT_PANORAMA' ||
+        projectData?.viewerMode === 'PANORAMA' ||
+        projectData?.activePanoramaVersionId
+      );
       if (bizNameEl) {
-        bizNameEl.textContent = canonicalBiz + ' — Experience your photo as an interactive 3D virtual booth. Drag to look around in 360°, or click pins to inspect products.';
+        bizNameEl.textContent = isGenuine360Project
+          ? (canonicalBiz + ' — Experience your booth as an interactive 360° virtual showroom. Drag to look around, or click pins to inspect products.')
+          : (canonicalBiz + ' — Interactive wide booth preview. Zoom or pan to inspect details, or click pins to view products.');
       }
 
       checkProjectOwnership();
@@ -6647,6 +6849,7 @@
       if (projectData?.viewerMode === 'PANORAMIC_IMMERSIVE' || projectData?.viewerMode === 'MULTI_POINT_PANORAMA' || projectData?.activePanoramaVersionId) {
         const activeBg = getActiveBoothBackground(projectData);
         if (activeBg && (activeBg.sourceType === 'PANORAMIC_IMMERSIVE' || activeBg.viewerMode === 'PANORAMIC_IMMERSIVE' || projectData.viewerMode === 'PANORAMIC_IMMERSIVE' || projectData.viewerMode === 'MULTI_POINT_PANORAMA')) {
+          setBoothBannerReadyState('READY');
           if (typeof emitSpatialTextureLifecycle === 'function') {
             emitSpatialTextureLifecycle('PANORAMA_ACTIVE_RESOLVER_ENTER', {
               projectId: projectData.id,
@@ -6668,7 +6871,7 @@
           loadProjectViewpoints();
           initPinInteractionListeners();
           logAnalyticsEvent('immersive_view_started', { projectId: projectData.id });
-          return;
+          return { ok: true, mode: 'PANORAMIC_IMMERSIVE' };
         }
       }
 
@@ -6676,6 +6879,7 @@
       if (projectData?.viewerMode === 'MULTI_VIEW_SPATIAL' && projectData?.activeSpatialVersionId) {
         const activeBg = getActiveBoothBackground(projectData);
         if (activeBg && (activeBg.sourceType === 'MULTI_VIEW_SPATIAL' || activeBg.versionType === 'SPATIAL' || projectData.viewerMode === 'MULTI_VIEW_SPATIAL')) {
+          setBoothBannerReadyState('READY');
           if (typeof emitSpatialTextureLifecycle === 'function') {
             emitSpatialTextureLifecycle('SPATIAL_ACTIVE_RESOLVER_ENTER', {
               projectId: projectData.id,
@@ -6698,18 +6902,22 @@
           loadProjectViewpoints();
           initPinInteractionListeners();
           logAnalyticsEvent('immersive_view_started', { projectId: projectData.id });
-          return;
+          return { ok: true, mode: 'MULTI_VIEW_SPATIAL' };
         }
       }
 
-      const activeBg = getActiveBoothBackground(projectData); const photoUrl = activeBg?.url || projectData.sourceAsset?.previewUrl || projectData.sourceAsset?.originalUrl || '';
-
-      // Initialize or update Three.js WebGL Studio Engine
-      if (!isThreeInitialized) {
-        initPhotoImmersiveThree(photoUrl, projectData);
-      } else if (photoUrl && typeof switchActiveBoothTexture === 'function') {
-        switchActiveBoothTexture(photoUrl, projectData);
+      // Single-photo rectilinear mode: engage rectilinear-wide-mode immediately so legacy 360° controls NEVER flash/stick!
+      const container = document.getElementById('viewer-container');
+      if (container && !isGenuine360Project) {
+        container.classList.add('rectilinear-wide-mode');
       }
+
+      // Never claim READY until a valid decoded asset & visible first frame is proven!
+      setBoothBannerReadyState('LOADING');
+
+      const activeBg = getActiveBoothBackground(projectData);
+      const photoUrl = activeBg?.url || projectData.sourceAsset?.previewUrl || projectData.sourceAsset?.originalUrl || '';
+
       if (typeof renderFreeBoothQualityBar === 'function') {
         renderFreeBoothQualityBar(projectData);
       }
@@ -6720,6 +6928,15 @@
       setupActiveSpatialViewerRail(projectData);
       initPinInteractionListeners();
       logAnalyticsEvent('immersive_view_started', { projectId: projectData.id });
+
+      // Initialize or update Three.js WebGL Studio Engine and AWAIT verified first frame
+      let loadOutcome = { ok: false, error: 'NO_PHOTO_URL' };
+      if (!isThreeInitialized) {
+        loadOutcome = await initPhotoImmersiveThree(photoUrl, projectData);
+      } else if (photoUrl && typeof switchActiveBoothTexture === 'function') {
+        loadOutcome = await switchActiveBoothTexture(photoUrl, projectData, { isProjectSwitch: true });
+      }
+      return loadOutcome;
     }
 
     function setupActiveSpatialViewerRail(projectData) {
@@ -6776,8 +6993,124 @@
       return false;
     }
 
-    // Round 123 P0: Cookie-safe image loader (NEVER sets crossOrigin='anonymous' on same-origin /uploads/* so HttpOnly vshow_session cookie is sent!)
-    function loadBoothImageElement(urlStr) {
+    // Round 124 P0: Explicit-status, bounded-timeout, cookie+Bearer image loader with single auth-refresh retry
+    async function loadBoothImageElement(urlStr, opts = {}) {
+      if (!urlStr || typeof urlStr !== 'string') {
+        const err = new Error('Empty image URL');
+        err.code = 'EMPTY_URL';
+        throw err;
+      }
+      const timeoutMs = Number(opts.timeoutMs || window.__TEST_BOOTH_LOAD_TIMEOUT_MS__ || 15000);
+      const startTs = performance.now();
+      let isSameOriginUpload = false;
+      try {
+        const parsed = new URL(urlStr, window.location.origin);
+        isSameOriginUpload = (parsed.origin === window.location.origin && parsed.pathname.startsWith('/uploads/'));
+      } catch (e) {}
+
+      // For same-origin /uploads/* assets, fetch explicitly so HTTP 401/403/404/500 & MIME are visible and never silently swallowed
+      if (isSameOriginUpload) {
+        const doFetch = async (isRetry) => {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+          try {
+            const headers = {};
+            const tok = localStorage.getItem('3d2_customer_token') || localStorage.getItem('token');
+            if (tok) headers['Authorization'] = 'Bearer ' + tok;
+            const res = await fetch(urlStr, {
+              method: 'GET',
+              credentials: 'same-origin',
+              headers,
+              signal: ctrl.signal
+            });
+            clearTimeout(timer);
+            if ((res.status === 401 || res.status === 403) && !isRetry && !opts.disableAuthRetry) {
+              if (window.__VSHOW_TEST_DIAG__) {
+                window.__VSHOW_TEST_DIAG__.record('ASSET_FETCH', 'ASSET_AUTH_RETRY', {
+                  severity: 'WARN', result: 'PENDING', projectId: opts.projectId || window.activeProjectId || null,
+                  meta: { httpStatus: res.status, routeTemplate: '/uploads/:asset' }
+                });
+              }
+              try { await checkViewerAuth(); } catch (e) {}
+              return doFetch(true);
+            }
+            if (!res.ok) {
+              const err = new Error(`Asset fetch failed (HTTP ${res.status})`);
+              err.code = `HTTP_${res.status}`;
+              err.httpStatus = res.status;
+              err.url = urlStr;
+              throw err;
+            }
+            const ctype = (res.headers.get('content-type') || '').toLowerCase();
+            const blob = await res.blob();
+            if (!blob || blob.size === 0) {
+              const err = new Error('Empty image payload (0 bytes)');
+              err.code = 'EMPTY_PAYLOAD';
+              err.httpStatus = res.status;
+              throw err;
+            }
+            if (ctype && !ctype.startsWith('image/') && !ctype.includes('octet-stream')) {
+              const err = new Error(`Unexpected non-image Content-Type: ${ctype}`);
+              err.code = 'INVALID_MIME';
+              err.httpStatus = res.status;
+              throw err;
+            }
+            const blobUrl = URL.createObjectURL(blob);
+            try {
+              const img = await new Promise((resolve, reject) => {
+                const el = new Image();
+                const decTimer = setTimeout(() => reject(Object.assign(new Error('Image decode timed out'), { code: 'DECODE_TIMEOUT' })), timeoutMs);
+                el.decoding = 'async';
+                el.onload = () => {
+                  clearTimeout(decTimer);
+                  if (!el.naturalWidth || !el.naturalHeight) {
+                    reject(Object.assign(new Error('Decoded image has 0 dimensions'), { code: 'ZERO_DIMENSIONS' }));
+                  } else {
+                    resolve(el);
+                  }
+                };
+                el.onerror = () => {
+                  clearTimeout(decTimer);
+                  reject(Object.assign(new Error('Image decode failed'), { code: 'DECODE_ERROR' }));
+                };
+                el.src = blobUrl;
+              });
+              img.__vshowMeta = {
+                url: urlStr,
+                blobUrl,
+                httpStatus: res.status,
+                byteLength: blob.size,
+                contentType: ctype || blob.type || 'image/jpeg',
+                latencyMs: Math.round(performance.now() - startTs)
+              };
+              if (window.__VSHOW_TEST_DIAG__) {
+                window.__VSHOW_TEST_DIAG__.record('DECODE', 'ASSET_DECODED', {
+                  severity: 'INFO', result: 'OK',
+                  durationMs: img.__vshowMeta.latencyMs,
+                  projectId: opts.projectId || window.activeProjectId || null,
+                  meta: { httpStatus: res.status, byteLength: blob.size, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight, contentType: img.__vshowMeta.contentType }
+                });
+              }
+              return img;
+            } catch (decErr) {
+              try { URL.revokeObjectURL(blobUrl); } catch (e) {}
+              throw decErr;
+            }
+          } catch (fetchErr) {
+            clearTimeout(timer);
+            if (fetchErr && fetchErr.name === 'AbortError') {
+              const err = new Error(`Asset load timed out after ${timeoutMs}ms`);
+              err.code = 'TIMEOUT';
+              err.url = urlStr;
+              throw err;
+            }
+            throw fetchErr;
+          }
+        };
+        return doFetch(false);
+      }
+
+      // Non-/uploads/ URL (static bundled asset / data URL): bounded timeout Image load
       return new Promise((resolve, reject) => {
         const img = new Image();
         try {
@@ -6786,9 +7119,21 @@
             img.crossOrigin = 'anonymous';
           }
         } catch (e) {}
+        const timer = setTimeout(() => reject(Object.assign(new Error(`Image load timed out after ${timeoutMs}ms`), { code: 'TIMEOUT', url: urlStr })), timeoutMs);
         img.decoding = 'async';
-        img.onload = () => resolve(img);
-        img.onerror = (err) => reject(err || new Error('Image load failed: ' + urlStr));
+        img.onload = () => {
+          clearTimeout(timer);
+          if (!img.naturalWidth || !img.naturalHeight) {
+            reject(Object.assign(new Error('Decoded image has 0 dimensions'), { code: 'ZERO_DIMENSIONS', url: urlStr }));
+          } else {
+            img.__vshowMeta = { url: urlStr, httpStatus: 200, latencyMs: Math.round(performance.now() - startTs) };
+            resolve(img);
+          }
+        };
+        img.onerror = () => {
+          clearTimeout(timer);
+          reject(Object.assign(new Error('Image load failed: ' + urlStr), { code: 'IMAGE_LOAD_ERROR', url: urlStr }));
+        };
         img.src = urlStr;
       });
     }
@@ -6950,19 +7295,157 @@
       });
     }
 
-    function applyDecodedBoothTexture(img, loadedUrl, projectData) {
-      if (!renderer || !scene || !camera || !photoMaterial) return;
+    function fitImageToGpuTextureLimit(img, maxTex) {
+      const natW = img.naturalWidth || img.width || 0;
+      const natH = img.naturalHeight || img.height || 0;
+      const limit = Math.max(512, Number(window.__TEST_FORCE_MAX_TEXTURE_SIZE__ || maxTex || 4096));
+      if (!natW || !natH) return { source: img, width: natW, height: natH, downscaled: false };
+      if (natW <= limit && natH <= limit) return { source: img, width: natW, height: natH, downscaled: false };
+      const scale = Math.min(limit / natW, limit / natH);
+      const dstW = Math.max(1, Math.floor(natW * scale));
+      const dstH = Math.max(1, Math.floor(natH * scale));
+      const off = document.createElement('canvas');
+      off.width = dstW;
+      off.height = dstH;
+      const ctx = off.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, dstW, dstH);
+      return { source: off, width: dstW, height: dstH, downscaled: true, originalWidth: natW, originalHeight: natH };
+    }
+
+    function sampleElementNonBlackRatio(el) {
+      try {
+        const tmp = document.createElement('canvas');
+        tmp.width = 24;
+        tmp.height = 14;
+        const ctx = tmp.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(el, 0, 0, 24, 14);
+        const data = ctx.getImageData(0, 0, 24, 14).data;
+        let nonBlack = 0;
+        const total = 24 * 14;
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i] + data[i + 1] + data[i + 2] > 18) nonBlack++;
+        }
+        return nonBlack / total;
+      } catch (e) {
+        return -1;
+      }
+    }
+
+    function hide2dRectilinearFallback() {
+      const fbImg = document.getElementById('booth2dFallbackImg');
+      if (fbImg) {
+        if (fbImg.dataset.blobUrl) { try { URL.revokeObjectURL(fbImg.dataset.blobUrl); } catch (e) {} }
+        fbImg.remove();
+      }
+      const fbBadge = document.getElementById('booth2dFallbackBadge');
+      if (fbBadge) fbBadge.remove();
+      const canvas = document.getElementById('three-canvas');
+      if (canvas) canvas.style.visibility = 'visible';
+    }
+
+    function activate2dRectilinearFallback(img, loadedUrl, projectData, reason = 'WEBGL_UNAVAILABLE') {
+      const container = document.getElementById('viewer-container');
+      if (!container || !img) return { ok: false, error: 'NO_CONTAINER_OR_IMAGE' };
       const imgW = img.naturalWidth || img.width || 1920;
       const imgH = img.naturalHeight || img.height || 1080;
-      const tex = new THREE.Texture(img);
-      if ('colorSpace' in tex && THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
-      tex.encoding = THREE.sRGBEncoding;
-      // Fix typo (LinearMipmapLinearFilter) & enable crisp anisotropic filtering with zero screen-door/dot artifacts
-      tex.minFilter = THREE.LinearMipmapLinearFilter;
-      tex.magFilter = THREE.LinearFilter;
-      tex.generateMipmaps = true;
-      tex.anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 1);
-      tex.needsUpdate = true;
+      const aspect = imgW / Math.max(1, imgH);
+      const clampedAspect = Math.max(1.333, Math.min(2.0, aspect));
+
+      container.classList.add('rectilinear-wide-mode');
+      container.style.setProperty('--rectilinear-aspect', clampedAspect.toFixed(4));
+      if (!container.classList.contains('viewer-clean-fullview')) {
+        container.style.aspectRatio = clampedAspect.toFixed(4);
+      }
+
+      const canvas = document.getElementById('three-canvas');
+      if (canvas) canvas.style.visibility = 'hidden';
+
+      hide2dRectilinearFallback();
+      const fbImg = document.createElement('img');
+      fbImg.id = 'booth2dFallbackImg';
+      fbImg.alt = 'Booth preview (2D Safe View)';
+      fbImg.style.cssText = 'position:absolute; inset:0; width:100%; height:100%; object-fit:contain; z-index:5; background:#000; display:block; user-select:none; pointer-events:none;';
+      if (img.__vshowMeta?.blobUrl) {
+        fbImg.src = img.__vshowMeta.blobUrl;
+        fbImg.dataset.blobUrl = img.__vshowMeta.blobUrl;
+      } else {
+        fbImg.src = img.src;
+      }
+      container.insertBefore(fbImg, container.firstChild);
+
+      const badge = document.createElement('div');
+      badge.id = 'booth2dFallbackBadge';
+      badge.style.cssText = 'position:absolute; top:12px; left:12px; z-index:35; background:rgba(15,23,42,0.9); border:1px solid rgba(56,189,248,0.55); color:#38bdf8; font-size:10.5px; font-weight:800; padding:4px 9px; border-radius:999px; letter-spacing:0.03em;';
+      badge.innerHTML = '<i class="fa-solid fa-shield-halved"></i> 2D SAFE VIEW · WebGL Fallback';
+      container.appendChild(badge);
+
+      const st = window.__RECTILINEAR_VIEWER_STATE__;
+      if (st) {
+        st.imgW = imgW;
+        st.imgH = imgH;
+        st.decodedUrl = loadedUrl;
+        st.planeH = 100;
+        st.planeW = 100 * aspect;
+      }
+      const rect = container.getBoundingClientRect();
+      window.__FREE_BOOTH_VIEWER_STATE__ = {
+        projectionMode: 'RECTILINEAR_WIDE',
+        renderEngine: '2D_RECTILINEAR_FALLBACK',
+        fallbackReason: reason,
+        decodedUrl: loadedUrl,
+        decodedWidth: imgW,
+        decodedHeight: imgH,
+        viewportWidth: Math.round(rect.width || 900),
+        viewportHeight: Math.round(rect.height || 506),
+        firstFrameVerified: true
+      };
+
+      const resPill = document.getElementById('res-indicator');
+      if (resPill) resPill.textContent = `${imgW}×${imgH} · 2D SAFE VIEW`;
+
+      hideBoothViewerRecoveryOverlay();
+      setBoothBannerReadyState('FALLBACK_2D');
+      if (typeof recalculatePinpointPositions === 'function') recalculatePinpointPositions(projectData || window.activeProjectData);
+      if (typeof updateHotspots === 'function') updateHotspots();
+
+      if (window.__VSHOW_TEST_DIAG__) {
+        window.__VSHOW_TEST_DIAG__.record('RENDER', 'FALLBACK_ACTIVATED', {
+          severity: 'WARN', result: 'DEGRADED',
+          projectId: projectData?.id || window.activeProjectId || null,
+          meta: { reason, width: imgW, height: imgH, renderEngine: '2D_RECTILINEAR_FALLBACK' }
+        });
+      }
+      return { ok: true, url: loadedUrl, width: imgW, height: imgH, renderEngine: '2D_RECTILINEAR_FALLBACK', fallbackReason: reason };
+    }
+
+    function applyDecodedBoothTexture(img, loadedUrl, projectData) {
+      const natW = img.naturalWidth || img.width || 1920;
+      const natH = img.naturalHeight || img.height || 1080;
+      const glLost = Boolean(renderer && typeof renderer.getContext === 'function' && renderer.getContext()?.isContextLost?.());
+      if (window.__TEST_FORCE_WEBGL_FALLBACK__ || !renderer || !scene || !camera || !photoMaterial || glLost) {
+        return activate2dRectilinearFallback(img, loadedUrl, projectData, glLost ? 'WEBGL_CONTEXT_LOST' : 'WEBGL_UNAVAILABLE');
+      }
+
+      const maxTex = renderer.capabilities?.maxTextureSize || 4096;
+      const fitted = fitImageToGpuTextureLimit(img, maxTex);
+      const imgW = fitted.width || natW;
+      const imgH = fitted.height || natH;
+
+      let tex = null;
+      try {
+        tex = new THREE.Texture(fitted.source);
+        if ('colorSpace' in tex && THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+        tex.encoding = THREE.sRGBEncoding;
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.generateMipmaps = true;
+        tex.anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 1);
+        tex.needsUpdate = true;
+      } catch (texErr) {
+        return activate2dRectilinearFallback(img, loadedUrl, projectData, 'TEXTURE_UPLOAD_ERROR');
+      }
 
       if (photoMaterial.map && photoMaterial.map !== tex) {
         try { photoMaterial.map.dispose(); } catch (e) {}
@@ -6992,10 +7475,12 @@
         }
         window.__FREE_BOOTH_VIEWER_STATE__ = {
           projectionMode: 'SPHERE_360',
+          renderEngine: 'WEBGL',
           decodedUrl: loadedUrl,
           decodedWidth: imgW,
           decodedHeight: imgH,
-          maxTextureSize: renderer.capabilities.maxTextureSize
+          maxTextureSize: renderer.capabilities.maxTextureSize,
+          firstFrameVerified: true
         };
       } else {
         if (container) {
@@ -7005,7 +7490,6 @@
         }
         window.__PHOTO_VIEWER_PROJECTION_MODE__ = 'RECTILINEAR_WIDE';
         if (photoSphere) photoSphere.visible = false;
-        // Faithful sRGB color presentation (no ACES exposure blow-out on commercial booth photos!)
         renderer.toneMapping = THREE.NoToneMapping;
         renderer.toneMappingExposure = 1.0;
 
@@ -7017,7 +7501,6 @@
         st.planeH = 100;
         st.planeW = 100 * aspect;
 
-        // Adapt wide container aspect smoothly to source aspect (clamped 4:3 .. 2:1 so desktop/landscape looks maximally wide without stretching)
         if (container) {
           const clampedContainerAspect = Math.max(1.333, Math.min(2.0, aspect));
           container.style.setProperty('--rectilinear-aspect', clampedContainerAspect.toFixed(4));
@@ -7048,6 +7531,47 @@
         updateRectilinearCameraTransform();
       }
 
+      if (renderer && scene && camera) renderer.render(scene, camera);
+
+      // Verify rendered WebGL first frame is not pitch-black when source image is visibly non-black!
+      const srcRatio = sampleElementNonBlackRatio(fitted.source);
+      const canvasRatio = renderer?.domElement ? sampleElementNonBlackRatio(renderer.domElement) : -1;
+      if (srcRatio > 0.01 && canvasRatio === 0) {
+        if (window.__VSHOW_TEST_DIAG__) {
+          window.__VSHOW_TEST_DIAG__.record('RENDER', 'BLACK_FRAME_DETECTED', {
+            severity: 'CRITICAL', result: 'DEGRADED',
+            projectId: projectData?.id || window.activeProjectId || null,
+            meta: { srcNonBlackRatio: Number(srcRatio.toFixed(3)), canvasNonBlackRatio: 0, width: imgW, height: imgH, downscaled: fitted.downscaled }
+          });
+        }
+        return activate2dRectilinearFallback(img, loadedUrl, projectData, 'WEBGL_BLACK_FRAME');
+      }
+
+      hide2dRectilinearFallback();
+      hideBoothViewerRecoveryOverlay();
+      setBoothBannerReadyState('READY');
+
+      // Revoke transient blobUrl now that GPU texture is uploaded (unless kept by 2D fallback)
+      const prevLast = window.__LAST_VALID_BOOTH_TEXTURE__;
+      if (prevLast?.blobUrl && prevLast.blobUrl !== img.__vshowMeta?.blobUrl) {
+        try { URL.revokeObjectURL(prevLast.blobUrl); } catch (e) {}
+      }
+      window.__LAST_VALID_BOOTH_TEXTURE__ = {
+        projectId: projectData?.id || window.activeProjectId || null,
+        url: loadedUrl,
+        width: imgW,
+        height: imgH,
+        img,
+        blobUrl: img.__vshowMeta?.blobUrl || null
+      };
+
+      if (window.__FREE_BOOTH_VIEWER_STATE__) {
+        window.__FREE_BOOTH_VIEWER_STATE__.renderEngine = 'WEBGL';
+        window.__FREE_BOOTH_VIEWER_STATE__.firstFrameVerified = true;
+        window.__FREE_BOOTH_VIEWER_STATE__.downscaledForGpu = Boolean(fitted.downscaled);
+        window.__FREE_BOOTH_VIEWER_STATE__.canvasNonBlackRatio = canvasRatio >= 0 ? Number(canvasRatio.toFixed(3)) : null;
+      }
+
       // Truthful resolution indicator pill (NEVER fabricates 16K!)
       const resPill = document.getElementById('res-indicator');
       if (resPill) {
@@ -7055,54 +7579,86 @@
         const tag = activeBg?.type === 'ORIGINAL'
           ? 'ORIGINAL'
           : (activeBg?.type === 'FREE_BOOTH_MASTER' || activeBg?.type === 'CLEANED' ? 'CLEANED MASTER' : 'STUDIO');
-        const tierLabel = Math.max(imgW, imgH) >= 3840 ? '4K ' : '';
-        resPill.textContent = `${imgW}×${imgH} · ${tierLabel}${tag}`;
+        const tierLabel = Math.max(natW, natH) >= 3840 ? '4K ' : '';
+        resPill.textContent = `${natW}×${natH} · ${tierLabel}${tag}`;
       }
 
       recalculatePinpointPositions(projectData || window.activeProjectData);
       if (typeof updateHotspots === 'function') updateHotspots();
       if (renderer && scene && camera) renderer.render(scene, camera);
+
+      if (window.__VSHOW_TEST_DIAG__) {
+        window.__VSHOW_TEST_DIAG__.record('RENDER', 'FIRST_FRAME', {
+          severity: 'INFO', result: 'OK',
+          projectId: projectData?.id || window.activeProjectId || null,
+          meta: {
+            renderEngine: 'WEBGL',
+            decodedWidth: natW,
+            decodedHeight: natH,
+            uploadedWidth: imgW,
+            uploadedHeight: imgH,
+            downscaledForGpu: Boolean(fitted.downscaled),
+            maxTextureSize: maxTex,
+            canvasNonBlackRatio: canvasRatio >= 0 ? Number(canvasRatio.toFixed(3)) : null
+          }
+        });
+      }
+      return { ok: true, url: loadedUrl, width: natW, height: natH, renderEngine: 'WEBGL' };
     }
 
-    function selectProgressiveTextureUrls(photoUrl, projectData) {
+    function selectProgressiveTextureUrls(photoUrl, projectData, opts = {}) {
       const activeBg = getActiveBoothBackground(projectData);
-      const maxTex = renderer ? renderer.capabilities.maxTextureSize : 4096;
+      const maxTex = Number(window.__TEST_FORCE_MAX_TEXTURE_SIZE__ || (renderer ? renderer.capabilities.maxTextureSize : 4096));
       const isMobile = window.innerWidth <= 768;
       const derivs = activeBg?.derivatives || null;
       const fastList = [];
       const highList = [];
 
-      if (derivs && typeof derivs === 'object') {
-        const addIf = (arr, d) => {
-          if (d && d.url && (!d.width || d.width <= maxTex) && (!d.height || d.height <= maxTex)) {
-            if (!arr.includes(d.url)) arr.push(d.url);
+      const addUnique = (arr, u) => {
+        if (u && typeof u === 'string' && !arr.includes(u)) arr.push(u);
+      };
+
+      if (opts.preferOriginal) {
+        addUnique(highList, projectData?.sourceAsset?.originalUrl || photoUrl);
+      } else {
+        if (derivs && typeof derivs === 'object') {
+          const addIfFits = (arr, d) => {
+            if (d && d.url && (!d.width || d.width <= maxTex) && (!d.height || d.height <= maxTex)) {
+              addUnique(arr, d.url);
+            }
+          };
+          if (isMobile) {
+            addIfFits(fastList, derivs.mobile1080p);
+            addIfFits(highList, derivs.standard2k);
+            addIfFits(highList, derivs.desktop4k);
+            addIfFits(highList, derivs.master);
+          } else {
+            addIfFits(fastList, derivs.standard2k || derivs.mobile1080p);
+            addIfFits(highList, derivs.desktop4k);
+            addIfFits(highList, derivs.master);
+            addIfFits(highList, derivs.standard4k);
+            addIfFits(highList, derivs.desktop8k);
           }
-        };
-        if (isMobile) {
-          addIf(fastList, derivs.mobile1080p);
-          addIf(highList, derivs.standard2k);
-          addIf(highList, derivs.desktop4k);
-          addIf(highList, derivs.master);
-        } else {
-          addIf(fastList, derivs.standard2k || derivs.mobile1080p);
-          addIf(highList, derivs.desktop4k);
-          addIf(highList, derivs.master);
-          addIf(highList, derivs.standard4k);
-          addIf(highList, derivs.desktop8k);
+        }
+
+        const primaryUrl = photoUrl || activeBg?.url;
+        if (primaryUrl) addUnique(highList, primaryUrl);
+
+        // Authorized same-project retained original as explicit final fallback (NEVER unrelated demo!)
+        const origUrl = projectData?.sourceAsset?.originalUrl;
+        if (origUrl && origUrl !== primaryUrl && !origUrl.includes('/assets/demo/')) {
+          addUnique(highList, origUrl);
         }
       }
 
-      const primaryUrl = photoUrl || activeBg?.url;
-      if (primaryUrl && !highList.includes(primaryUrl)) highList.push(primaryUrl);
       if (fastList.length === 0 && highList.length > 0) fastList.push(highList[0]);
-
       return { fastList, highList };
     }
 
-    function initPhotoImmersiveThree(photoUrl, projectData) {
+    async function initPhotoImmersiveThree(photoUrl, projectData) {
       const container = document.getElementById('viewer-container');
       const canvas = document.getElementById('three-canvas');
-      if (!container || !canvas) return;
+      if (!container || !canvas) return { ok: false, error: 'VIEWER_CONTAINER_MISSING' };
 
       const rect = container.getBoundingClientRect();
       const width = rect.width || container.clientWidth || 900;
@@ -7119,36 +7675,58 @@
         camera = new THREE.PerspectiveCamera(48, width / height, 0.01, 2000);
         camera.position.set(0, 0, 110);
 
-        renderer = new THREE.WebGLRenderer({
-          canvas: canvas,
-          antialias: true,
-          powerPreference: 'high-performance',
-          precision: 'highp',
-          preserveDrawingBuffer: true
-        });
-        renderer.setSize(width, height, false);
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.5));
-        if ('outputColorSpace' in renderer && THREE.SRGBColorSpace) {
-          renderer.outputColorSpace = THREE.SRGBColorSpace;
-        }
-        renderer.outputEncoding = THREE.sRGBEncoding;
-        renderer.toneMapping = THREE.NoToneMapping;
-        renderer.toneMappingExposure = 1.0;
+        try {
+          if (window.__TEST_FORCE_WEBGL_FALLBACK__) throw new Error('FORCED_WEBGL_FALLBACK_FOR_TEST');
+          renderer = new THREE.WebGLRenderer({
+            canvas: canvas,
+            antialias: true,
+            powerPreference: 'high-performance',
+            precision: 'highp',
+            preserveDrawingBuffer: true
+          });
+          renderer.setSize(width, height, false);
+          renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.5));
+          if ('outputColorSpace' in renderer && THREE.SRGBColorSpace) {
+            renderer.outputColorSpace = THREE.SRGBColorSpace;
+          }
+          renderer.outputEncoding = THREE.sRGBEncoding;
+          renderer.toneMapping = THREE.NoToneMapping;
+          renderer.toneMappingExposure = 1.0;
 
-        controls = new THREE.OrbitControls(camera, canvas);
-        controls.enableDamping = true;
-        controls.dampingFactor = 0.08;
-        controls.enableZoom = true;
-        controls.minDistance = 0.005;
-        controls.maxDistance = 0.05;
-        controls.enablePan = false;
-        controls.target.set(0, 0, 0);
-        controls.maxPolarAngle = Math.PI / 2 + (25 * Math.PI / 180);
-        controls.minPolarAngle = Math.PI / 2 - (25 * Math.PI / 180);
-        controls.minAzimuthAngle = -35 * Math.PI / 180;
-        controls.maxAzimuthAngle = 35 * Math.PI / 180;
-        controls.rotateSpeed = -0.42;
-        controls.enabled = false;
+          canvas.addEventListener('webglcontextlost', (ev) => {
+            ev.preventDefault();
+            if (window.__VSHOW_TEST_DIAG__) {
+              window.__VSHOW_TEST_DIAG__.record('RENDER', 'WEBGL_CONTEXT_LOST', { severity: 'CRITICAL', result: 'DEGRADED', projectId: window.activeProjectId || null });
+            }
+            const last = window.__LAST_VALID_BOOTH_TEXTURE__;
+            if (last && last.img && last.projectId === (window.activeProjectId || last.projectId)) {
+              activate2dRectilinearFallback(last.img, last.url, window.activeProjectData, 'WEBGL_CONTEXT_LOST');
+            }
+          }, false);
+        } catch (glErr) {
+          console.warn('[Booth Viewer] WebGL initialization failed, 2D safe fallback will be used:', glErr.message);
+          renderer = null;
+          if (window.__VSHOW_TEST_DIAG__) {
+            window.__VSHOW_TEST_DIAG__.record('RENDER', 'WEBGL_INIT_FAILED', { severity: 'WARN', result: 'DEGRADED', meta: { message: String(glErr?.message || glErr).slice(0, 160) } });
+          }
+        }
+
+        if (renderer) {
+          controls = new THREE.OrbitControls(camera, canvas);
+          controls.enableDamping = true;
+          controls.dampingFactor = 0.08;
+          controls.enableZoom = true;
+          controls.minDistance = 0.005;
+          controls.maxDistance = 0.05;
+          controls.enablePan = false;
+          controls.target.set(0, 0, 0);
+          controls.maxPolarAngle = Math.PI / 2 + (25 * Math.PI / 180);
+          controls.minPolarAngle = Math.PI / 2 - (25 * Math.PI / 180);
+          controls.minAzimuthAngle = -35 * Math.PI / 180;
+          controls.maxAzimuthAngle = 35 * Math.PI / 180;
+          controls.rotateSpeed = -0.42;
+          controls.enabled = false;
+        }
 
         // Equirectangular sphere kept hidden unless genuine 2:1 360° panorama is loaded
         const sphereGeo = new THREE.SphereGeometry(500, 128, 64);
@@ -7268,37 +7846,89 @@
         window.__RECTILINEAR_VIEWER_STATE__.panY = 0;
       }
 
-      // Progressive cookie-safe texture load: fast derivative first -> automatic high-res 4K/master upgrade
+      // Progressive verified texture load: fast derivative first -> automatic high-res 4K/master upgrade; NEVER silently leave black canvas!
+      setupStudioProducts(projectData);
+      const targetProjectId = projectData?.id || activeProjectId || null;
       const loadToken = (window.__BOOTH_TEX_LOAD_TOKEN__ = (window.__BOOTH_TEX_LOAD_TOKEN__ || 0) + 1);
       const { fastList, highList } = selectProgressiveTextureUrls(photoUrl, projectData);
       const allFallback = [...new Set([...highList, ...fastList])];
+      const failures = [];
+      let firstVerifiedOutcome = null;
 
-      (async () => {
-        let fastLoadedUrl = null;
-        if (fastList.length > 0 && fastList[0] !== highList[0]) {
-          try {
-            const fastImg = await loadBoothImageElement(fastList[0]);
-            if (window.__BOOTH_TEX_LOAD_TOKEN__ !== loadToken) return;
-            fastLoadedUrl = fastList[0];
-            applyDecodedBoothTexture(fastImg, fastLoadedUrl, projectData);
-          } catch (e) {}
+      // 1) Try fast derivative first for immediate first frame
+      let fastLoadedUrl = null;
+      if (fastList.length > 0 && fastList[0] !== highList[0]) {
+        try {
+          const fastImg = await loadBoothImageElement(fastList[0], { projectId: targetProjectId });
+          if (window.__BOOTH_TEX_LOAD_TOKEN__ !== loadToken || (targetProjectId && window.activeProjectId && window.activeProjectId !== targetProjectId)) {
+            return { ok: false, stale: true };
+          }
+          fastLoadedUrl = fastList[0];
+          const fastRes = applyDecodedBoothTexture(fastImg, fastLoadedUrl, projectData);
+          if (fastRes && fastRes.ok) firstVerifiedOutcome = fastRes;
+        } catch (e) {
+          failures.push({ url: fastList[0], code: e?.code || 'LOAD_ERROR', httpStatus: e?.httpStatus || null, message: e?.message || String(e) });
         }
+      }
 
+      // 2) Upgrade to high-res (or recover if fast derivative failed)
+      const upgradePromise = (async () => {
         for (const candidateUrl of allFallback) {
-          if (window.__BOOTH_TEX_LOAD_TOKEN__ !== loadToken) return;
-          if (candidateUrl === fastLoadedUrl && allFallback.length === 1) return;
+          if (window.__BOOTH_TEX_LOAD_TOKEN__ !== loadToken || (targetProjectId && window.activeProjectId && window.activeProjectId !== targetProjectId)) {
+            return firstVerifiedOutcome || { ok: false, stale: true };
+          }
+          if (candidateUrl === fastLoadedUrl && firstVerifiedOutcome?.ok) {
+            return firstVerifiedOutcome;
+          }
           try {
-            const hiImg = await loadBoothImageElement(candidateUrl);
-            if (window.__BOOTH_TEX_LOAD_TOKEN__ !== loadToken) return;
-            applyDecodedBoothTexture(hiImg, candidateUrl, projectData);
-            return;
+            const hiImg = await loadBoothImageElement(candidateUrl, { projectId: targetProjectId });
+            if (window.__BOOTH_TEX_LOAD_TOKEN__ !== loadToken || (targetProjectId && window.activeProjectId && window.activeProjectId !== targetProjectId)) {
+              return firstVerifiedOutcome || { ok: false, stale: true };
+            }
+            const hiRes = applyDecodedBoothTexture(hiImg, candidateUrl, projectData);
+            if (hiRes && hiRes.ok) return hiRes;
           } catch (err) {
-            console.warn('[Booth Texture Loader]', candidateUrl, 'failed, trying next candidate...');
+            failures.push({ url: candidateUrl, code: err?.code || 'LOAD_ERROR', httpStatus: err?.httpStatus || null, message: err?.message || String(err) });
+            console.warn('[Booth Texture Loader]', candidateUrl, err?.code || '', 'failed, trying next candidate...');
+            if (window.__VSHOW_TEST_DIAG__) {
+              window.__VSHOW_TEST_DIAG__.record('ASSET_FETCH', 'ASSET_CANDIDATE_FAILED', {
+                severity: 'WARN', result: 'FAIL', projectId: targetProjectId,
+                meta: { code: err?.code || 'LOAD_ERROR', httpStatus: err?.httpStatus || null, candidateIndex: failures.length }
+              });
+            }
           }
         }
+        return firstVerifiedOutcome;
       })();
 
-      setupStudioProducts(projectData);
+      if (firstVerifiedOutcome && firstVerifiedOutcome.ok) {
+        // First visible frame is ALREADY verified — allow high-res upgrade to finish cleanly in background
+        upgradePromise.catch(() => {});
+        return firstVerifiedOutcome;
+      }
+
+      const finalOutcome = await upgradePromise;
+      if (finalOutcome && finalOutcome.ok) {
+        return finalOutcome;
+      }
+
+      // ALL candidates failed — NEVER claim READY, NEVER leave silent black screen!
+      const lastErr = failures[failures.length - 1] || { code: 'NO_VALID_ASSET', httpStatus: null, message: 'No readable booth image asset found.' };
+      setBoothBannerReadyState('FAILED', 'BOOTH IMAGE FAILED TO LOAD');
+      const hasOrig = Boolean(projectData?.sourceAsset?.originalUrl && !failures.some(f => f.url === projectData.sourceAsset.originalUrl));
+      showBoothViewerRecoveryOverlay({
+        httpStatus: lastErr.httpStatus,
+        message: `${lastErr.message}${lastErr.httpStatus ? ` (HTTP ${lastErr.httpStatus})` : ''}. Retry or verify your session.`,
+        projectData,
+        showOriginalBtn: hasOrig
+      });
+      if (window.__VSHOW_TEST_DIAG__) {
+        window.__VSHOW_TEST_DIAG__.record('RENDER', 'ALL_ASSET_CANDIDATES_FAILED', {
+          severity: 'CRITICAL', result: 'FAIL', projectId: targetProjectId,
+          meta: { attempts: failures.length, lastCode: lastErr.code, lastHttpStatus: lastErr.httpStatus }
+        });
+      }
+      return { ok: false, failures, lastError: lastErr };
     }
 
         function openMultiAngleUpgradeModal() {
@@ -10434,23 +11064,58 @@
       switchActiveBoothTexture(activeBg.url, projectData);
     }
 
-    function switchActiveBoothTexture(newPhotoUrl, projectData) {
-      if (!photoMaterial || !newPhotoUrl) return;
+    async function switchActiveBoothTexture(newPhotoUrl, projectData, opts = {}) {
+      if (!newPhotoUrl) return { ok: false, error: 'NO_PHOTO_URL' };
       const proj = projectData || window.activeProjectData;
+      const targetProjectId = proj?.id || activeProjectId || null;
       const loadToken = (window.__BOOTH_TEX_LOAD_TOKEN__ = (window.__BOOTH_TEX_LOAD_TOKEN__ || 0) + 1);
-      const { fastList, highList } = selectProgressiveTextureUrls(newPhotoUrl, proj);
+      const { fastList, highList } = selectProgressiveTextureUrls(newPhotoUrl, proj, opts);
       const ordered = [...new Set([newPhotoUrl, ...highList, ...fastList])];
-      (async () => {
-        for (const candidateUrl of ordered) {
-          if (window.__BOOTH_TEX_LOAD_TOKEN__ !== loadToken) return;
-          try {
-            const img = await loadBoothImageElement(candidateUrl);
-            if (window.__BOOTH_TEX_LOAD_TOKEN__ !== loadToken) return;
-            applyDecodedBoothTexture(img, candidateUrl, proj);
-            return;
-          } catch (e) {}
+      const failures = [];
+
+      for (const candidateUrl of ordered) {
+        if (window.__BOOTH_TEX_LOAD_TOKEN__ !== loadToken || (targetProjectId && window.activeProjectId && window.activeProjectId !== targetProjectId)) {
+          return { ok: false, stale: true };
         }
-      })();
+        try {
+          const img = await loadBoothImageElement(candidateUrl, { projectId: targetProjectId });
+          if (window.__BOOTH_TEX_LOAD_TOKEN__ !== loadToken || (targetProjectId && window.activeProjectId && window.activeProjectId !== targetProjectId)) {
+            return { ok: false, stale: true };
+          }
+          const applied = applyDecodedBoothTexture(img, candidateUrl, proj);
+          if (applied && applied.ok) return applied;
+        } catch (err) {
+          failures.push({ url: candidateUrl, code: err?.code || 'LOAD_ERROR', httpStatus: err?.httpStatus || null, message: err?.message || String(err) });
+          if (window.__VSHOW_TEST_DIAG__) {
+            window.__VSHOW_TEST_DIAG__.record('ASSET_FETCH', 'SWITCH_TEXTURE_CANDIDATE_FAILED', {
+              severity: 'WARN', result: 'FAIL', projectId: targetProjectId,
+              meta: { code: err?.code || 'LOAD_ERROR', httpStatus: err?.httpStatus || null }
+            });
+          }
+        }
+      }
+
+      // Preserve last valid image if switching variants within the SAME project; otherwise show actionable recovery overlay!
+      const lastErr = failures[failures.length - 1] || { code: 'SWITCH_FAILED', httpStatus: null, message: 'Failed to load booth image.' };
+      const hasSameProjectValid = Boolean(
+        !opts.isProjectSwitch &&
+        window.__LAST_VALID_BOOTH_TEXTURE__ &&
+        window.__LAST_VALID_BOOTH_TEXTURE__.projectId === targetProjectId
+      );
+      if (hasSameProjectValid) {
+        if (window.showToast) {
+          window.showToast(`Could not load selected image (${lastErr.code}). Keeping previous valid booth view.`, 'error');
+        }
+      } else {
+        setBoothBannerReadyState('FAILED', 'BOOTH IMAGE FAILED TO LOAD');
+        showBoothViewerRecoveryOverlay({
+          httpStatus: lastErr.httpStatus,
+          message: `${lastErr.message}${lastErr.httpStatus ? ` (HTTP ${lastErr.httpStatus})` : ''}. Retry or sign in to continue.`,
+          projectData: proj,
+          showOriginalBtn: Boolean(proj?.sourceAsset?.originalUrl && !failures.some(f => f.url === proj.sourceAsset.originalUrl))
+        });
+      }
+      return { ok: false, failures, lastError: lastErr, keptLastValid: hasSameProjectValid };
     }
 
     async function confirmApplyNewBooth() {

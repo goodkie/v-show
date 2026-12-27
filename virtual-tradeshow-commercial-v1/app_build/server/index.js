@@ -947,6 +947,12 @@ app.post('/api/billing/stripe-webhook', express.raw({ type: 'application/json' }
 // JSON Body Parser with 50mb limit for high-res photo uploads and camera captures
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
+// Round 124: TEST DIAGNOSTICS CENTER (pre-release test builds only; fail-closed 404 elsewhere, incl. Production)
+const { createTestDiagnostics } = require('./test_diagnostics');
+const testDiag = createTestDiagnostics({ dataDir: DATA_DIR, getGitCommitSha: () => getGitCommitSha() });
+app.use(testDiag.middleware);
+testDiag.register(app, express);
 app.use((err, req, res, next) => {
   if (err && err.type === 'entity.too.large') {
     return res.status(413).json({
@@ -3539,29 +3545,256 @@ app.post('/api/projects/:id/products/quick', async (req, res) => {
 // 0a. Check Special Developer Email (Server-Side Only)
 app.post('/api/free-funnel/check-special-email', (req, res) => {
   const email = (req.body.email || '').trim();
-  const isSpecial = db.isSpecialDeveloperEmail(email);
+  const normEmail = db.normalizeEmail(email);
+  const existingAuth = optionalCustomerAuth(req);
+  const alreadyAuthenticated = Boolean(
+    existingAuth &&
+    existingAuth.account &&
+    existingAuth.account.emailVerified === true &&
+    existingAuth.account.emailNormalized === normEmail
+  );
   res.json({
     eligible: true,
-    developerBypass: isSpecial,
-    verificationRequired: !isSpecial
+    alreadyAuthenticated,
+    developerBypass: false,
+    verificationRequired: !alreadyAuthenticated
   });
 });
 
-// Auto-promotion helper for zero re-upload Free Booth pipeline
-async function autoPromoteVerifiedBooth(result, clientIp) {
-  if (!result || !result.verified) return result;
-  if (result.projectId && result.project) return result;
+// Round 124 P0: Atomic Free-Funnel Booth Finalization (Verified Account + Session Cookie + V7 Provenance + Auto-Mastering + Disk Check)
+function inspectUploadFileOnDisk(uploadUrl) {
+  if (!uploadUrl || typeof uploadUrl !== 'string' || !uploadUrl.startsWith('/uploads/')) {
+    return { exists: false, bytes: 0, relPath: null };
+  }
+  const relPath = uploadUrl.replace(/^\/+uploads\/+/i, '').replace(/^\/+/, '');
+  const primaryCheck = resolveContainedChildPath(UPLOADS_DIR, relPath, { allowNested: true });
+  if (primaryCheck.ok) {
+    try {
+      const st = fs.statSync(primaryCheck.targetPath);
+      if (st.isFile() && st.size > 0) return { exists: true, bytes: st.size, relPath: primaryCheck.relPath };
+    } catch (e) {}
+  }
+  const legacyCheck = resolveContainedChildPath(path.join(__dirname, '..', 'uploads'), relPath, { allowNested: true });
+  if (legacyCheck.ok) {
+    try {
+      const st = fs.statSync(legacyCheck.targetPath);
+      if (st.isFile() && st.size > 0) return { exists: true, bytes: st.size, relPath: legacyCheck.relPath };
+    } catch (e) {}
+  }
+  return { exists: false, bytes: 0, relPath };
+}
+
+async function finalizeFreeFunnelBoothForVerifiedEmail({
+  req,
+  res,
+  project,
+  photoPath,
+  photoUrl,
+  email,
+  businessName,
+  hasCryptographicEmailProof = false,
+  removePeople = true,
+  enableSuperResolution = true,
+  applyGeometry = true,
+  skipAutoMastering = false
+}) {
+  const emailForAcc = project.customerEmail || email;
+  const emailNorm = db.normalizeEmail(emailForAcc);
+  const existingAuth = req ? optionalCustomerAuth(req) : null;
+
+  let account = null;
+  let customerSessionInfo = null;
+
+  if (existingAuth && existingAuth.account && existingAuth.account.emailVerified === true && existingAuth.account.emailNormalized === emailNorm) {
+    account = existingAuth.account;
+    const sessToken = existingAuth.session?.token || extractAuthToken(req);
+    customerSessionInfo = { accountId: account.id, token: sessToken };
+  } else if (hasCryptographicEmailProof) {
+    // Cryptographic OTP / magic-link proof passed: atomically mark emailVerified=true on ordinary FREE BOOTH account (never escalate to privileged QA)
+    account = await db.findOrCreateAccountByEmail(emailForAcc, {
+      businessName,
+      verifiedEmailProof: true,
+      allowPrivilegedEntitlement: false,
+      source: 'FREE_BOOTH_VERIFIED_ONBOARDING'
+    });
+    const sessResult = await db.createCustomerSession(account);
+    customerSessionInfo = {
+      accountId: account.id,
+      token: sessResult.sessionToken
+    };
+  } else {
+    const err = new Error('Verified email confirmation or active verified customer session is required.');
+    err.status = 401;
+    err.code = 'EMAIL_NOT_VERIFIED';
+    throw err;
+  }
+
+  if (account) {
+    await db.mutate((d) => {
+      const p = (d.projects || []).find(item => item.id === project.id);
+      if (p) {
+        p.accountId = account.id;
+        p.role = 'OWNER';
+      }
+    });
+    project.accountId = account.id;
+    project.role = 'OWNER';
+  }
+
+  if (res && customerSessionInfo?.token) {
+    setCustomerSessionCookie(req, res, customerSessionInfo.token);
+  }
+
+  // Register immutable original upload in V7 provenance ledger WITH resolved verified accountId
+  if (photoUrl && photoUrl.startsWith('/uploads/')) {
+    try {
+      await db.registerUploadAsset(photoUrl, {
+        projectId: project.id,
+        accountId: project.accountId || null,
+        isPublicDemo: false,
+        kind: 'FREE_FUNNEL_PHOTO'
+      });
+    } catch (regErr) {
+      console.error('[FreeFunnel V7 Register Original Error]', regErr.message);
+    }
+  }
+
+  // Round 123/124 P0: Automatic Commercial FREE BOOTH Baseline Quality Pipeline (0 tokens)
+  let freeBoothQualityReport = project.freeBoothQualityReport || null;
+  let updatedProject = project;
+  const shouldAutoMaster = Boolean(photoPath && fs.existsSync(photoPath) && !skipAutoMastering);
+  if (shouldAutoMaster) {
+    try {
+      const report = await defaultFreeBoothQualityPipeline.processFreeBoothPhoto(photoPath, {
+        projectId: project.id,
+        originalUrl: photoUrl,
+        removePeople: removePeople !== false,
+        enableSuperResolution: enableSuperResolution !== false,
+        applyGeometry: applyGeometry !== false
+      });
+      freeBoothQualityReport = report;
+
+      for (const derivedUrl of (report.registeredUploadUrls || [])) {
+        try {
+          await db.registerUploadAsset(derivedUrl, {
+            projectId: project.id,
+            accountId: project.accountId || null,
+            isPublicDemo: false,
+            kind: 'FREE_BOOTH_MASTER'
+          });
+        } catch (regErr) {
+          console.error('[FreeFunnel V7 Register Derived Error]', derivedUrl, regErr.message);
+        }
+      }
+
+      const bgSave = await db.setProjectActiveBackground(project.id, {
+        versionId: report.versionId,
+        assetId: report.assetId,
+        url: report.activeAssetUrl,
+        highResUrl: report.master?.url || report.activeAssetUrl,
+        hash: report.master?.sha256 || null,
+        type: 'FREE_BOOTH_MASTER',
+        sourceType: 'FREE_BOOTH_MASTER',
+        viewerMode: 'PHOTO_IMMERSIVE',
+        width: report.master?.width || null,
+        height: report.master?.height || null,
+        originalUrl: photoUrl,
+        originalWidth: report.original?.width || null,
+        originalHeight: report.original?.height || null,
+        originalSha256: report.original?.sha256 || null,
+        derivatives: report.derivatives,
+        maskUrl: report.peopleRemoval?.maskUrl || null,
+        overlayUrl: report.peopleRemoval?.overlayUrl || null,
+        peopleRemoval: report.peopleRemoval,
+        superResolution: report.superResolution,
+        geometryCorrection: report.geometryCorrection,
+        colorCorrection: report.colorCorrection,
+        qualityWarnings: report.qualityWarnings,
+        includedInFreeBooth: true,
+        derivedFromAssetId: 'asset-orig-init',
+        qualityReport: report
+      });
+      if (bgSave && bgSave.project) updatedProject = bgSave.project;
+    } catch (masterErr) {
+      console.warn('[FreeBoothQuality Auto-Master Warn]', masterErr.message);
+      freeBoothQualityReport = {
+        ok: false,
+        status: 'FAILED_SAFE_ORIGINAL_FALLBACK',
+        includedInFreeBooth: true,
+        commercialTokensCharged: 0,
+        error: masterErr.message,
+        qualityWarnings: [`Automatic booth cleanup could not complete (${masterErr.message}). Original photo preserved; use Retry Cleanup.`]
+      };
+    }
+  }
+
+  // Authoritative readiness check: confirm owner access + registered provenance + on-disk existence
+  const activeUrl = updatedProject.activeBackground?.url || updatedProject.sourceAsset?.previewUrl || photoUrl;
+  const origDisk = inspectUploadFileOnDisk(photoUrl);
+  const activeDisk = inspectUploadFileOnDisk(activeUrl);
+  const origPolicy = origDisk.relPath ? resolveUploadAssetOwnershipAndPolicy(origDisk.relPath) : null;
+  const activePolicy = activeDisk.relPath ? resolveUploadAssetOwnershipAndPolicy(activeDisk.relPath) : null;
+  const ownerAccessVerified = Boolean(customerSessionInfo?.token && db.verifyEditAccess(updatedProject, customerSessionInfo.token));
+
+  const assetReadiness = {
+    accountEmailVerified: Boolean(account && account.emailVerified === true),
+    sessionCookieIssued: Boolean(customerSessionInfo?.token),
+    ownerAccessVerified,
+    originalRegistered: Boolean(origPolicy?.provenance?.projectId === updatedProject.id),
+    originalExistsOnDisk: origDisk.exists,
+    originalBytes: origDisk.bytes,
+    activeAssetRegistered: Boolean(activePolicy?.provenance?.projectId === updatedProject.id),
+    activeAssetExistsOnDisk: activeDisk.exists,
+    activeAssetBytes: activeDisk.bytes,
+    activeUrl,
+    originalUrl: photoUrl
+  };
+
+  return {
+    updatedProject,
+    account,
+    customerSessionInfo,
+    freeBoothQualityReport,
+    assetReadiness
+  };
+}
+
+// Auto-promotion helper for zero re-upload Free Booth pipeline (unified with verified session, V7 provenance & auto-mastering)
+async function autoPromoteVerifiedBooth(result, clientIp, req = null, res = null) {
+  if (!result || !result.verified || !result.cryptographicProof) return result;
+
+  if (result.projectId) {
+    const existingProject = (db.read().projects || []).find(p => p.id === result.projectId);
+    if (existingProject) {
+      try {
+        const finalized = await finalizeFreeFunnelBoothForVerifiedEmail({
+          req,
+          res,
+          project: existingProject,
+          photoPath: null,
+          photoUrl: existingProject.sourceAsset?.originalUrl || existingProject.photoUrl,
+          email: result.email,
+          businessName: existingProject.businessName || result.businessName || 'Virtual Booth Exhibitor',
+          hasCryptographicEmailProof: true,
+          skipAutoMastering: true
+        });
+        result.project = finalized.updatedProject;
+        result.projectId = finalized.updatedProject.id;
+        result.previewUrl = finalized.assetReadiness.activeUrl;
+        result.originalUrl = finalized.assetReadiness.originalUrl;
+        result.customerToken = finalized.customerSessionInfo?.token || null;
+        result.accountId = finalized.customerSessionInfo?.accountId || null;
+        result.freeBoothQualityReport = finalized.updatedProject.freeBoothQualityReport || null;
+        result.assetReadiness = finalized.assetReadiness;
+      } catch (e) {
+        console.warn('[AUTO-PROMOTE EXISTING ATTACH WARN]', e.message);
+      }
+      return result;
+    }
+  }
 
   if (result.tempPhotoPath && fs.existsSync(result.tempPhotoPath)) {
     try {
-      const existingProject = (db.read().projects || []).find(p => p.id === result.projectId);
-      if (existingProject) {
-        result.project = existingProject;
-        result.projectId = existingProject.id;
-        result.previewUrl = existingProject.sourceAsset?.previewUrl;
-        return result;
-      }
-
       const fileBuf = fs.readFileSync(result.tempPhotoPath);
       const photoSha256 = crypto.createHash('sha256').update(fileBuf).digest('hex');
       const photoUrl = `/uploads/${path.basename(result.tempPhotoPath)}`;
@@ -3592,18 +3825,37 @@ async function autoPromoteVerifiedBooth(result, clientIp) {
         console.warn('[R2 TIER0 PROMOTION WARN]', r2Err.message);
       }
 
+      const finalized = await finalizeFreeFunnelBoothForVerifiedEmail({
+        req,
+        res,
+        project,
+        photoPath: result.tempPhotoPath,
+        photoUrl,
+        email: result.email,
+        businessName: result.businessName || 'Virtual Booth Exhibitor',
+        hasCryptographicEmailProof: true,
+        removePeople: result.removePeople !== false,
+        enableSuperResolution: true,
+        applyGeometry: true,
+        skipAutoMastering: false
+      });
+
       // Update verification entry with project reference
-      db.mutate(d => {
+      await db.mutate(d => {
         const entry = (d.emailVerifications || []).find(v => v.normalizedEmail === db.normalizeEmail(result.email) && v.status === 'VERIFIED');
         if (entry) {
-          entry.projectId = project.id;
-          entry.project = project;
+          entry.projectId = finalized.updatedProject.id;
         }
       });
 
-      result.project = project;
-      result.projectId = project.id;
-      result.previewUrl = project.sourceAsset?.previewUrl || photoUrl;
+      result.project = finalized.updatedProject;
+      result.projectId = finalized.updatedProject.id;
+      result.previewUrl = finalized.assetReadiness.activeUrl;
+      result.originalUrl = finalized.assetReadiness.originalUrl;
+      result.customerToken = finalized.customerSessionInfo?.token || null;
+      result.accountId = finalized.customerSessionInfo?.accountId || null;
+      result.freeBoothQualityReport = finalized.freeBoothQualityReport;
+      result.assetReadiness = finalized.assetReadiness;
     } catch (createErr) {
       console.warn('[AUTO-PROMOTE BOOTH WARN]', createErr.message);
       if (createErr.existingProjectId) {
@@ -3620,8 +3872,22 @@ app.post(['/api/free-funnel/email/send-code', '/api/free-funnel/email/send-verif
     const email = (req.body.email || req.body.workEmail || '').trim();
     const businessName = (req.body.businessName || '').trim();
     const clientIp = getClientIp(req);
+    const normEmail = db.normalizeEmail(email);
 
-    const photoMetadata = {};
+    // If caller already has a verified authenticated session for this exact email, no redundant OTP is needed
+    const existingAuth = optionalCustomerAuth(req);
+    if (existingAuth && existingAuth.account && existingAuth.account.emailVerified === true && existingAuth.account.emailNormalized === normEmail) {
+      return res.json({
+        success: true,
+        alreadyAuthenticated: true,
+        verificationRequired: false,
+        email: normEmail
+      });
+    }
+
+    const photoMetadata = {
+      removePeople: req.body?.removePeople !== 'false' && req.body?.removePeople !== false
+    };
     if (req.file && fs.existsSync(req.file.path)) {
       photoMetadata.tempPhotoPath = req.file.path;
       photoMetadata.originalFilename = req.file.originalname;
@@ -3629,17 +3895,7 @@ app.post(['/api/free-funnel/email/send-code', '/api/free-funnel/email/send-verif
       photoMetadata.photoSha256 = crypto.createHash('sha256').update(fileBuf).digest('hex');
     }
 
-    const result = db.issueEmailVerificationCode(email, businessName, clientIp, photoMetadata);
-
-    // If developer bypass email recognized server-side
-    if (result.developerBypass) {
-      return res.json({
-        success: true,
-        developerBypass: true,
-        verificationRequired: false,
-        email: result.email
-      });
-    }
+    const result = await db.issueEmailVerificationCode(email, businessName, clientIp, photoMetadata);
 
     // Outbound real email delivery
     let emailDispatchResult = null;
@@ -3669,6 +3925,7 @@ app.post(['/api/free-funnel/email/send-code', '/api/free-funnel/email/send-verif
       verificationSent: true,
       emailDispatched: true,
       maskedEmail,
+      pollSecret: result.pollSecret || null,
       provider: emailDispatchResult?.provider || 'EMAIL_SERVICE',
       messageId: emailDispatchResult?.messageId,
       expiresInSeconds: 600
@@ -3681,9 +3938,12 @@ app.post(['/api/free-funnel/email/send-code', '/api/free-funnel/email/send-verif
   }
 });
 
-// 0b-2. Retrieve Latest Sent Link (For Sandbox Testing / Instant Link Preview)
+// 0b-2. Retrieve Latest Sent Link (For Non-Production Local Sandbox Testing ONLY)
 app.get('/api/free-funnel/email/latest-link', (req, res) => {
   try {
+    if (process.env.NODE_ENV === 'production' && process.env.DEV_SANDBOX_ALLOW !== '1') {
+      return res.status(404).json({ error: 'API_ROUTE_NOT_FOUND' });
+    }
     const email = (req.query.email || '').trim();
     const latest = mailer.getLatestEmail(email);
     if (latest) {
@@ -3701,8 +3961,8 @@ app.post('/api/free-funnel/email/verify-code', async (req, res) => {
   try {
     const { email, code } = req.body;
     const clientIp = getClientIp(req);
-    let result = db.verifyEmailCode(email, code);
-    result = await autoPromoteVerifiedBooth(result, clientIp);
+    let result = await db.verifyEmailCode(email, code);
+    result = await autoPromoteVerifiedBooth(result, clientIp, req, res);
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.code || 'VERIFY_FAILED', message: err.message });
@@ -3715,22 +3975,23 @@ app.get('/api/free-funnel/email/verify-link', async (req, res) => {
     const email = (req.query.email || '').trim();
     const token = (req.query.token || '').trim();
     const clientIp = getClientIp(req);
-    let result = db.verifyEmailMagicToken(email, token);
-    result = await autoPromoteVerifiedBooth(result, clientIp);
+    let result = await db.verifyEmailMagicToken(email, token);
+    result = await autoPromoteVerifiedBooth(result, clientIp, req, res);
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.code || 'MAGIC_VERIFY_FAILED', message: err.message });
   }
 });
 
-// 0e. Poll Email Verification Status (For Real-time Instant Activation on Original Tab)
+// 0e. Poll Email Verification Status (Requires initiating-tab pollSecret before releasing tokens/project)
 app.get('/api/free-funnel/email/poll-status', async (req, res) => {
   try {
     const email = (req.query.email || '').trim();
+    const pollSecret = (req.query.pollSecret || '').trim() || null;
     const clientIp = getClientIp(req);
-    let result = db.checkEmailVerificationStatus(email);
-    if (result && result.verified) {
-      result = await autoPromoteVerifiedBooth(result, clientIp);
+    let result = db.checkEmailVerificationStatus(email, pollSecret);
+    if (result && result.verified && result.cryptographicProof) {
+      result = await autoPromoteVerifiedBooth(result, clientIp, req, res);
     }
     res.json(result);
   } catch (err) {
@@ -3749,8 +4010,8 @@ app.get('/verify-email', async (req, res) => {
   let errorMsg = '';
 
   try {
-    let result = db.verifyEmailMagicToken(email, token);
-    result = await autoPromoteVerifiedBooth(result, clientIp);
+    let result = await db.verifyEmailMagicToken(email, token);
+    result = await autoPromoteVerifiedBooth(result, clientIp, req, res);
     verified = result.verified;
     verificationToken = result.verificationToken || '';
     projectId = result.projectId || null;
@@ -3860,22 +4121,31 @@ app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) =>
       });
     }
 
-    const isSpecialDev = db.isSpecialDeveloperEmail(email);
+    const normEmail = db.normalizeEmail(email);
+    const existingAuth = optionalCustomerAuth(req);
+    const hasVerifiedCustomerSession = Boolean(
+      existingAuth &&
+      existingAuth.account &&
+      existingAuth.account.emailVerified === true &&
+      existingAuth.account.emailNormalized === normEmail
+    );
+    const hasCryptographicEmailProof = Boolean(
+      verificationToken && db.validateCryptographicVerificationToken(email, verificationToken)
+    );
+    const isSpecialDev = db.isSpecialDeveloperEmail(email) && (hasVerifiedCustomerSession || hasCryptographicEmailProof);
 
-    // Normal customer validation
-    if (!isSpecialDev) {
-      if (confirmEmail && db.normalizeEmail(email) !== db.normalizeEmail(confirmEmail)) {
-        return res.status(400).json({
-          error: 'EMAILS_DO_NOT_MATCH',
-          message: 'The email addresses do not match.'
-        });
-      }
-      if (!verificationToken || !db.validateVerificationToken(email, verificationToken)) {
-        return res.status(400).json({
-          error: 'EMAIL_NOT_VERIFIED',
-          message: 'Please verify your work email address before creating your booth.'
-        });
-      }
+    // Strict fail-closed verification: require EITHER cryptographic OTP/magic-link token OR verified active session for this exact email
+    if (confirmEmail && normEmail !== db.normalizeEmail(confirmEmail)) {
+      return res.status(400).json({
+        error: 'EMAILS_DO_NOT_MATCH',
+        message: 'The email addresses do not match.'
+      });
+    }
+    if (!hasVerifiedCustomerSession && !hasCryptographicEmailProof) {
+      return res.status(400).json({
+        error: 'EMAIL_NOT_VERIFIED',
+        message: 'Please verify your work email address before creating your booth.'
+      });
     }
 
     // Photo quality and presence validation
@@ -3886,7 +4156,7 @@ app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) =>
       });
     }
 
-    // Determine developer bypass
+    // Determine developer eligibility bypass ONLY for verified authenticated developer/QA sessions
     let isBypass = isSpecialDev;
     let bypassType = isSpecialDev ? 'SPECIAL_DEVELOPER_EMAIL' : 'NONE';
 
@@ -3897,10 +4167,6 @@ app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) =>
         isBypass = true;
         bypassType = 'AUTHENTICATED_DEVELOPER';
       }
-    }
-    if (req.headers['x-dev-lab-bypass'] === 'true') {
-      isBypass = true;
-      bypassType = 'AUTHENTICATED_DEVELOPER';
     }
 
     const clientIp = getClientIp(req);
@@ -3918,22 +4184,11 @@ app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) =>
       email,
       photoUrl,
       ip: clientIp,
-      verificationToken,
+      verificationToken: hasCryptographicEmailProof ? verificationToken : null,
       deviceId: req.body.deviceId || null,
-      bypass: isBypass,
-      bypassType
+      bypass: isBypass || hasVerifiedCustomerSession,
+      bypassType: isBypass ? bypassType : (hasVerifiedCustomerSession ? 'AUTHENTICATED_CUSTOMER_SESSION' : 'NONE')
     });
-
-    if (req.file && photoUrl && photoUrl.startsWith('/uploads/')) {
-      try {
-        await db.registerUploadAsset(photoUrl, {
-          projectId: project.id,
-          accountId: project.accountId || null,
-          isPublicDemo: false,
-          kind: 'FREE_FUNNEL_PHOTO'
-        });
-      } catch (regErr) {}
-    }
 
     // Real R2 Tier 0 Master Ingestion
     let r2BackupInfo = null;
@@ -3959,125 +4214,31 @@ app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) =>
       }
     }
 
-    // Auto-create customer account and session for verified email (or reuse active authenticated customer session)
-    let customerSessionInfo = null;
-    try {
-      const existingAuth = optionalCustomerAuth(req);
-      let account = null;
-      if (existingAuth && existingAuth.account && existingAuth.account.emailNormalized === db.normalizeEmail(project.customerEmail || email)) {
-        account = existingAuth.account;
-        const sessToken = existingAuth.session?.token || extractAuthToken(req);
-        customerSessionInfo = { accountId: account.id, token: sessToken };
-      } else {
-        const emailForAcc = project.customerEmail || email;
-        account = await db.findOrCreateAccountByEmail(emailForAcc, { businessName });
-        const sessResult = await db.createCustomerSession(account);
-        customerSessionInfo = {
-          accountId: account.id,
-          token: sessResult.sessionToken
-        };
-      }
-      if (account) {
-        await db.mutate((d) => {
-          const p = (d.projects || []).find(item => item.id === project.id);
-          if (p) {
-            p.accountId = account.id;
-            p.role = 'OWNER';
-          }
-        });
-        project.accountId = account.id;
-        project.role = 'OWNER';
-      }
-      if (customerSessionInfo?.token) {
-        setCustomerSessionCookie(req, res, customerSessionInfo.token);
-      }
-    } catch (accErr) {
-      console.warn('Auto account creation warning:', accErr.message);
-    }
+    // Atomic finalization: verified account (emailVerified=true) + session cookie + V7 asset provenance + FREE BOOTH auto-mastering + disk readiness
+    const removePeopleFlag = req.body?.removePeople !== 'false' && req.body?.removePeople !== false;
+    const enableSrFlag = req.body?.enableSuperResolution !== 'false' && req.body?.enableSuperResolution !== false;
+    const applyGeomFlag = req.body?.applyGeometry !== 'false' && req.body?.applyGeometry !== false;
+    const skipAutoMastering = req.body?.skipAutoMastering === 'true';
 
-    // Re-register immutable original upload with resolved accountId (V7 provenance)
-    if (req.file && photoUrl && photoUrl.startsWith('/uploads/')) {
-      try {
-        await db.registerUploadAsset(photoUrl, {
-          projectId: project.id,
-          accountId: project.accountId || null,
-          isPublicDemo: false,
-          kind: 'FREE_FUNNEL_PHOTO'
-        });
-      } catch (regErr) {}
-    }
-
-    // Round 123 P0: Automatic Commercial FREE BOOTH Baseline Quality Pipeline
-    // Included FREE (0 tokens) — automatic bystander removal, geometry/color mastering, detail-preserving SR & Lanczos4 derivatives.
-    let freeBoothQualityReport = null;
-    let updatedProject = project;
-    const shouldAutoMaster = Boolean(req.file && fs.existsSync(req.file.path) && req.body?.skipAutoMastering !== 'true');
-    if (shouldAutoMaster) {
-      try {
-        const removePeopleFlag = req.body?.removePeople !== 'false' && req.body?.removePeople !== false;
-        const enableSrFlag = req.body?.enableSuperResolution !== 'false' && req.body?.enableSuperResolution !== false;
-        const applyGeomFlag = req.body?.applyGeometry !== 'false' && req.body?.applyGeometry !== false;
-        const report = await defaultFreeBoothQualityPipeline.processFreeBoothPhoto(req.file.path, {
-          projectId: project.id,
-          originalUrl: photoUrl,
-          removePeople: removePeopleFlag,
-          enableSuperResolution: enableSrFlag,
-          applyGeometry: applyGeomFlag
-        });
-        freeBoothQualityReport = report;
-
-        // Register every server-derived asset in V7 immutable uploadAssets provenance ledger
-        for (const derivedUrl of (report.registeredUploadUrls || [])) {
-          try {
-            await db.registerUploadAsset(derivedUrl, {
-              projectId: project.id,
-              accountId: project.accountId || null,
-              isPublicDemo: false,
-              kind: 'FREE_BOOTH_MASTER'
-            });
-          } catch (regErr) {}
-        }
-
-        const bgSave = await db.setProjectActiveBackground(project.id, {
-          versionId: report.versionId,
-          assetId: report.assetId,
-          url: report.activeAssetUrl,
-          highResUrl: report.master?.url || report.activeAssetUrl,
-          hash: report.master?.sha256 || null,
-          type: 'FREE_BOOTH_MASTER',
-          sourceType: 'FREE_BOOTH_MASTER',
-          viewerMode: 'PHOTO_IMMERSIVE',
-          width: report.master?.width || null,
-          height: report.master?.height || null,
-          originalUrl: photoUrl,
-          originalWidth: report.original?.width || null,
-          originalHeight: report.original?.height || null,
-          originalSha256: report.original?.sha256 || null,
-          derivatives: report.derivatives,
-          maskUrl: report.peopleRemoval?.maskUrl || null,
-          overlayUrl: report.peopleRemoval?.overlayUrl || null,
-          peopleRemoval: report.peopleRemoval,
-          superResolution: report.superResolution,
-          geometryCorrection: report.geometryCorrection,
-          colorCorrection: report.colorCorrection,
-          qualityWarnings: report.qualityWarnings,
-          includedInFreeBooth: true,
-          derivedFromAssetId: 'asset-orig-init',
-          qualityReport: report
-        });
-        if (bgSave && bgSave.project) updatedProject = bgSave.project;
-      } catch (masterErr) {
-        console.warn('[FreeBoothQuality Auto-Master Warn]', masterErr.message);
-        freeBoothQualityReport = {
-          ok: false,
-          status: 'FAILED_SAFE_ORIGINAL_FALLBACK',
-          includedInFreeBooth: true,
-          commercialTokensCharged: 0,
-          error: masterErr.message,
-          qualityWarnings: [`Automatic booth cleanup could not complete (${masterErr.message}). Original photo preserved; use Retry Cleanup.`]
-        };
-      }
-    }
+    const {
+      updatedProject,
+      customerSessionInfo,
+      freeBoothQualityReport,
+      assetReadiness
+    } = await finalizeFreeFunnelBoothForVerifiedEmail({
+      req,
+      res,
+      project,
+      photoPath: req.file ? req.file.path : null,
+      photoUrl,
+      email,
+      businessName,
+      hasCryptographicEmailProof,
+      removePeople: removePeopleFlag,
+      enableSuperResolution: enableSrFlag,
+      applyGeometry: applyGeomFlag,
+      skipAutoMastering
+    });
 
     res.status(201).json({
       success: true,
@@ -4099,6 +4260,7 @@ app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) =>
       commercialTokensCharged: 0,
       freeBoothQualityReport,
       activeBackground: updatedProject.activeBackground || null,
+      assetReadiness,
       project: updatedProject
     });
   } catch (err) {

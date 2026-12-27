@@ -9,6 +9,18 @@
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <link rel="stylesheet" href="/style.css">
+  <script>
+  /* Round 124: TEST DIAGNOSTICS bootstrap — inert unless enrolled on isolated Preview/local test only (404 in Production) */
+  (function(){try{
+    var has=false; try{has=Boolean(sessionStorage.getItem('vshow_testdiag_enroll')||sessionStorage.getItem('vshow_testdiag_session'));}catch(e){}
+    var code=new URLSearchParams(location.search).get('testDiag');
+    if(!code&&!has) return;
+    fetch('/api/test-diag/config',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(c){
+      if(!c||!c.enabled){try{sessionStorage.removeItem('vshow_testdiag_enroll');sessionStorage.removeItem('vshow_testdiag_session');}catch(e){} return;}
+      var s=document.createElement('script');s.src='/test-diagnostics.js';s.async=false;document.head.appendChild(s);
+    }).catch(function(){});
+  }catch(e){}})();
+  </script>
   <style>
     :root {
       --primary: #0284c7;

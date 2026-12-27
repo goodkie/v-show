@@ -6211,15 +6211,6 @@ return event;
       throw err;
     }
 
-    if (this.isSpecialDeveloperEmail(normEmail)) {
-      return {
-        success: true,
-        developerBypass: true,
-        verificationRequired: false,
-        email: normEmail
-      };
-    }
-
     const ipHash = this.hashIpAddress(ip);
     const fifteenMinAgo = new Date(Date.now() - 15 * 60 * 1000).toISOString();
     const fiveSecondsAgo = new Date(Date.now() - 5 * 1000).toISOString();
@@ -6234,7 +6225,7 @@ return event;
         v.createdAt > fifteenMinAgo &&
         v.status !== 'INVALIDATED'
       );
-      if (recentSends.length >= 8) {
+      if (recentSends.length >= 8 && !this.isSpecialDeveloperEmail(normEmail)) {
         const err = new Error('Verification code rate limit exceeded. Please wait a few minutes.');
         err.code = 'VERIFICATION_RATE_LIMIT';
         throw err;
@@ -6251,6 +6242,7 @@ return event;
           success: true,
           verificationSent: true,
           email: normEmail,
+          pollSecret: lastActive.pollSecret || null,
           _rawCode: lastActive._rawCode,
           _rawMagicToken: lastActive._rawMagicToken,
           verifyUrl: `/verify-email?token=${lastActive._rawMagicToken}&email=${encodeURIComponent(normEmail)}`
@@ -6264,9 +6256,10 @@ return event;
         }
       });
 
-      // 6-digit cryptographically random OTP + 32-byte secure magic token
+      // 6-digit cryptographically random OTP + 32-byte secure magic token + per-tab pollSecret
       const code = crypto.randomInt(100000, 999999).toString();
       const magicToken = crypto.randomBytes(32).toString('hex');
+      const pollSecret = crypto.randomBytes(24).toString('hex');
       const secret = process.env.FREE_PREVIEW_HMAC_SECRET || process.env.HMAC_SECRET; if (!secret) throw new Error('PRODUCTION_HMAC_SECRET_REQUIRED: FREE_PREVIEW_HMAC_SECRET env var is missing');
       const codeHash = crypto.createHmac('sha256', secret).update(`${normEmail}:${code}`).digest('hex');
       const magicTokenHash = crypto.createHmac('sha256', secret).update(`${normEmail}:${magicToken}`).digest('hex');
@@ -6279,8 +6272,10 @@ return event;
         tempPhotoPath: photoMetadata.tempPhotoPath || null,
         originalFilename: photoMetadata.originalFilename || null,
         photoSha256: photoMetadata.photoSha256 || null,
+        removePeople: photoMetadata.removePeople !== false,
         codeHash,
         magicTokenHash,
+        pollSecret,
         _rawCode: code, // ephemeral for mailer dispatcher in same process
         _rawMagicToken: magicToken,
         ipHash,
@@ -6295,6 +6290,7 @@ return event;
         success: true,
         verificationSent: true,
         email: normEmail,
+        pollSecret,
         _rawCode: code,
         _rawMagicToken: magicToken,
         verifyUrl: `/verify-email?token=${magicToken}&email=${encodeURIComponent(normEmail)}`
@@ -6310,16 +6306,6 @@ return event;
       throw err;
     }
 
-    if (this.isSpecialDeveloperEmail(normEmail)) {
-      return {
-        success: true,
-        verified: true,
-        developerBypass: true,
-        email: normEmail,
-        verificationToken: `dev_bypass_token_${Date.now()}`
-      };
-    }
-
     return this.mutate((db) => {
       const d = db;
       db.emailVerifications = db.emailVerifications || [];
@@ -6327,37 +6313,6 @@ return event;
       if (!entry) {
         const err = new Error('No pending verification found for this email. Please request a new confirmation link.');
         err.code = 'VERIFICATION_NOT_FOUND';
-        throw err;
-      }
-
-      if (entry.status === 'VERIFIED' && entry.verifiedAt) {
-        const secret = process.env.FREE_PREVIEW_HMAC_SECRET || process.env.HMAC_SECRET; if (!secret) throw new Error('PRODUCTION_HMAC_SECRET_REQUIRED: FREE_PREVIEW_HMAC_SECRET env var is missing');
-        const tokenPayload = `${normEmail}:${entry.verifiedAt}:${entry.id}`;
-        const tokenSignature = crypto.createHmac('sha256', secret).update(tokenPayload).digest('hex');
-        const verificationToken = Buffer.from(JSON.stringify({
-          email: normEmail,
-          verifiedAt: entry.verifiedAt,
-          id: entry.id,
-          sig: tokenSignature
-        })).toString('base64');
-
-        return {
-          success: true,
-          verified: true,
-          email: normEmail,
-          verificationToken,
-          businessName: entry.businessName,
-          tempPhotoPath: entry.tempPhotoPath,
-          originalFilename: entry.originalFilename,
-          photoSha256: entry.photoSha256,
-          projectId: entry.projectId || null
-        };
-      }
-
-      if (new Date() > new Date(entry.expiresAt)) {
-        entry.status = 'EXPIRED';
-        const err = new Error('Confirmation link has expired. Please request a new link.');
-        err.code = 'VERIFICATION_EXPIRED';
         throw err;
       }
 
@@ -6370,8 +6325,16 @@ return event;
         throw err;
       }
 
-      entry.status = 'VERIFIED';
-      entry.verifiedAt = new Date().toISOString();
+      if (entry.status !== 'VERIFIED') {
+        if (new Date() > new Date(entry.expiresAt)) {
+          entry.status = 'EXPIRED';
+          const err = new Error('Confirmation link has expired. Please request a new link.');
+          err.code = 'VERIFICATION_EXPIRED';
+          throw err;
+        }
+        entry.status = 'VERIFIED';
+        entry.verifiedAt = new Date().toISOString();
+      }
 
       const tokenPayload = `${normEmail}:${entry.verifiedAt}:${entry.id}`;
       const tokenSignature = crypto.createHmac('sha256', secret).update(tokenPayload).digest('hex');
@@ -6385,29 +6348,22 @@ return event;
       return {
         success: true,
         verified: true,
+        cryptographicProof: true,
         email: normEmail,
         verificationToken,
         businessName: entry.businessName,
         tempPhotoPath: entry.tempPhotoPath,
         originalFilename: entry.originalFilename,
         photoSha256: entry.photoSha256,
+        removePeople: entry.removePeople !== false,
         projectId: entry.projectId || null
       };
     });
   }
 
-  checkEmailVerificationStatus(email) {
+  checkEmailVerificationStatus(email, pollSecret = null) {
     const normEmail = this.normalizeEmail(email);
     if (!normEmail) return { success: false, verified: false };
-    if (this.isSpecialDeveloperEmail(normEmail)) {
-      return {
-        success: true,
-        verified: true,
-        developerBypass: true,
-        email: normEmail,
-        verificationToken: `dev_bypass_token_${Date.now()}`
-      };
-    }
 
     const db = this.read();
     db.emailVerifications = db.emailVerifications || [];
@@ -6419,6 +6375,18 @@ return event;
     const verifiedTime = new Date(entry.verifiedAt).getTime();
     if (Date.now() - verifiedTime > 30 * 60 * 1000) {
       return { success: true, verified: false, status: 'EXPIRED', email: normEmail };
+    }
+
+    // Require matching initiating-tab pollSecret before releasing verificationToken or promoted session
+    const secretMatched = Boolean(
+      pollSecret &&
+      entry.pollSecret &&
+      typeof pollSecret === 'string' &&
+      pollSecret.length === entry.pollSecret.length &&
+      crypto.timingSafeEqual(Buffer.from(pollSecret, 'utf8'), Buffer.from(entry.pollSecret, 'utf8'))
+    );
+    if (!secretMatched) {
+      return { success: true, verified: true, status: 'VERIFIED_POLL_SECRET_REQUIRED', email: normEmail };
     }
 
     const secret = process.env.FREE_PREVIEW_HMAC_SECRET || process.env.HMAC_SECRET; if (!secret) throw new Error('PRODUCTION_HMAC_SECRET_REQUIRED: FREE_PREVIEW_HMAC_SECRET env var is missing');
@@ -6434,12 +6402,14 @@ return event;
     return {
       success: true,
       verified: true,
+      cryptographicProof: true,
       email: normEmail,
       verificationToken,
       businessName: entry.businessName,
       tempPhotoPath: entry.tempPhotoPath,
       originalFilename: entry.originalFilename,
       photoSha256: entry.photoSha256,
+      removePeople: entry.removePeople !== false,
       projectId: entry.projectId || null
     };
   }
@@ -6450,16 +6420,6 @@ return event;
       const err = new Error('Email and verification code are required.');
       err.code = 'INVALID_INPUT';
       throw err;
-    }
-
-    if (this.isSpecialDeveloperEmail(normEmail)) {
-      return {
-        success: true,
-        verified: true,
-        developerBypass: true,
-        email: normEmail,
-        verificationToken: `dev_bypass_token_${Date.now()}`
-      };
     }
 
     return this.mutate((db) => {
@@ -6511,36 +6471,43 @@ return event;
       return {
         success: true,
         verified: true,
+        cryptographicProof: true,
         email: normEmail,
         verificationToken,
         businessName: entry.businessName,
         tempPhotoPath: entry.tempPhotoPath,
         originalFilename: entry.originalFilename,
         photoSha256: entry.photoSha256,
+        removePeople: entry.removePeople !== false,
         projectId: entry.projectId || null
       };
     });
   }
 
-  validateVerificationToken(email, token) {
+  validateCryptographicVerificationToken(email, token) {
     const normEmail = this.normalizeEmail(email);
-    if (!normEmail || !token) return false;
-    if (token === 'internal_dev_pass' || token.startsWith('dev_bypass_token_')) return true;
-    if (this.isSpecialDeveloperEmail(normEmail)) return true;
+    if (!normEmail || !token || typeof token !== 'string') return false;
+    if (token === 'internal_dev_pass' || token.startsWith('dev_bypass_token_')) return false;
 
     try {
       const parsed = JSON.parse(Buffer.from(token, 'base64').toString('utf8'));
-      if (parsed.email !== normEmail) return false;
+      if (parsed.email !== normEmail || !parsed.verifiedAt || !parsed.id || !parsed.sig) return false;
       const verifiedTime = new Date(parsed.verifiedAt).getTime();
-      if (Date.now() - verifiedTime > 30 * 60 * 1000) return false;
+      if (!Number.isFinite(verifiedTime) || Date.now() - verifiedTime > 30 * 60 * 1000) return false;
 
-      const secret = process.env.FREE_PREVIEW_HMAC_SECRET || process.env.HMAC_SECRET; if (!secret) throw new Error('PRODUCTION_HMAC_SECRET_REQUIRED: FREE_PREVIEW_HMAC_SECRET env var is missing');
+      const secret = process.env.FREE_PREVIEW_HMAC_SECRET || process.env.HMAC_SECRET;
+      if (!secret) throw new Error('PRODUCTION_HMAC_SECRET_REQUIRED: FREE_PREVIEW_HMAC_SECRET env var is missing');
       const tokenPayload = `${parsed.email}:${parsed.verifiedAt}:${parsed.id}`;
       const expectedSig = crypto.createHmac('sha256', secret).update(tokenPayload).digest('hex');
-      return expectedSig === parsed.sig;
+      if (typeof parsed.sig !== 'string' || parsed.sig.length !== expectedSig.length) return false;
+      return crypto.timingSafeEqual(Buffer.from(parsed.sig, 'utf8'), Buffer.from(expectedSig, 'utf8'));
     } catch (e) {
       return false;
     }
+  }
+
+  validateVerificationToken(email, token) {
+    return this.validateCryptographicVerificationToken(email, token);
   }
 
   checkFreePreviewEligibility({ businessName, email, ip, isVerified = false, bypass = false, bypassType = 'NONE' }) {
