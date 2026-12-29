@@ -1,0 +1,275 @@
+{
+  "executedAt": "2026-12-27T17:54:42.211Z",
+  "previewOrigin": "https://3d2r-dark-minimal-flow-preview-production.up.railway.app",
+  "prodOrigin": "https://v-show-commercial-v1-production.up.railway.app",
+  "buildAndActivation": {
+    "previewGitCommit": "6678dbaa2131c178b140e3cec8f0ca588cdcd0f1",
+    "productionGitCommitFrozen": "ab7c13f62aee54ab6f55dd4ffae08857db695949",
+    "productionDiagConfigStatus": 404,
+    "productionDiagJsContainsRecorder": false,
+    "previewDiagConfig": {
+      "enabled": true,
+      "schema": "vshow.testdiag.v1",
+      "environment": "ISOLATED_PREVIEW",
+      "retentionDays": 7,
+      "maxBatch": 200
+    }
+  },
+  "fresh4kPreviewApi": {
+    "projectId": "prj-free-6e00811b",
+    "commercialTokensCharged": 0,
+    "qualityStatus": "COMPLETED_CLEAN",
+    "verdict": "COMMERCIAL_CLEAN",
+    "originalDims": "4000x2250",
+    "masterDims": "4000x2250",
+    "removedCount": 18,
+    "residualPassed": true,
+    "v7Isolation": {
+      "unauthMaster": 401,
+      "crossMaster": 403,
+      "ownerMaster": 200,
+      "unauthOriginal": 401
+    }
+  },
+  "desktopWebAndDiag": {
+    "status": "PASS",
+    "deviceType": "Headless Chrome Desktop (1440x900, SwiftShader WebGL)",
+    "deskState": {
+      "urlSearch": "?projectId=prj-free-6e00811b&testDiagAutoStart=1",
+      "readyState": "READY",
+      "viewerMode": "OWNER_EDITOR",
+      "navLabel": "My Booths",
+      "rectMode": true,
+      "landscapeVisible": false,
+      "bannerTitle": "YOUR ³D₂ BOOTH",
+      "resPill": "2560×1440 · CLEANED MASTER",
+      "fbqBadge": "4000×2250 · 18 Bystander(s) Removed",
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-6e00811b_1798393222062_3c836d_2k.jpg",
+        "decodedWidth": 2560,
+        "decodedHeight": 1440,
+        "planeW": 177.78,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 966,
+        "viewportHeight": 543,
+        "viewportAspect": 1.778,
+        "sourceAspect": 1.778,
+        "renderedImageCssWidth": 966,
+        "renderedImageCssHeight": 543,
+        "renderedAreaRatio": 0.458,
+        "cleanFullViewActive": false,
+        "pinsHidden": false,
+        "compactPinsMode": false,
+        "maxTextureSize": 8192,
+        "pixelRatio": 1,
+        "renderEngine": "WEBGL",
+        "firstFrameVerified": true,
+        "downscaledForGpu": false,
+        "canvasNonBlackRatio": 0.994
+      },
+      "diagSession": "tds_079e5226bbc8f0a838",
+      "diagSeq": 9
+    },
+    "deskPx": {
+      "canvasW": 966,
+      "canvasH": 543,
+      "nonBlackRatio": 0.9969,
+      "meanLum": 121.27,
+      "isPitchBlack": false
+    },
+    "origTogglePx": {
+      "canvasW": 966,
+      "canvasH": 543,
+      "nonBlackRatio": 0.9969,
+      "meanLum": 121.27,
+      "isPitchBlack": false
+    },
+    "origResPill": "2560×1440 · CLEANED MASTER",
+    "offlineQueued": 3,
+    "afterOnlineSync": "SYNCED",
+    "diagSummary": {
+      "schema": "vshow.testdiag.v1",
+      "testSessionId": "tds_079e5226bbc8f0a838",
+      "build": {
+        "gitCommit": "6678dbaa2131c178b140e3cec8f0ca588cdcd0f1",
+        "environment": "ISOLATED_PREVIEW"
+      },
+      "platform": {
+        "kind": "DESKTOP_WEB",
+        "os": "Windows",
+        "browser": "Chrome",
+        "emulated": true,
+        "viewport": {
+          "w": 1424,
+          "h": 805
+        }
+      },
+      "startedAt": "2026-12-27T17:56:28.541Z",
+      "eventCount": 77,
+      "droppedEvents": 0,
+      "failedStep": {
+        "seq": 7,
+        "category": "RENDER",
+        "name": "BLACK_OR_STALLED_FRAME",
+        "severity": "CRITICAL",
+        "traceId": "trc_3869a790",
+        "http": null
+      },
+      "lastCriticalEvent": {
+        "seq": 54,
+        "category": "HTTP",
+        "name": "HTTP_NETWORK_ERROR",
+        "severity": "ERROR"
+      },
+      "httpFailures": [
+        {
+          "seq": 19,
+          "method": "GET",
+          "route": "/uploads/:asset",
+          "status": 403,
+          "requestId": null
+        },
+        {
+          "seq": 22,
+          "method": "GET",
+          "route": "/uploads/:asset",
+          "status": 403,
+          "requestId": null
+        },
+        {
+          "seq": 24,
+          "method": "GET",
+          "route": "/uploads/:asset",
+          "status": 403,
+          "requestId": null
+        },
+        {
+          "seq": 28,
+          "method": "GET",
+          "route": "/uploads/:asset",
+          "status": 403,
+          "requestId": null
+        },
+        {
+          "seq": 30,
+          "method": "GET",
+          "route": "/uploads/:asset",
+          "status": 403,
+          "requestId": null
+        },
+        {
+          "seq": 33,
+          "method": "GET",
+          "route": "/uploads/:asset",
+          "status": 403,
+          "requestId": null
+        },
+        {
+          "seq": 35,
+          "method": "GET",
+          "route": "/uploads/:asset",
+          "status": 403,
+          "requestId": null
+        },
+        {
+          "seq": 38,
+          "method": "GET",
+          "route": "/uploads/:asset",
+          "status": 403,
+          "requestId": null
+        }
+      ],
+      "viewerOutcome": "FIRST_FRAME_VERIFIED",
+      "traceIds": [
+        "trc_3869a790"
+      ]
+    },
+    "hasServerHttp": true,
+    "hasFirstFrame": true,
+    "hasOfflineEv": true,
+    "hasFallbackEv": true
+  },
+  "simulatedFailures": {
+    "allAssets403": {
+      "readyState": "FAILED",
+      "overlayVisible": true,
+      "signInBtnVisible": true,
+      "retryBtnVisible": true,
+      "bannerTitle": "BOOTH IMAGE FAILED TO LOAD"
+    },
+    "corruptDerivativesFallbackToOriginal": {
+      "ok": true,
+      "readyState": "READY",
+      "decodedUrl": "/uploads/capture-1798393217293-467704386.jpg",
+      "px": {
+        "canvasW": 966,
+        "canvasH": 543,
+        "nonBlackRatio": 0.9907,
+        "meanLum": 119,
+        "isPitchBlack": false
+      }
+    },
+    "timeoutRecovery": {
+      "ok": false,
+      "lastCode": "TIMEOUT",
+      "readyState": "FAILED",
+      "overlayVisible": true
+    },
+    "webglFallback2dSafeView": {
+      "readyState": "FALLBACK_2D",
+      "engine": "2D_RECTILINEAR_FALLBACK",
+      "badgeText": "2D SAFE VIEW · WebGL Fallback",
+      "imgNatW": 3840,
+      "imgNatH": 2160
+    },
+    "oversizeGpuDownscale": {
+      "downscaledForGpu": true,
+      "decodedW": 1024,
+      "readyState": "READY",
+      "px": {
+        "canvasW": 966,
+        "canvasH": 543,
+        "nonBlackRatio": 0.9969,
+        "meanLum": 120.8,
+        "isPitchBlack": false
+      }
+    },
+    "reportPreviewAndDelete": {
+      "previewMode": "PREVIEW_ONLY",
+      "deleted": true,
+      "postDeleteStatus": 404
+    }
+  },
+  "mobileWebEmulated": {
+    "android_chrome_emulated": {
+      "emulated": true,
+      "viewport": "844x390",
+      "px": {
+        "canvasW": 604,
+        "canvasH": 339,
+        "nonBlackRatio": 0.9985,
+        "meanLum": 120.98,
+        "isPitchBlack": false
+      }
+    },
+    "iphone_safari_emulated": {
+      "emulated": true,
+      "viewport": "844x390",
+      "px": {
+        "canvasW": 604,
+        "canvasH": 339,
+        "nonBlackRatio": 0.9985,
+        "meanLum": 120.98,
+        "isPitchBlack": false
+      }
+    }
+  },
+  "productionZeroHudCheck": {
+    "apiConfigStatus": 404,
+    "jsContainsRecorder": false
+  }
+}

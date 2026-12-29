@@ -1,0 +1,856 @@
+{
+  "summary": {
+    "schema": "vshow.testdiag.v1",
+    "testSessionId": "tds_079e5226bbc8f0a838",
+    "build": {
+      "gitCommit": "6678dbaa2131c178b140e3cec8f0ca588cdcd0f1",
+      "environment": "ISOLATED_PREVIEW"
+    },
+    "platform": {
+      "kind": "DESKTOP_WEB",
+      "os": "Windows",
+      "browser": "Chrome",
+      "emulated": true,
+      "viewport": {
+        "w": 1424,
+        "h": 805
+      }
+    },
+    "startedAt": "2026-12-27T17:56:28.541Z",
+    "eventCount": 77,
+    "droppedEvents": 0,
+    "failedStep": {
+      "seq": 7,
+      "category": "RENDER",
+      "name": "BLACK_OR_STALLED_FRAME",
+      "severity": "CRITICAL",
+      "traceId": "trc_3869a790",
+      "http": null
+    },
+    "lastCriticalEvent": {
+      "seq": 54,
+      "category": "HTTP",
+      "name": "HTTP_NETWORK_ERROR",
+      "severity": "ERROR"
+    },
+    "httpFailures": [
+      {
+        "seq": 19,
+        "method": "GET",
+        "route": "/uploads/:asset",
+        "status": 403,
+        "requestId": null
+      },
+      {
+        "seq": 22,
+        "method": "GET",
+        "route": "/uploads/:asset",
+        "status": 403,
+        "requestId": null
+      },
+      {
+        "seq": 24,
+        "method": "GET",
+        "route": "/uploads/:asset",
+        "status": 403,
+        "requestId": null
+      },
+      {
+        "seq": 28,
+        "method": "GET",
+        "route": "/uploads/:asset",
+        "status": 403,
+        "requestId": null
+      },
+      {
+        "seq": 30,
+        "method": "GET",
+        "route": "/uploads/:asset",
+        "status": 403,
+        "requestId": null
+      },
+      {
+        "seq": 33,
+        "method": "GET",
+        "route": "/uploads/:asset",
+        "status": 403,
+        "requestId": null
+      },
+      {
+        "seq": 35,
+        "method": "GET",
+        "route": "/uploads/:asset",
+        "status": 403,
+        "requestId": null
+      },
+      {
+        "seq": 38,
+        "method": "GET",
+        "route": "/uploads/:asset",
+        "status": 403,
+        "requestId": null
+      }
+    ],
+    "viewerOutcome": "FIRST_FRAME_VERIFIED",
+    "traceIds": [
+      "trc_3869a790"
+    ]
+  },
+  "readable": "TEST DIAGNOSTICS REPORT (vshow.testdiag.v1)\ntestSessionId: tds_079e5226bbc8f0a838\nbuild: 6678dbaa2131c178b140e3cec8f0ca588cdcd0f1 (ISOLATED_PREVIEW)\nplatform: Windows / Chrome / DESKTOP_WEB [EMULATED]\nevents: 77 (dropped 0)\nviewerOutcome: FIRST_FRAME_VERIFIED\nfailedStep: RENDER/BLACK_OR_STALLED_FRAME #7 [CRITICAL]\nhttpFailures:\n  #19 GET /uploads/:asset -> 403 (req n/a)\n  #22 GET /uploads/:asset -> 403 (req n/a)\n  #24 GET /uploads/:asset -> 403 (req n/a)\n  #28 GET /uploads/:asset -> 403 (req n/a)\n  #30 GET /uploads/:asset -> 403 (req n/a)\n  #33 GET /uploads/:asset -> 403 (req n/a)\n  #35 GET /uploads/:asset -> 403 (req n/a)\n  #38 GET /uploads/:asset -> 403 (req n/a)\ntraceIds: trc_3869a790",
+  "sampleEvents": [
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 1000001,
+      "tUtc": "2026-12-27T17:56:38.157Z",
+      "tMonoMs": null,
+      "traceId": "trc_3869a790",
+      "category": "SERVER",
+      "name": "HTTP_REQUEST",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 3,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "POST",
+        "routeTemplate": "/api/free-funnel/analytics/event",
+        "status": 200,
+        "latencyMs": 3,
+        "requestId": "req-87e377e5-947"
+      },
+      "source": "SERVER"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 1000002,
+      "tUtc": "2026-12-27T17:56:38.172Z",
+      "tMonoMs": null,
+      "traceId": "trc_3869a790",
+      "category": "SERVER",
+      "name": "HTTP_REQUEST",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 2,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/api/projects/:id/viewpoints",
+        "status": 200,
+        "latencyMs": 2,
+        "requestId": "req-fc107ea3-426"
+      },
+      "source": "SERVER"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 1000003,
+      "tUtc": "2026-12-27T17:56:42.493Z",
+      "tMonoMs": null,
+      "traceId": "trc_3869a790",
+      "category": "SERVER",
+      "name": "HTTP_REQUEST",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 1,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/api/projects/:id/entitlements",
+        "status": 200,
+        "latencyMs": 1,
+        "requestId": "req-419a443e-b70"
+      },
+      "source": "SERVER"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 1000004,
+      "tUtc": "2026-12-27T17:56:42.525Z",
+      "tMonoMs": null,
+      "traceId": "trc_3869a790",
+      "category": "SERVER",
+      "name": "HTTP_REQUEST",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 12,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/uploads/:asset",
+        "status": 200,
+        "latencyMs": 12,
+        "requestId": "req-d722cfe3-303"
+      },
+      "source": "SERVER"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 1,
+      "tUtc": "2026-12-27T17:56:32.730Z",
+      "tMonoMs": 0,
+      "traceId": "trc_3869a790",
+      "category": "SESSION",
+      "name": "RECORDING_STARTED",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": null,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "meta": {
+        "schema": "vshow.testdiag.v1"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 2,
+      "tUtc": "2026-12-27T17:56:36.820Z",
+      "tMonoMs": 4090,
+      "traceId": "trc_3869a790",
+      "category": "ENV",
+      "name": "ENV_SNAPSHOT",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": null,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "meta": {
+        "kind": "DESKTOP_WEB",
+        "os": "Windows",
+        "browser": "Chrome",
+        "emulated": true,
+        "viewportW": 1424,
+        "viewportH": 805,
+        "dpr": 1,
+        "orientation": "landscape-primary",
+        "touch": false,
+        "deviceMemoryGb": 16,
+        "cpuCores": 8,
+        "webglSupported": true,
+        "webglVersion": 2,
+        "maxTextureSize": 8192,
+        "online": true,
+        "buildSha": "[REDACTED_HEX]"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 3,
+      "tUtc": "2026-12-27T17:56:44.261Z",
+      "tMonoMs": 11531,
+      "traceId": "trc_3869a790",
+      "category": "HTTP",
+      "name": "HTTP_RESPONSE",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 7326,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "POST",
+        "routeTemplate": "/api/free-funnel/analytics/event",
+        "status": 200,
+        "latencyMs": 7326,
+        "requestId": "req-87e377e5-947"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 4,
+      "tUtc": "2026-12-27T17:56:44.261Z",
+      "tMonoMs": 11532,
+      "traceId": "trc_3869a790",
+      "category": "HTTP",
+      "name": "HTTP_RESPONSE",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 7328,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/api/projects/:projectId/viewpoints",
+        "status": 200,
+        "latencyMs": 7328,
+        "requestId": "req-fc107ea3-426"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 5,
+      "tUtc": "2026-12-27T17:56:47.016Z",
+      "tMonoMs": 14286,
+      "traceId": "trc_3869a790",
+      "category": "HTTP",
+      "name": "ASSET_HTTP_RESPONSE",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 5718,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/uploads/:asset",
+        "status": 200,
+        "latencyMs": 5718,
+        "requestId": "req-d722cfe3-303"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 6,
+      "tUtc": "2026-12-27T17:56:47.017Z",
+      "tMonoMs": 14287,
+      "traceId": "trc_3869a790",
+      "category": "HTTP",
+      "name": "HTTP_RESPONSE",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 5727,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/api/projects/:projectId/entitlements",
+        "status": 200,
+        "latencyMs": 5727,
+        "requestId": "req-419a443e-b70"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 7,
+      "tUtc": "2026-12-27T17:57:01.921Z",
+      "tMonoMs": 29191,
+      "traceId": "trc_3869a790",
+      "category": "RENDER",
+      "name": "BLACK_OR_STALLED_FRAME",
+      "severity": "CRITICAL",
+      "result": "FAIL",
+      "durationMs": null,
+      "projectRef": "p_d3a27b08e0",
+      "assetVersionRef": null,
+      "meta": {
+        "reason": "LOADING_OVER_20S"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 1000005,
+      "tUtc": "2026-12-27T17:57:39.634Z",
+      "tMonoMs": null,
+      "traceId": "trc_3869a790",
+      "category": "SERVER",
+      "name": "HTTP_REQUEST",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 102,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/uploads/:asset",
+        "status": 200,
+        "latencyMs": 102,
+        "requestId": "req-f351504c-0a3"
+      },
+      "source": "SERVER"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 8,
+      "tUtc": "2026-12-27T17:57:37.072Z",
+      "tMonoMs": 64342,
+      "traceId": "trc_3869a790",
+      "category": "DECODE",
+      "name": "ASSET_DECODED",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 55774,
+      "projectRef": "p_d3a27b08e0",
+      "assetVersionRef": null,
+      "meta": {
+        "httpStatus": 200,
+        "byteLength": 590797,
+        "naturalWidth": 2560,
+        "naturalHeight": 1440,
+        "contentType": "image/jpeg"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 9,
+      "tUtc": "2026-12-27T17:57:38.324Z",
+      "tMonoMs": 65595,
+      "traceId": "trc_3869a790",
+      "category": "RENDER",
+      "name": "FIRST_FRAME",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": null,
+      "projectRef": "p_d3a27b08e0",
+      "assetVersionRef": null,
+      "meta": {
+        "renderEngine": "WEBGL",
+        "decodedWidth": 2560,
+        "decodedHeight": 1440,
+        "uploadedWidth": 2560,
+        "uploadedHeight": 1440,
+        "downscaledForGpu": false,
+        "maxTextureSize": 8192,
+        "canvasNonBlackRatio": 0.994
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 10,
+      "tUtc": "2026-12-27T17:57:40.636Z",
+      "tMonoMs": 67906,
+      "traceId": "trc_3869a790",
+      "category": "HTTP",
+      "name": "ASSET_HTTP_RESPONSE",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 2311,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/uploads/:asset",
+        "status": 200,
+        "latencyMs": 2311,
+        "requestId": "req-f351504c-0a3"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 1000006,
+      "tUtc": "2026-12-27T17:57:46.981Z",
+      "tMonoMs": null,
+      "traceId": "trc_3869a790",
+      "category": "SERVER",
+      "name": "HTTP_REQUEST",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 4,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "POST",
+        "routeTemplate": "/api/projects/:id/free-booth/revert-original",
+        "status": 200,
+        "latencyMs": 4,
+        "requestId": "req-2c9bd65b-959"
+      },
+      "source": "SERVER"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 1000007,
+      "tUtc": "2026-12-27T17:57:50.431Z",
+      "tMonoMs": null,
+      "traceId": "trc_3869a790",
+      "category": "SERVER",
+      "name": "HTTP_REQUEST",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 27,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/uploads/:asset",
+        "status": 200,
+        "latencyMs": 27,
+        "requestId": "req-651b39aa-a9b"
+      },
+      "source": "SERVER"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 11,
+      "tUtc": "2026-12-27T17:57:48.869Z",
+      "tMonoMs": 76139,
+      "traceId": "trc_3869a790",
+      "category": "HTTP",
+      "name": "HTTP_RESPONSE",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 3100,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "POST",
+        "routeTemplate": "/api/projects/:projectId/free-booth/revert-original",
+        "status": 200,
+        "latencyMs": 3100,
+        "requestId": "req-2c9bd65b-959"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 12,
+      "tUtc": "2026-12-27T17:57:49.909Z",
+      "tMonoMs": 77179,
+      "traceId": "trc_3869a790",
+      "category": "HTTP",
+      "name": "ASSET_HTTP_RESPONSE",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 1037,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/uploads/:asset",
+        "status": 200,
+        "latencyMs": 1037,
+        "requestId": "req-651b39aa-a9b"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 1000008,
+      "tUtc": "2026-12-27T17:57:54.137Z",
+      "tMonoMs": null,
+      "traceId": "trc_3869a790",
+      "category": "SERVER",
+      "name": "HTTP_REQUEST",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 5,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "POST",
+        "routeTemplate": "/api/projects/:id/free-booth/select-version",
+        "status": 200,
+        "latencyMs": 5,
+        "requestId": "req-924735df-de7"
+      },
+      "source": "SERVER"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 1000009,
+      "tUtc": "2026-12-27T17:57:57.451Z",
+      "tMonoMs": null,
+      "traceId": "trc_3869a790",
+      "category": "SERVER",
+      "name": "HTTP_REQUEST",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 38,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/uploads/:asset",
+        "status": 200,
+        "latencyMs": 38,
+        "requestId": "req-dfc25644-e25"
+      },
+      "source": "SERVER"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 13,
+      "tUtc": "2026-12-27T17:57:56.109Z",
+      "tMonoMs": 83379,
+      "traceId": "trc_3869a790",
+      "category": "HTTP",
+      "name": "HTTP_RESPONSE",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 3177,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "POST",
+        "routeTemplate": "/api/projects/:projectId/free-booth/select-version",
+        "status": 200,
+        "latencyMs": 3177,
+        "requestId": "req-924735df-de7"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 14,
+      "tUtc": "2026-12-27T17:57:58.282Z",
+      "tMonoMs": 85552,
+      "traceId": "trc_3869a790",
+      "category": "HTTP",
+      "name": "ASSET_HTTP_RESPONSE",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 2075,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/uploads/:asset",
+        "status": 200,
+        "latencyMs": 2075,
+        "requestId": "req-dfc25644-e25"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 15,
+      "tUtc": "2026-12-27T17:58:00.952Z",
+      "tMonoMs": 88222,
+      "traceId": "trc_3869a790",
+      "category": "NETWORK",
+      "name": "OFFLINE",
+      "severity": "WARN",
+      "result": "INFO",
+      "durationMs": null,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 16,
+      "tUtc": "2026-12-27T17:58:00.953Z",
+      "tMonoMs": 88223,
+      "traceId": "trc_3869a790",
+      "category": "VIEWER",
+      "name": "OFFLINE_SENTINEL_EVENT",
+      "severity": "WARN",
+      "result": "INFO",
+      "durationMs": null,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "meta": {
+        "marker": "offline_test"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 17,
+      "tUtc": "2026-12-27T17:58:03.182Z",
+      "tMonoMs": 90452,
+      "traceId": "trc_3869a790",
+      "category": "NETWORK",
+      "name": "ONLINE",
+      "severity": "INFO",
+      "result": "INFO",
+      "durationMs": null,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "meta": {
+        "queued": 3
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 18,
+      "tUtc": "2026-12-27T17:58:05.117Z",
+      "tMonoMs": 92387,
+      "traceId": "trc_3869a790",
+      "category": "DECODE",
+      "name": "ASSET_DECODED",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 16245,
+      "projectRef": "p_d3a27b08e0",
+      "assetVersionRef": null,
+      "meta": {
+        "httpStatus": 200,
+        "byteLength": 1169278,
+        "naturalWidth": 4000,
+        "naturalHeight": 2250,
+        "contentType": "image/jpeg"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 1000010,
+      "tUtc": "2026-12-27T17:58:09.395Z",
+      "tMonoMs": null,
+      "traceId": "trc_3869a790",
+      "category": "SERVER",
+      "name": "HTTP_REQUEST",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 5,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/api/customer/auth/me",
+        "status": 304,
+        "latencyMs": 5,
+        "requestId": "req-f579c244-745"
+      },
+      "source": "SERVER"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 19,
+      "tUtc": "2026-12-27T17:58:08.177Z",
+      "tMonoMs": 95447,
+      "traceId": "trc_3869a790",
+      "category": "HTTP",
+      "name": "ASSET_HTTP_RESPONSE",
+      "severity": "WARN",
+      "result": "FAIL",
+      "durationMs": 19,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/uploads/:asset",
+        "status": 403,
+        "latencyMs": 19,
+        "requestId": null
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 20,
+      "tUtc": "2026-12-27T17:58:08.177Z",
+      "tMonoMs": 95447,
+      "traceId": "trc_3869a790",
+      "category": "ASSET_FETCH",
+      "name": "ASSET_AUTH_RETRY",
+      "severity": "WARN",
+      "result": "PENDING",
+      "durationMs": null,
+      "projectRef": "p_d3a27b08e0",
+      "assetVersionRef": null,
+      "meta": {
+        "httpStatus": 403,
+        "routeTemplate": "/uploads/:asset"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 1000011,
+      "tUtc": "2026-12-27T17:58:14.670Z",
+      "tMonoMs": null,
+      "traceId": "trc_3869a790",
+      "category": "SERVER",
+      "name": "HTTP_REQUEST",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 3,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/api/customer/auth/me",
+        "status": 304,
+        "latencyMs": 3,
+        "requestId": "req-66b69cc4-8ad"
+      },
+      "source": "SERVER"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 21,
+      "tUtc": "2026-12-27T17:58:13.106Z",
+      "tMonoMs": 100376,
+      "traceId": "trc_3869a790",
+      "category": "HTTP",
+      "name": "HTTP_RESPONSE",
+      "severity": "INFO",
+      "result": "OK",
+      "durationMs": 4929,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/api/customer/auth/me",
+        "status": 200,
+        "latencyMs": 4929,
+        "requestId": "req-f579c244-745"
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 22,
+      "tUtc": "2026-12-27T17:58:13.109Z",
+      "tMonoMs": 100379,
+      "traceId": "trc_3869a790",
+      "category": "HTTP",
+      "name": "ASSET_HTTP_RESPONSE",
+      "severity": "WARN",
+      "result": "FAIL",
+      "durationMs": 2,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/uploads/:asset",
+        "status": 403,
+        "latencyMs": 2,
+        "requestId": null
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 23,
+      "tUtc": "2026-12-27T17:58:13.110Z",
+      "tMonoMs": 100380,
+      "traceId": "trc_3869a790",
+      "category": "ASSET_FETCH",
+      "name": "SWITCH_TEXTURE_CANDIDATE_FAILED",
+      "severity": "WARN",
+      "result": "FAIL",
+      "durationMs": null,
+      "projectRef": "p_d3a27b08e0",
+      "assetVersionRef": null,
+      "meta": {
+        "httpStatus": 403
+      },
+      "source": "CLIENT"
+    },
+    {
+      "schema": "vshow.testdiag.v1",
+      "seq": 24,
+      "tUtc": "2026-12-27T17:58:13.449Z",
+      "tMonoMs": 100719,
+      "traceId": "trc_3869a790",
+      "category": "HTTP",
+      "name": "ASSET_HTTP_RESPONSE",
+      "severity": "WARN",
+      "result": "FAIL",
+      "durationMs": 339,
+      "projectRef": null,
+      "assetVersionRef": null,
+      "http": {
+        "method": "GET",
+        "routeTemplate": "/uploads/:asset",
+        "status": 403,
+        "latencyMs": 339,
+        "requestId": null
+      },
+      "source": "CLIENT"
+    }
+  ]
+}

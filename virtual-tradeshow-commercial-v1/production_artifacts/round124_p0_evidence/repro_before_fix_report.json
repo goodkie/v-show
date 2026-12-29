@@ -1,0 +1,395 @@
+﻿{
+    "executedAt":  "2026-12-27T02:54:39.464Z",
+    "origin":  "http://127.0.0.1:44124",
+    "scenarios":  [
+                      {
+                          "name":  "s1_fresh_otp_autopromote",
+                          "flow":  "fresh_guest_otp_autoPromoteVerifiedBooth",
+                          "state":  {
+                                        "studioVisible":  true,
+                                        "formErr":  null,
+                                        "activeProjectId":  null,
+                                        "hasCustomerTokenInStorage":  false,
+                                        "navAccountActionLabel":  "Sign In",
+                                        "navBtnText":  "Sign In",
+                                        "viewerMode":  "PUBLIC_VIEWER",
+                                        "bannerTitle":  "YOUR FREE 3D BOOTH IS READY",
+                                        "bannerDesc":  "Repro OTP Co 840858 ??Experience your photo as an interactive 3D virtual booth. Drag to look around in 360째, or click pins to inspect products.",
+                                        "fbqBadge":  "ORIGINAL PHOTO",
+                                        "fbqMeta":  "Original photo retained immutably 쨌 Included Free (0 tokens)",
+                                        "resPill":  "ULTRA-HD MASTER STUDIO",
+                                        "hasRectilinearClass":  false,
+                                        "landscapeVisible":  true,
+                                        "projectionMode":  "RECTILINEAR_WIDE",
+                                        "freeBoothViewerState":  null,
+                                        "pixelSample":  {
+                                                            "canvasW":  966,
+                                                            "canvasH":  543,
+                                                            "nonBlackRatio":  0,
+                                                            "meanLum":  0,
+                                                            "isPitchBlack":  true
+                                                        }
+                                    },
+                          "networkLog":  [
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/api/build-info",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  105
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/api/build-info",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  381
+                                             },
+                                             {
+                                                 "method":  "POST",
+                                                 "path":  "/api/free-funnel/email/send-verification",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  3
+                                             },
+                                             {
+                                                 "method":  "POST",
+                                                 "path":  "/api/free-funnel/email/verify-code",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  639
+                                             },
+                                             {
+                                                 "method":  "POST",
+                                                 "path":  "/api/free-funnel/analytics/event",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  213
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/uploads/capture-1798339865501-664430069.jpg",
+                                                 "status":  401,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  214
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/api/projects/prj-free-d3d2931f/viewpoints",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  236
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/api/projects/prj-free-d3d2931f/entitlements",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  240
+                                             }
+                                         ],
+                          "consoleLog":  [
+                                             {
+                                                 "type":  "warning",
+                                                 "text":  "[Booth Texture Loader] /uploads/capture-1798339865501-664430069.jpg failed, trying next candidate..."
+                                             }
+                                         ],
+                          "screenshotPath":  "repro_before_fix_s1_fresh_otp_autopromote.png"
+                      },
+                      {
+                          "name":  "s2_fresh_preview_4000x2250",
+                          "flow":  "fresh_guest_verified_POST_free_funnel_preview",
+                          "state":  {
+                                        "studioVisible":  true,
+                                        "formErr":  null,
+                                        "activeProjectId":  "prj-free-b05c434a",
+                                        "hasCustomerTokenInStorage":  true,
+                                        "navAccountActionLabel":  "Sign In",
+                                        "navBtnText":  "Sign In",
+                                        "viewerMode":  "PUBLIC_VIEWER",
+                                        "bannerTitle":  "YOUR FREE 3D BOOTH IS READY",
+                                        "bannerDesc":  "test ??Experience your photo as an interactive 3D virtual booth. Drag to look around in 360째, or click pins to inspect products.",
+                                        "fbqBadge":  "REVIEW / RETRY NEEDED",
+                                        "fbqMeta":  "Original 4000횞2250 retained immutably 쨌 Included Free (0 tokens)",
+                                        "resPill":  "ULTRA-HD MASTER STUDIO",
+                                        "hasRectilinearClass":  false,
+                                        "landscapeVisible":  true,
+                                        "projectionMode":  "RECTILINEAR_WIDE",
+                                        "freeBoothViewerState":  null,
+                                        "pixelSample":  {
+                                                            "canvasW":  966,
+                                                            "canvasH":  543,
+                                                            "nonBlackRatio":  0,
+                                                            "meanLum":  0,
+                                                            "isPitchBlack":  true
+                                                        }
+                                    },
+                          "networkLog":  [
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/api/build-info",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  443
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/api/build-info",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  534
+                                             },
+                                             {
+                                                 "method":  "POST",
+                                                 "path":  "/api/free-funnel/preview",
+                                                 "status":  201,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  59481
+                                             },
+                                             {
+                                                 "method":  "POST",
+                                                 "path":  "/api/free-funnel/analytics/event",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  813
+                                             },
+                                             {
+                                                 "method":  "POST",
+                                                 "path":  "/api/free-funnel/analytics/event",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  379
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/uploads/booth_free_master_prj-free-b05c434a_1798339921722_534204_2k.jpg",
+                                                 "status":  403,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  178
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/uploads/booth_free_master_prj-free-b05c434a_1798339921722_534204_4k.jpg",
+                                                 "status":  403,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  1
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/api/projects/prj-free-b05c434a/viewpoints",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  730
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/api/projects/prj-free-b05c434a/entitlements",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  827
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/uploads/booth_free_master_prj-free-b05c434a_1798339921722_534204_master.jpg",
+                                                 "status":  403,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  599
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/uploads/booth_free_master_prj-free-b05c434a_1798339921722_534204_2k.jpg",
+                                                 "status":  403,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  8
+                                             }
+                                         ],
+                          "consoleLog":  [
+                                             {
+                                                 "type":  "warning",
+                                                 "text":  "[Booth Texture Loader] /uploads/booth_free_master_prj-free-b05c434a_1798339921722_534204_4k.jpg failed, trying next candidate..."
+                                             },
+                                             {
+                                                 "type":  "warning",
+                                                 "text":  "[Booth Texture Loader] /uploads/booth_free_master_prj-free-b05c434a_1798339921722_534204_master.jpg failed, trying next candidate..."
+                                             },
+                                             {
+                                                 "type":  "warning",
+                                                 "text":  "[Booth Texture Loader] /uploads/booth_free_master_prj-free-b05c434a_1798339921722_534204_2k.jpg failed, trying next candidate..."
+                                             }
+                                         ],
+                          "screenshotPath":  "repro_before_fix_s2_fresh_preview_4000x2250.png"
+                      },
+                      {
+                          "name":  "s3_authed_free_preview_4000x2250",
+                          "flow":  "authenticated_free_user_POST_free_funnel_preview",
+                          "state":  {
+                                        "studioVisible":  true,
+                                        "formErr":  null,
+                                        "activeProjectId":  "prj-free-a2ef31c6",
+                                        "hasCustomerTokenInStorage":  true,
+                                        "navAccountActionLabel":  "My Booths",
+                                        "navBtnText":  "My Booths",
+                                        "viewerMode":  "OWNER_EDITOR",
+                                        "bannerTitle":  "YOUR 쨀D??BOOTH",
+                                        "bannerDesc":  "Authed Free Co ??Experience your photo as an interactive 3D virtual booth. Drag to look around in 360째, or click pins to inspect products.",
+                                        "fbqBadge":  "REVIEW / RETRY NEEDED",
+                                        "fbqMeta":  "Original 4000횞2250 retained immutably 쨌 Included Free (0 tokens)",
+                                        "resPill":  "3840횞2160 쨌 4K CLEANED MASTER",
+                                        "hasRectilinearClass":  true,
+                                        "landscapeVisible":  false,
+                                        "projectionMode":  "RECTILINEAR_WIDE",
+                                        "freeBoothViewerState":  {
+                                                                     "projectionMode":  "RECTILINEAR_WIDE",
+                                                                     "decodedUrl":  "/uploads/booth_free_master_prj-free-a2ef31c6_1798340010606_e1d893_4k.jpg",
+                                                                     "decodedWidth":  3840,
+                                                                     "decodedHeight":  2160,
+                                                                     "planeW":  177.78,
+                                                                     "planeH":  100,
+                                                                     "zoom":  1,
+                                                                     "panX":  0,
+                                                                     "panY":  0,
+                                                                     "viewportWidth":  966,
+                                                                     "viewportHeight":  543,
+                                                                     "viewportAspect":  1.778,
+                                                                     "sourceAspect":  1.778,
+                                                                     "renderedImageCssWidth":  966,
+                                                                     "renderedImageCssHeight":  543,
+                                                                     "renderedAreaRatio":  0.458,
+                                                                     "cleanFullViewActive":  false,
+                                                                     "pinsHidden":  false,
+                                                                     "compactPinsMode":  false,
+                                                                     "maxTextureSize":  8192,
+                                                                     "pixelRatio":  1
+                                                                 },
+                                        "pixelSample":  {
+                                                            "canvasW":  966,
+                                                            "canvasH":  543,
+                                                            "nonBlackRatio":  0.9961,
+                                                            "meanLum":  120.69,
+                                                            "isPitchBlack":  false
+                                                        }
+                                    },
+                          "networkLog":  [
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/api/build-info",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  368
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/api/build-info",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  309
+                                             },
+                                             {
+                                                 "method":  "POST",
+                                                 "path":  "/api/customer/auth/send-otp",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  3765
+                                             },
+                                             {
+                                                 "method":  "POST",
+                                                 "path":  "/api/customer/auth/verify-otp",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  1831
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/api/customer/auth/me",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  4
+                                             },
+                                             {
+                                                 "method":  "POST",
+                                                 "path":  "/api/free-funnel/preview",
+                                                 "status":  201,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  50878
+                                             },
+                                             {
+                                                 "method":  "POST",
+                                                 "path":  "/api/free-funnel/analytics/event",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  817
+                                             },
+                                             {
+                                                 "method":  "POST",
+                                                 "path":  "/api/free-funnel/analytics/event",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  815
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/uploads/booth_free_master_prj-free-a2ef31c6_1798340010606_e1d893_2k.jpg",
+                                                 "status":  200,
+                                                 "mimeType":  "image/jpeg",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  1146
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/api/projects/prj-free-a2ef31c6/entitlements",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  1901
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/api/projects/prj-free-a2ef31c6/viewpoints",
+                                                 "status":  200,
+                                                 "mimeType":  "application/json",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  1909
+                                             },
+                                             {
+                                                 "method":  "GET",
+                                                 "path":  "/uploads/booth_free_master_prj-free-a2ef31c6_1798340010606_e1d893_4k.jpg",
+                                                 "status":  200,
+                                                 "mimeType":  "image/jpeg",
+                                                 "hasSetCookie":  false,
+                                                 "latencyMs":  11
+                                             }
+                                         ],
+                          "consoleLog":  [
+
+                                         ],
+                          "screenshotPath":  "repro_before_fix_s3_authed_free_preview_4000x2250.png"
+                      }
+                  ]
+}
