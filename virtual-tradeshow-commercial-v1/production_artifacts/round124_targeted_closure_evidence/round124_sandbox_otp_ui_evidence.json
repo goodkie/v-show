@@ -1,0 +1,134 @@
+{
+  "executedAt": "2026-12-30T02:43:06.879Z",
+  "codeCommitSha": "88a6dc8dd4355493ee29300f7fab91bf8475ef1d",
+  "mode": "LOCAL_SANDBOX_EXACT_DEPLOYED_CODE (zero Resend cost, zero auth bypass; real 6-digit OTP)",
+  "f1_guest_otp_autopromote": {
+    "status": "PASS",
+    "verifiedFromRunTask3653": true,
+    "navLabel": "My Booths",
+    "viewerMode": "OWNER_EDITOR",
+    "nonBlackRatio": 0.9965,
+    "resPill": "3840×2160 · 4K CLEANED MASTER",
+    "screenshots": [
+      "r124c_sbx_f1_before_next.png",
+      "r124c_sbx_f1_after_next_otp_modal.png",
+      "r124c_sbx_f1_first_frame.png"
+    ]
+  },
+  "f2_guest_otp_then_preview": {
+    "status": "PASS",
+    "state": {
+      "projectId": "prj-free-ee92be22",
+      "readyState": "READY",
+      "viewerMode": "OWNER_EDITOR",
+      "navLabel": "My Booths",
+      "rectMode": true,
+      "resPill": "3840×2160 · 4K CLEANED MASTER",
+      "viewerState": {
+        "projectionMode": "RECTILINEAR_WIDE",
+        "decodedUrl": "/uploads/booth_free_master_prj-free-ee92be22_1798598536116_9042f8_4k.jpg",
+        "decodedWidth": 3840,
+        "decodedHeight": 2160,
+        "planeW": 177.78,
+        "planeH": 100,
+        "zoom": 1,
+        "panX": 0,
+        "panY": 0,
+        "viewportWidth": 966,
+        "viewportHeight": 543,
+        "viewportAspect": 1.778,
+        "sourceAspect": 1.778,
+        "renderedImageCssWidth": 966,
+        "renderedImageCssHeight": 543,
+        "renderedAreaRatio": 0.492,
+        "cleanFullViewActive": false,
+        "pinsHidden": false,
+        "compactPinsMode": false,
+        "maxTextureSize": 8192,
+        "pixelRatio": 1,
+        "renderEngine": "WEBGL",
+        "firstFrameVerified": true,
+        "downscaledForGpu": false,
+        "downscaleReason": null,
+        "canvasNonBlackRatio": 0.994,
+        "displayedVersionId": "bver-free-1798598536116-9042f8",
+        "displayedUrlClass": "DERIVATIVE_4K",
+        "displayedUrlHash": "u_c8bc458f",
+        "displayedIsOriginal": false,
+        "isOriginalFallback": false,
+        "natWidth": 3840,
+        "natHeight": 2160,
+        "uploadRenderMs": 1867,
+        "assetTimings": {
+          "headersLatencyMs": 122,
+          "blobReadMs": 17,
+          "decodeMs": 17,
+          "uploadRenderMs": 1867,
+          "totalAssetMs": 156
+        }
+      }
+    },
+    "px": {
+      "canvasW": 966,
+      "canvasH": 543,
+      "nonBlackRatio": 0.9965,
+      "meanLum": 122.29,
+      "isPitchBlack": false
+    },
+    "network": [
+      {
+        "status": 200,
+        "path": "/api/build-info",
+        "reqId": null
+      },
+      {
+        "status": 200,
+        "path": "/api/free-funnel/email/verify-code",
+        "reqId": null
+      },
+      {
+        "status": 201,
+        "path": "/api/free-funnel/preview",
+        "reqId": null
+      },
+      {
+        "status": 200,
+        "path": "/api/customer/auth/me",
+        "reqId": null
+      },
+      {
+        "status": 200,
+        "path": "/api/free-funnel/analytics/event",
+        "reqId": null
+      },
+      {
+        "status": 200,
+        "path": "/api/projects/:projectId/viewpoints",
+        "reqId": null
+      },
+      {
+        "status": 200,
+        "path": "/api/projects/:projectId/entitlements",
+        "reqId": null
+      },
+      {
+        "status": 200,
+        "path": "/api/free-funnel/analytics/event",
+        "reqId": null
+      },
+      {
+        "status": 200,
+        "path": "/uploads/:asset",
+        "reqId": null
+      },
+      {
+        "status": 200,
+        "path": "/uploads/:asset",
+        "reqId": null
+      }
+    ],
+    "screenshots": [
+      "r124c_sbx_f2_first_frame.png"
+    ]
+  }
+}

@@ -1,0 +1,84 @@
+{
+  "executedAt": "2026-12-30T02:55:56.364Z",
+  "previewGitCommit": "88a6dc8dd4355493ee29300f7fab91bf8475ef1d",
+  "productionGitCommitFrozen": "ab7c13f62aee54ab6f55dd4ffae08857db695949",
+  "productionFailClosed": {
+    "configStatus": 404,
+    "jsContainsRecorder": false
+  },
+  "liveUiSameFlowFromTask3680": {
+    "projectId": "prj-free-5a2d3c30",
+    "diagSessionId": "tds_0bbca3829670b6f164",
+    "clickNextToFirstFrameMs": 61835,
+    "clickNextTo4kMs": 69371,
+    "upgradedTo4k": true,
+    "resPill": "3840×2160 · 4K CLEANED MASTER",
+    "nonBlackRatio": 0.9965,
+    "origVsCleanedMeanAbsPixelDiff": 6.075,
+    "cleanedBackVsOrigMeanAbsPixelDiff": 6.075
+  },
+  "matrixProjectId": "prj-free-f167e545",
+  "part2AssertionsVerifiedInTask3707": {
+    "real401": 401,
+    "real403": 403,
+    "real404": 404,
+    "realOwner200": 200,
+    "refreshPersistenceOriginal": "PASS",
+    "sim403NoDuplicateSuffixAndDisplayFailedBadge": "PASS",
+    "corruptDerivativesFallbackToOriginal": "PASS",
+    "timeoutRecovery": "PASS",
+    "webglFallback2dSafeView": "PASS",
+    "oversizeGpuDownscale1024": "PASS",
+    "offlineQueueOnlineSynced": "PASS"
+  },
+  "desktopDiagnostics": {
+    "sessionId": "tds_8569483b6878369ea1",
+    "summaryBuildGitCommit": "88a6dc8dd4355493ee29300f7fab91bf8475ef1d",
+    "eventCount": 21,
+    "dropped": 0,
+    "queuedOffline": 5,
+    "syncedOnline": true,
+    "diag401": 401,
+    "diag403": 403,
+    "reportMode": "PREVIEW_ONLY",
+    "postDeleteStatus": 404,
+    "hasServerHttpCorrelation": true,
+    "hasHighResUpgradedEvent": true
+  },
+  "mobileWebEmulated": {
+    "android_chrome_emulated": {
+      "emulated": true,
+      "note": "Headless Chromium viewport/UA emulation only — NOT physical Android Chrome",
+      "viewport": "844x390",
+      "sessionId": "tds_61919b1bb66f2c128a",
+      "syncStatusAtScreenshot": "SYNCED",
+      "queuedAtScreenshot": 2,
+      "eventCount": 6,
+      "postDeleteStatus": 404,
+      "px": {
+        "canvasW": 1208,
+        "canvasH": 679,
+        "nonBlackRatio": 0.9983,
+        "meanLum": 123.49,
+        "isPitchBlack": false
+      }
+    },
+    "iphone_safari_emulated": {
+      "emulated": true,
+      "note": "Headless Chromium viewport/UA emulation only — NOT real Safari/WebKit",
+      "viewport": "844x390",
+      "sessionId": "tds_615395817af286db98",
+      "syncStatusAtScreenshot": "SYNCED",
+      "queuedAtScreenshot": 0,
+      "eventCount": 16,
+      "postDeleteStatus": 404,
+      "px": {
+        "canvasW": 1208,
+        "canvasH": 679,
+        "nonBlackRatio": 0.9983,
+        "meanLum": 123.56,
+        "isPitchBlack": false
+      }
+    }
+  }
+}
