@@ -81,8 +81,8 @@ print(json.dumps({
     assert(d1.depthBytes > 1000, 'Depth PNG must be non-trivial');
     assert.strictEqual(d1.spatial3d.source, 'STRUCTURAL_ESTIMATED', 'Fallback must be labeled honestly');
     assert(d1.spatial3d.depthDynamicRange > 0.25, `Dynamic range too flat: ${d1.spatial3d.depthDynamicRange}`);
-    assert(d1.spatial3d.optimalCameraZFactor >= 0.84 && d1.spatial3d.optimalCameraZFactor <= 0.95);
-    assert(d1.spatial3d.optimalDepthScale >= 0.12 && d1.spatial3d.optimalDepthScale <= 0.28);
+    assert(d1.spatial3d.optimalCameraZFactor >= 0.96 && d1.spatial3d.optimalCameraZFactor <= 1.06);
+    assert(d1.spatial3d.optimalDepthScale >= 0.055 && d1.spatial3d.optimalDepthScale <= 0.115);
     // Verify pinned Depth Anything V2 Small manifest entry
     const mf = JSON.parse(runPy(`import sys, json; sys.path.insert(0, r'${path.join(APP_ROOT, 'server').replace(/\\/g, '\\\\')}'); import free_booth_mastering_worker as w; print(json.dumps(w.LOCAL_ONNX_MODELS['depth_anything_v2_small']))`));
     assert.strictEqual(mf.license, 'Apache-2.0');
@@ -131,7 +131,7 @@ print(json.dumps({
   vm.runInContext(fnCode, sb);
   const zNear = sb.sampleSpatial3dZAtUV(0.5, 0.5);
   const zFar = sb.sampleSpatial3dZAtUV(0.05, 0.05);
-  assert(zNear > zFar + 10, `Near pin Z (${zNear}) must protrude substantially ahead of far Z (${zFar})`);
+  assert(zNear > zFar + 3, `Near pin Z (${zNear}) must protrude cleanly ahead of far Z (${zFar})`);
   sb.window.__RECTILINEAR_VIEWER_STATE__.depthEnabled = false;
   assert.strictEqual(sb.sampleSpatial3dZAtUV(0.5, 0.5), 0.25, '2D Flat mode must return flat z=0.25');
   // Verify 360° panorama path untouched

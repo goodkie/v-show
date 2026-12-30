@@ -747,14 +747,14 @@ def generate_spatial_3d_depth_and_framing(
         depth_f32[0, :], depth_f32[-1, :], depth_f32[:, 0], depth_f32[:, -1]
     ])))
     aspect = float(w) / max(1.0, float(h))
-    # Optimal depth scale: strong tactile 3D separation without tearing booth columns or stretching text
-    base_scale = 0.24 if source == "DEPTH_ANYTHING_V2_SMALL" else 0.17
-    optimal_depth_scale = round(max(0.12, min(0.28, base_scale * (0.78 + 0.32 * dyn_range))), 4)
-    # Optimal camera distance factor (< 1.0 pulls slightly closer into the booth volume while keeping all edges framed at max parallax!)
-    edge_guard = 0.03 * max(0.0, border_depth - 0.5)
-    optimal_cam_z_factor = round(max(0.84, min(0.95, 0.88 + edge_guard)), 4)
-    optimal_fov = round(max(42.0, min(50.0, 44.0 + (1.78 - min(1.78, aspect)) * 6.0)), 1)
-    max_parallax_deg = round(13.5 if source == "DEPTH_ANYTHING_V2_SMALL" else 10.5, 1)
+    # Optimal depth scale: refined Apple-Spatial-style 3D separation with ZERO ceiling/signage tearing
+    base_scale = 0.095 if source == "DEPTH_ANYTHING_V2_SMALL" else 0.072
+    optimal_depth_scale = round(max(0.055, min(0.115, base_scale * (0.82 + 0.28 * dyn_range))), 4)
+    # Optimal camera distance factor: keeps full booth + top signage framed cleanly during 3D parallax orbit
+    edge_guard = 0.04 * max(0.0, border_depth - 0.35)
+    optimal_cam_z_factor = round(max(0.96, min(1.06, 0.99 + edge_guard)), 4)
+    optimal_fov = round(max(44.0, min(50.0, 45.0 + (1.78 - min(1.78, aspect)) * 5.0)), 1)
+    max_parallax_deg = round(7.5 if source == "DEPTH_ANYTHING_V2_SMALL" else 6.0, 1)
 
     return {
         "depthFile": {

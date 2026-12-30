@@ -6633,12 +6633,12 @@
       pinchStartDist: 0,
       pinchStartZoom: 1.0,
       listenersBound: false,
-      // Round 125 — Real Single-Photo 3D Depth-Parallax Engine
+      // Round 125 — Real Single-Photo 3D Depth-Parallax Engine (cinema-tuned zero-tearing envelope)
       depthEnabled: true,
       depthStrength: 1.0,
-      depthScale: 0.22,
-      optimalCameraZFactor: 0.89,
-      maxParallaxDeg: 13.5,
+      depthScale: 0.095,
+      optimalCameraZFactor: 0.99,
+      maxParallaxDeg: 7.5,
       depthSource: null,
       depthW: 0,
       depthH: 0,
@@ -7284,8 +7284,8 @@
       const edgeX = Math.min(1, Math.min(uu, 1 - uu) / 0.035);
       const edgeY = Math.min(1, Math.min(vv, 1 - vv) / 0.035);
       const edgeMask = 0.25 + 0.75 * (edgeX * edgeX * (3 - 2 * edgeX)) * (edgeY * edgeY * (3 - 2 * edgeY));
-      const effScale = st.depthScale * st.depthStrength;
-      return (d - 0.45) * effScale * st.planeH * edgeMask + 0.55;
+      const effScale = Math.min(0.145, st.depthScale * st.depthStrength);
+      return (d - 0.5) * effScale * st.planeH * edgeMask + 0.55;
     }
 
     function buildEstimatedDepthDataFromImage(img) {
@@ -7371,7 +7371,7 @@
         uniforms: {
           uColorMap: { value: colorTex },
           uDepthMap: { value: depthTex },
-          uDepthScale: { value: st.depthScale * st.depthStrength },
+          uDepthScale: { value: Math.min(0.145, st.depthScale * st.depthStrength) },
           uDepthEnabled: { value: st.depthEnabled ? 1.0 : 0.0 },
           uPlaneH: { value: planeH },
           uLightDir: { value: new THREE.Vector2(0.0, 0.0) }
@@ -7385,13 +7385,23 @@
           varying float vDepth;
           void main() {
             vUv = uv;
-            float d = texture2D(uDepthMap, uv).r;
-            float edgeX = smoothstep(0.0, 0.035, min(uv.x, 1.0 - uv.x));
-            float edgeY = smoothstep(0.0, 0.035, min(uv.y, 1.0 - uv.y));
-            float edgeMask = mix(0.25, 1.0, edgeX * edgeY);
+            // 5-tap depth smoothing inside vertex shader eliminates rubber-sheet cliff tearing at signage/ceiling edges
+            vec2 stepUv = vec2(0.011, 0.018);
+            float dC = texture2D(uDepthMap, uv).r;
+            float dL = texture2D(uDepthMap, uv - vec2(stepUv.x, 0.0)).r;
+            float dR = texture2D(uDepthMap, uv + vec2(stepUv.x, 0.0)).r;
+            float dU = texture2D(uDepthMap, uv + vec2(0.0, stepUv.y)).r;
+            float dD = texture2D(uDepthMap, uv - vec2(0.0, stepUv.y)).r;
+            float d = dC * 0.40 + (dL + dR + dU + dD) * 0.15;
+            // Smooth S-curve keeps midground stable while foreground & background breathe gracefully
+            d = mix(d, smoothstep(0.04, 0.96, d), 0.35);
+            // Soft taper near frame borders so 3D camera orbit NEVER clips top signage or exposes dark corners
+            float edgeX = smoothstep(0.0, 0.08, min(uv.x, 1.0 - uv.x));
+            float edgeY = smoothstep(0.0, 0.09, min(uv.y, 1.0 - uv.y));
+            float edgeMask = mix(0.12, 1.0, edgeX * edgeY);
             vDepth = d;
             vec3 pos = position;
-            pos.z += (d - 0.45) * uDepthScale * uPlaneH * uDepthEnabled * edgeMask;
+            pos.z += (d - 0.5) * uDepthScale * uPlaneH * uDepthEnabled * edgeMask;
             gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
           }
         `,
@@ -7404,11 +7414,11 @@
           varying float vDepth;
           void main() {
             vec4 col = texture2D(uColorMap, vUv);
-            // Subtle tactile 3D relief shading strictly bounded (±4%) so original booth colors remain 100% authentic
-            float dx = texture2D(uDepthMap, vUv + vec2(0.004, 0.0)).r - texture2D(uDepthMap, vUv - vec2(0.004, 0.0)).r;
-            float dy = texture2D(uDepthMap, vUv + vec2(0.0, 0.004)).r - texture2D(uDepthMap, vUv - vec2(0.0, 0.004)).r;
-            float relief = clamp((dx * uLightDir.x + dy * uLightDir.y) * 1.4, -0.045, 0.045) * uDepthEnabled;
-            float depthLift = mix(0.97, 1.025, vDepth) * uDepthEnabled + (1.0 - uDepthEnabled);
+            // Subtle tactile 3D relief shading (±3.5%) preserving 100% authentic brand colors & crisp text
+            float dx = texture2D(uDepthMap, vUv + vec2(0.006, 0.0)).r - texture2D(uDepthMap, vUv - vec2(0.006, 0.0)).r;
+            float dy = texture2D(uDepthMap, vUv + vec2(0.0, 0.006)).r - texture2D(uDepthMap, vUv - vec2(0.0, 0.006)).r;
+            float relief = clamp((dx * uLightDir.x + dy * uLightDir.y) * 1.1, -0.035, 0.035) * uDepthEnabled;
+            float depthLift = mix(0.975, 1.022, vDepth) * uDepthEnabled + (1.0 - uDepthEnabled);
             gl_FragColor = vec4(clamp(col.rgb * depthLift + relief, 0.0, 1.0), 1.0);
           }
         `,
@@ -7499,9 +7509,9 @@
 
     window.setSpatial3dStrength = function(mult) {
       const st = window.__RECTILINEAR_VIEWER_STATE__;
-      st.depthStrength = Math.max(0.3, Math.min(2.0, Number(mult) || 1.0));
+      st.depthStrength = Math.max(0.3, Math.min(1.6, Number(mult) || 1.0));
       if (st.depthMaterial && st.depthMaterial.uniforms) {
-        st.depthMaterial.uniforms.uDepthScale.value = st.depthScale * st.depthStrength;
+        st.depthMaterial.uniforms.uDepthScale.value = Math.min(0.145, st.depthScale * st.depthStrength);
       }
       syncSpatial3dControlBar();
       updateRectilinearCameraTransform();
@@ -7509,9 +7519,9 @@
 
     window.setSpatial3dCameraOrbit = function(yawDeg, pitchDeg) {
       const st = window.__RECTILINEAR_VIEWER_STATE__;
-      const lim = st.maxParallaxDeg || 13.5;
+      const lim = Math.min(8.5, st.maxParallaxDeg || 7.5);
       const y = Math.max(-lim, Math.min(lim, Number(yawDeg) || 0));
-      const p = Math.max(-lim * 0.65, Math.min(lim * 0.65, Number(pitchDeg) || 0));
+      const p = Math.max(-lim * 0.58, Math.min(lim * 0.58, Number(pitchDeg) || 0));
       st.userInteracted = true;
       st.autoSway = false;
       st.orbitYawDeg = y; st.targetYawDeg = y;
@@ -7527,10 +7537,10 @@
       const s3d = activeBg?.spatial3d || projectData?.freeBoothQualityReport?.spatial3d || null;
       const geom = activeBg?.geometryCorrection || projectData?.freeBoothQualityReport?.geometryCorrection || null;
       st.horizonTiltCorrectedDeg = Number(s3d?.horizonTiltCorrectedDeg ?? geom?.tiltDeg ?? 0);
-      if (s3d?.optimalDepthScale) st.depthScale = Number(s3d.optimalDepthScale);
-      if (s3d?.optimalCameraZFactor) st.optimalCameraZFactor = Number(s3d.optimalCameraZFactor);
+      if (s3d?.optimalDepthScale) st.depthScale = Math.min(0.115, Number(s3d.optimalDepthScale));
+      if (s3d?.optimalCameraZFactor) st.optimalCameraZFactor = Math.max(0.96, Math.min(1.06, Number(s3d.optimalCameraZFactor)));
       if (s3d?.optimalFov) st.baseFov = Number(s3d.optimalFov);
-      if (s3d?.maxParallaxDeg) st.maxParallaxDeg = Number(s3d.maxParallaxDeg);
+      if (s3d?.maxParallaxDeg) st.maxParallaxDeg = Math.min(8.5, Number(s3d.maxParallaxDeg));
 
       // Apply immediate client-estimated depth so 3D works on Frame 1 even for older booths or slow downloads
       const est = buildEstimatedDepthDataFromImage(img);
@@ -7544,7 +7554,7 @@
         st.depthSource = srcLabel;
         if (st.depthMaterial && st.depthMaterial.uniforms) {
           st.depthMaterial.uniforms.uDepthMap.value = texObj;
-          st.depthMaterial.uniforms.uDepthScale.value = st.depthScale * st.depthStrength;
+          st.depthMaterial.uniforms.uDepthScale.value = Math.min(0.145, st.depthScale * st.depthStrength);
           st.depthMaterial.uniforms.uDepthEnabled.value = st.depthEnabled ? 1.0 : 0.0;
           st.depthMaterial.needsUpdate = true;
         }
@@ -7606,8 +7616,8 @@
       const distForH = (st.planeH * 0.5) / tanHalfV;
       const distForW = (st.planeW * 0.5) / (tanHalfV * vpAspect);
       const rawFitZ = Math.max(distForH, distForW);
-      // Apply optimal 3D camera distance factor when 3D depth is enabled (immersive closeness with zero black border gaps!)
-      st.fitZ = st.depthEnabled ? (rawFitZ * (st.optimalCameraZFactor || 0.89)) : rawFitZ;
+      // Apply optimal 3D camera distance factor when 3D depth is enabled (keeps full booth + top signage cleanly framed!)
+      st.fitZ = st.depthEnabled ? (rawFitZ * (st.optimalCameraZFactor || 0.99)) : rawFitZ;
 
       st.zoom = Math.max(st.minZoom, Math.min(st.maxZoom, st.zoom));
       const curZ = st.fitZ / st.zoom;
