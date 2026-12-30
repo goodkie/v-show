@@ -6094,19 +6094,13 @@
         return showFormInlineError('Please select or drop your exhibition booth photo.');
       }
 
-      // If caller already has a verified active customer session for this exact email, proceed directly without redundant OTP
-      const authedEmail = (currentViewerAccount?.emailNormalized || currentViewerAccount?.email || '').toLowerCase();
-      if (currentViewerAccount && currentViewerAccount.emailVerified === true && authedEmail && authedEmail === workEmail.toLowerCase()) {
-        verifiedEmailAddress = authedEmail;
-        return executeBoothGeneration();
-      }
-
-      // If already verified for this exact email in this session (real cryptographic token)
-      if (verifiedEmailToken && verifiedEmailAddress === workEmail.toLowerCase()) {
-        return executeBoothGeneration();
-      }
-
-      // Initiate Clean Email Verification (no unauthenticated client-side bypasses)
+      // Start a fresh challenge for each new free booth.
+      if (document.getElementById('btn-submit-free')?.disabled) return;
+      verifiedEmailToken = null;
+      verifiedEmailAddress = null;
+      currentPollSecret = null;
+      currentPendingEmail = null;
+      if (statusPollInterval) clearInterval(statusPollInterval);
       await initiateCleanEmailVerification(workEmail, bizName);
     }
 
@@ -6128,6 +6122,7 @@
         const formData = new FormData();
         formData.append('email', email);
         formData.append('businessName', businessName);
+        formData.append('freshBoothVerification', '1');
         const chkInitPeople = document.getElementById('chkInitialRemovePeople');
         formData.append('removePeople', chkInitPeople ? String(chkInitPeople.checked) : 'true');
         if (selectedFile) {
@@ -6150,9 +6145,8 @@
           btnSubmit.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles"></i> CREATE 3D BOOTH';
         }
 
-        if (data.alreadyAuthenticated) {
-          verifiedEmailAddress = email.toLowerCase();
-          return executeBoothGeneration();
+        if (res.ok && (!data.verificationSent || !data.pollSecret || data.alreadyAuthenticated)) {
+          return showFormInlineError('A fresh verification code was not issued. Please retry.');
         }
 
         if (!res.ok) {
@@ -6291,10 +6285,13 @@
           return clearInterval(statusPollInterval);
         }
         try {
+          const pendingSecret = currentPollSecret;
+          if (!pendingSecret) return;
           const pollUrl = '/api/free-funnel/email/poll-status?email=' + encodeURIComponent(email) + (currentPollSecret ? '&pollSecret=' + encodeURIComponent(currentPollSecret) : '');
           const res = await fetch(pollUrl);
           if (res.ok) {
             const data = await res.json();
+            if (pendingSecret !== currentPollSecret || currentPendingEmail !== email) return;
             if (data && data.verified && (data.verificationToken || data.project)) {
               onVerificationSuccess(data);
             }
@@ -6358,6 +6355,7 @@
       try {
         const formData = new FormData();
         formData.append('email', currentPendingEmail);
+        formData.append('freshBoothVerification', '1');
         formData.append('businessName', bizName);
         if (selectedFile) formData.append('photo', selectedFile);
 
@@ -6366,12 +6364,14 @@
           body: formData
         });
         const data = await res.json();
-        if (!res.ok) {
+        if (!res.ok || !data.verificationSent || !data.pollSecret || data.alreadyAuthenticated) {
           btn.disabled = false;
           btn.innerHTML = '<i class="fa-solid fa-rotate-right"></i> RESEND CODE';
           return showOtpInlineError(data.message || "We couldn't resend your confirmation email. Please try again.");
         }
 
+        currentPollSecret = data.pollSecret;
+        startVerificationStatusPolling(currentPendingEmail);
         clearOtpInputs();
         hideOtpInlineError();
         showOtpStatusMsg('New confirmation code sent to your email.');
@@ -7730,6 +7730,9 @@
             const dyNorm = (e.clientY - st.dragStartY) / rect.height;
             st.targetYawDeg = Math.max(-lim, Math.min(lim, st.dragStartYaw - dxNorm * lim * 2.2));
             st.targetPitchDeg = Math.max(-lim * 0.65, Math.min(lim * 0.65, st.dragStartPitch + dyNorm * lim * 1.6));
+            // Damping is suspended while the pointer is held.
+            st.orbitYawDeg = st.targetYawDeg;
+            st.orbitPitchDeg = st.targetPitchDeg;
           } else {
             // Pan when zoomed in (keeps subtle 3D tilt intact)
             const tanHalfV = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
@@ -7756,6 +7759,7 @@
       const endDrag = () => { st.isDragging = false; };
       canvas.addEventListener('pointerup', endDrag);
       canvas.addEventListener('pointercancel', endDrag);
+      canvas.addEventListener('lostpointercapture', endDrag);
 
       canvas.addEventListener('wheel', (e) => {
         if (window.__PHOTO_VIEWER_PROJECTION_MODE__ !== 'RECTILINEAR_WIDE') return;
@@ -7969,7 +7973,11 @@
         if (photoPlane) photoPlane.visible = false;
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
         renderer.toneMappingExposure = 1.05;
-        if (controls) controls.enabled = true;
+        if (controls) {
+          controls.minAzimuthAngle = -Infinity;
+          controls.maxAzimuthAngle = Infinity;
+          controls.enabled = true;
+        }
         if (camera) {
           camera.position.set(0, 0, 0.01);
           camera.fov = 50;
@@ -20781,8 +20789,9 @@ function openAiEnhanceBoothModal() {
       controls.maxDistance = 0.05;
       controls.minPolarAngle = Math.PI / 2 - (25 * Math.PI / 180);
       controls.maxPolarAngle = Math.PI / 2 + (25 * Math.PI / 180);
-      controls.minAzimuthAngle = -35 * Math.PI / 180;
-      controls.maxAzimuthAngle = 35 * Math.PI / 180;
+      const spherical = window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'SPHERE_360';
+      controls.minAzimuthAngle = spherical ? -Infinity : -35 * Math.PI / 180;
+      controls.maxAzimuthAngle = spherical ? Infinity : 35 * Math.PI / 180;
       controls.update();
 
       if (renderer && scene) {

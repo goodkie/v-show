@@ -3879,7 +3879,7 @@ app.post(['/api/free-funnel/email/send-code', '/api/free-funnel/email/send-verif
 
     // If caller already has a verified authenticated session for this exact email, no redundant OTP is needed
     const existingAuth = optionalCustomerAuth(req);
-    if (existingAuth && existingAuth.account && existingAuth.account.emailVerified === true && existingAuth.account.emailNormalized === normEmail) {
+    if (req.body.freshBoothVerification !== '1' && existingAuth && existingAuth.account && existingAuth.account.emailVerified === true && existingAuth.account.emailNormalized === normEmail) {
       return res.json({
         success: true,
         alreadyAuthenticated: true,
