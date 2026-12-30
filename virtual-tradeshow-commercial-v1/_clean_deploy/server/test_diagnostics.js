@@ -64,7 +64,7 @@ function pseudonym(prefix, value) {
   return prefix + crypto.createHmac('sha256', secret).update(String(value)).digest('hex').slice(0, 10);
 }
 
-function sanitizeMeta(meta, depth = 0) {
+function sanitizeMeta(meta, depth = 0, allowedBuildSha = null) {
   if (!meta || typeof meta !== 'object' || Array.isArray(meta) || depth > 2) return undefined;
   const out = {};
   let n = 0;
@@ -74,17 +74,24 @@ function sanitizeMeta(meta, depth = 0) {
     if (SENSITIVE_KEY_RE.test(k)) continue;
     if (typeof v === 'number') { if (Number.isFinite(v)) { out[k] = Math.round(v * 1000) / 1000; n++; } }
     else if (typeof v === 'boolean') { out[k] = v; n++; }
-    else if (typeof v === 'string') { out[k] = redactString(v, 120); n++; }
+    else if (typeof v === 'string') {
+      if (k === 'buildSha' && allowedBuildSha && /^[a-f0-9]{40}$/.test(v) && v === allowedBuildSha) {
+        out[k] = v;
+      } else {
+        out[k] = redactString(v, 120);
+      }
+      n++;
+    }
     else if (v === null) { out[k] = null; n++; }
     else if (v && typeof v === 'object' && !Array.isArray(v)) {
-      const sub = sanitizeMeta(v, depth + 1);
+      const sub = sanitizeMeta(v, depth + 1, allowedBuildSha);
       if (sub && Object.keys(sub).length) { out[k] = sub; n++; }
     }
   }
   return out;
 }
 
-function sanitizeEvent(ev, fallbackSeq) {
+function sanitizeEvent(ev, fallbackSeq, allowedBuildSha = null) {
   if (!ev || typeof ev !== 'object') return null;
   const category = CATEGORIES.has(ev.category) ? ev.category : 'ERROR';
   const name = String(ev.name || '').replace(/[^A-Za-z0-9_:.-]/g, '').slice(0, 64);
@@ -111,7 +118,7 @@ function sanitizeEvent(ev, fallbackSeq) {
       latencyMs: Number.isFinite(ev.http.latencyMs) ? Math.round(ev.http.latencyMs) : null,
       requestId: typeof ev.http.requestId === 'string' ? ev.http.requestId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) : null
     } : undefined,
-    meta: sanitizeMeta(ev.meta),
+    meta: sanitizeMeta(ev.meta, 0, allowedBuildSha),
     source: ev.source === 'SERVER' ? 'SERVER' : 'CLIENT'
   };
 }
@@ -280,9 +287,10 @@ function createTestDiagnostics(options = {}) {
 
   function appendEvents(session, rawEvents) {
     let accepted = 0, duplicates = 0, dropped = 0;
+    const allowedSha = options.getGitCommitSha ? options.getGitCommitSha() : null;
     const seen = new Set(session.events.map(e => e.seq + ':' + e.source));
     for (const raw of rawEvents.slice(0, MAX_BATCH_EVENTS)) {
-      const ev = sanitizeEvent(raw, session.events.length);
+      const ev = sanitizeEvent(raw, session.events.length, allowedSha);
       if (!ev) { dropped++; continue; }
       const key = ev.seq + ':' + ev.source;
       if (seen.has(key)) { duplicates++; continue; }
