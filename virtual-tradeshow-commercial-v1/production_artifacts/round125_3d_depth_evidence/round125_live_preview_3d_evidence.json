@@ -1,0 +1,154 @@
+{
+  "executedAt": "2026-12-30T04:03:02.400Z",
+  "previewGitCommit": "b7b1aaa262fe514e2d0fbce9d284368d969bac82",
+  "productionGitCommitFrozen": "ab7c13f62aee54ab6f55dd4ffae08857db695949",
+  "projectId": "prj-free-3199bd40",
+  "geometryCorrection": {
+    "applied": true,
+    "tiltDeg": 3.783,
+    "supportingLines": 11,
+    "method": "COMBINED_VERTICAL_HORIZONTAL_CONSENSUS",
+    "origW": 4000,
+    "origH": 2250,
+    "cropX": 63,
+    "cropY": 127,
+    "cropW": 3874,
+    "cropH": 1996,
+    "affine2x3": [
+      [
+        0.99782109,
+        0.06597784,
+        -132.86725078
+      ],
+      [
+        -0.06597784,
+        0.99782109,
+        7.4069634
+      ]
+    ]
+  },
+  "spatial3dServer": {
+    "enabled": true,
+    "source": "DEPTH_ANYTHING_V2_SMALL",
+    "modelLabel": "onnx-community/depth-anything-v2-small@4472b736 (Apache-2.0)",
+    "fallbackReason": null,
+    "depthWidth": 1024,
+    "depthHeight": 528,
+    "depthDynamicRange": 0.9271,
+    "depthPercentiles": {
+      "p05": 0.0341,
+      "p10": 0.0767,
+      "p50": 0.4642,
+      "p90": 0.8943,
+      "p95": 0.9612
+    },
+    "optimalDepthScale": 0.1026,
+    "optimalCameraZFactor": 0.9957,
+    "optimalFov": 45,
+    "maxParallaxDeg": 7.5,
+    "horizonTiltCorrectedDeg": 3.783,
+    "latencyMs": 1111,
+    "depthUrl": "/uploads/booth_free_master_prj-free-3199bd40_1798603200249_6f9ce6_depth.png"
+  },
+  "depthV7Isolation": {
+    "unauth": 401,
+    "owner": 200
+  },
+  "viewerCenterState": {
+    "enabled": true,
+    "source": "DEPTH_ANYTHING_V2_SMALL",
+    "depthScale": 0.1026,
+    "cameraZFactor": 0.9957,
+    "orbitYawDeg": 0,
+    "orbitPitchDeg": 0,
+    "horizonTiltCorrectedDeg": 3.783,
+    "depthWidth": 256,
+    "depthHeight": 132
+  },
+  "viewer2dState": {
+    "enabled": false,
+    "source": "DEPTH_ANYTHING_V2_SMALL",
+    "depthScale": 0.1026,
+    "cameraZFactor": 0.9957,
+    "orbitYawDeg": 0,
+    "orbitPitchDeg": 0,
+    "horizonTiltCorrectedDeg": 3.783,
+    "depthWidth": 256,
+    "depthHeight": 132
+  },
+  "parallaxMeanAbsDiff": {
+    "leftVsCenter": 33.133,
+    "rightVsCenter": 32.572,
+    "leftVsRight": 45.333
+  },
+  "nonBlackRatios": {
+    "center": 0.9923,
+    "left": 0.9344,
+    "right": 0.936,
+    "flat2d": 0.9923
+  },
+  "pins3d": {
+    "center": [
+      {
+        "id": "pin-slot-1",
+        "x": 311,
+        "y": 776,
+        "z": 4.88
+      },
+      {
+        "id": "pin-slot-2",
+        "x": 537,
+        "y": 701,
+        "z": 1.62
+      },
+      {
+        "id": "pin-slot-3",
+        "x": 755,
+        "y": 742,
+        "z": -2.95
+      }
+    ],
+    "left": [
+      {
+        "id": "pin-slot-1",
+        "x": 307,
+        "y": 781,
+        "z": 4.88
+      },
+      {
+        "id": "pin-slot-2",
+        "x": 538,
+        "y": 702,
+        "z": 1.62
+      },
+      {
+        "id": "pin-slot-3",
+        "x": 742,
+        "y": 738,
+        "z": -2.95
+      }
+    ],
+    "right": [
+      {
+        "id": "pin-slot-1",
+        "x": 319,
+        "y": 772,
+        "z": 4.88
+      },
+      {
+        "id": "pin-slot-2",
+        "x": 536,
+        "y": 701,
+        "z": 1.62
+      },
+      {
+        "id": "pin-slot-3",
+        "x": 766,
+        "y": 744,
+        "z": -2.95
+      }
+    ],
+    "pin0HorizontalShiftPx": 12
+  },
+  "diagSessionDeleted": "tds_9151224bb5f6153bb2"
+}
