@@ -6486,6 +6486,8 @@
         formData.append('email', currentPendingEmail);
         formData.append('freshBoothVerification', '1');
         formData.append('businessName', bizName);
+        const chkInitPeople = document.getElementById('chkInitialRemovePeople');
+        formData.append('removePeople', chkInitPeople ? String(chkInitPeople.checked) : 'true');
         if (selectedFile) formData.append('photo', selectedFile);
 
         const res = await fetch('/api/free-funnel/email/send-verification', {
@@ -6555,12 +6557,15 @@
     }
 
     async function handleVerifyOtpClick() {
+      const btn = document.getElementById('btn-verify-otp');
+      if (btn && btn.disabled) return;
       const code = getEnteredOtp();
       if (code.length < 6) {
         return showOtpInlineError('Please enter all 6 digits of your confirmation code.');
       }
 
-      const btn = document.getElementById('btn-verify-otp');
+      // Pause background polling while manual verify-code is in flight (prevents simultaneous verify/poll race)
+      if (statusPollInterval) clearInterval(statusPollInterval);
       if (btn) {
         btn.disabled = true;
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> VERIFYING...';
@@ -6580,6 +6585,7 @@
         }
 
         if (!res.ok || !data.verified) {
+          if (currentPendingEmail && currentPollSecret) startVerificationStatusPolling(currentPendingEmail);
           return showOtpInlineError(data.message || 'Invalid or expired confirmation code. Please try again.');
         }
 
@@ -6590,6 +6596,7 @@
           btn.disabled = false;
           btn.innerHTML = '<i class="fa-solid fa-check"></i> VERIFY &amp; CREATE MY 3D BOOTH';
         }
+        if (currentPendingEmail && currentPollSecret) startVerificationStatusPolling(currentPendingEmail);
         showOtpInlineError('Network error verifying code. Please check your connection.');
       }
     }
@@ -19411,6 +19418,7 @@ window.publicOpenProduct3dViewerFromCatalog = function(encoded) {
         canvas.addEventListener('pointermove', this._r114PointerMoveHandler);
         canvas.addEventListener('pointerup', this._r114PointerEndHandler);
         canvas.addEventListener('pointercancel', this._r114PointerEndHandler);
+        canvas.addEventListener('lostpointercapture', this._r114PointerEndHandler);
 
         // Round 123 V4: Dedicated two-touch pinch zoom handler for mobile & trusted CDP touch events
         let touchPinchStartDist = null;

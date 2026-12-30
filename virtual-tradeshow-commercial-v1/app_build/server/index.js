@@ -3762,111 +3762,136 @@ async function finalizeFreeFunnelBoothForVerifiedEmail({
   };
 }
 
+// Single-flight map so simultaneous verify-code + poll-status NEVER double-promote or race into a 409!
+const autoPromoteInFlightMap = new Map();
+
 // Auto-promotion helper for zero re-upload Free Booth pipeline (unified with verified session, V7 provenance & auto-mastering)
 async function autoPromoteVerifiedBooth(result, clientIp, req = null, res = null) {
   if (!result || !result.verified || !result.cryptographicProof) return result;
+  const inflightKey = String(result.verificationToken || db.normalizeEmail(result.email || ''));
+  if (inflightKey && autoPromoteInFlightMap.has(inflightKey)) {
+    try {
+      const shared = await autoPromoteInFlightMap.get(inflightKey);
+      if (shared) {
+        for (const k of ['project', 'projectId', 'previewUrl', 'originalUrl', 'customerToken', 'accountId', 'freeBoothQualityReport', 'assetReadiness']) {
+          if (shared[k] !== undefined) result[k] = shared[k];
+        }
+      }
+      return result;
+    } catch (e) {}
+  }
+  const runPromote = async () => {
+    if (result.projectId) {
+      const existingProject = (db.read().projects || []).find(p => p.id === result.projectId);
+      if (existingProject) {
+        try {
+          const finalized = await finalizeFreeFunnelBoothForVerifiedEmail({
+            req,
+            res,
+            project: existingProject,
+            photoPath: null,
+            photoUrl: existingProject.sourceAsset?.originalUrl || existingProject.photoUrl,
+            email: result.email,
+            businessName: existingProject.businessName || result.businessName || 'Virtual Booth Exhibitor',
+            hasCryptographicEmailProof: true,
+            skipAutoMastering: true
+          });
+          result.project = finalized.updatedProject;
+          result.projectId = finalized.updatedProject.id;
+          result.previewUrl = finalized.assetReadiness.activeUrl;
+          result.originalUrl = finalized.assetReadiness.originalUrl;
+          result.customerToken = finalized.customerSessionInfo?.token || null;
+          result.accountId = finalized.customerSessionInfo?.accountId || null;
+          result.freeBoothQualityReport = finalized.updatedProject.freeBoothQualityReport || null;
+          result.assetReadiness = finalized.assetReadiness;
+        } catch (e) {
+          console.warn('[AUTO-PROMOTE EXISTING ATTACH WARN]', e.message);
+        }
+        return result;
+      }
+    }
 
-  if (result.projectId) {
-    const existingProject = (db.read().projects || []).find(p => p.id === result.projectId);
-    if (existingProject) {
+    if (result.tempPhotoPath && fs.existsSync(result.tempPhotoPath)) {
       try {
+        const fileBuf = fs.readFileSync(result.tempPhotoPath);
+        const photoSha256 = crypto.createHash('sha256').update(fileBuf).digest('hex');
+        const photoUrl = `/uploads/${path.basename(result.tempPhotoPath)}`;
+
+        const project = await db.createFreePreviewProject({
+          businessName: result.businessName || 'Virtual Booth Exhibitor',
+          email: result.email,
+          photoUrl,
+          ip: clientIp,
+          verificationToken: result.verificationToken,
+          photoSha256,
+          originalFilename: result.originalFilename,
+          bypass: false
+        });
+
+        // Tier 0 R2 Backup
+        try {
+          const { BackupManager } = require('./offsite_backup/backup_manager');
+          const bm = new BackupManager();
+          const r2Res = await bm.backupTier0Original(project.id, `src_master_${Date.now()}`, result.tempPhotoPath, {
+            'x-3dna-project-id': project.id,
+            'x-3dna-business': result.businessName || ''
+          });
+          if (r2Res && r2Res.status === 'VERIFIED') {
+            project.sourceAsset.r2Key = r2Res.key;
+          }
+        } catch (r2Err) {
+          console.warn('[R2 TIER0 PROMOTION WARN]', r2Err.message);
+        }
+
         const finalized = await finalizeFreeFunnelBoothForVerifiedEmail({
           req,
           res,
-          project: existingProject,
-          photoPath: null,
-          photoUrl: existingProject.sourceAsset?.originalUrl || existingProject.photoUrl,
+          project,
+          photoPath: result.tempPhotoPath,
+          photoUrl,
           email: result.email,
-          businessName: existingProject.businessName || result.businessName || 'Virtual Booth Exhibitor',
+          businessName: result.businessName || 'Virtual Booth Exhibitor',
           hasCryptographicEmailProof: true,
-          skipAutoMastering: true
+          removePeople: result.removePeople !== false,
+          enableSuperResolution: true,
+          applyGeometry: true,
+          skipAutoMastering: false
         });
+
+        // Update verification entry with project reference
+        await db.mutate(d => {
+          const entry = (d.emailVerifications || []).find(v => v.normalizedEmail === db.normalizeEmail(result.email) && v.status === 'VERIFIED');
+          if (entry) {
+            entry.projectId = finalized.updatedProject.id;
+          }
+        });
+
         result.project = finalized.updatedProject;
         result.projectId = finalized.updatedProject.id;
         result.previewUrl = finalized.assetReadiness.activeUrl;
         result.originalUrl = finalized.assetReadiness.originalUrl;
         result.customerToken = finalized.customerSessionInfo?.token || null;
         result.accountId = finalized.customerSessionInfo?.accountId || null;
-        result.freeBoothQualityReport = finalized.updatedProject.freeBoothQualityReport || null;
+        result.freeBoothQualityReport = finalized.freeBoothQualityReport;
         result.assetReadiness = finalized.assetReadiness;
-      } catch (e) {
-        console.warn('[AUTO-PROMOTE EXISTING ATTACH WARN]', e.message);
-      }
-      return result;
-    }
-  }
-
-  if (result.tempPhotoPath && fs.existsSync(result.tempPhotoPath)) {
-    try {
-      const fileBuf = fs.readFileSync(result.tempPhotoPath);
-      const photoSha256 = crypto.createHash('sha256').update(fileBuf).digest('hex');
-      const photoUrl = `/uploads/${path.basename(result.tempPhotoPath)}`;
-
-      const project = await db.createFreePreviewProject({
-        businessName: result.businessName || 'Virtual Booth Exhibitor',
-        email: result.email,
-        photoUrl,
-        ip: clientIp,
-        verificationToken: result.verificationToken,
-        photoSha256,
-        originalFilename: result.originalFilename,
-        bypass: false
-      });
-
-      // Tier 0 R2 Backup
-      try {
-        const { BackupManager } = require('./offsite_backup/backup_manager');
-        const bm = new BackupManager();
-        const r2Res = await bm.backupTier0Original(project.id, `src_master_${Date.now()}`, result.tempPhotoPath, {
-          'x-3dna-project-id': project.id,
-          'x-3dna-business': result.businessName || ''
-        });
-        if (r2Res && r2Res.status === 'VERIFIED') {
-          project.sourceAsset.r2Key = r2Res.key;
+      } catch (createErr) {
+        console.warn('[AUTO-PROMOTE BOOTH WARN]', createErr.message);
+        if (createErr.existingProjectId) {
+          result.projectId = createErr.existingProjectId;
         }
-      } catch (r2Err) {
-        console.warn('[R2 TIER0 PROMOTION WARN]', r2Err.message);
-      }
-
-      const finalized = await finalizeFreeFunnelBoothForVerifiedEmail({
-        req,
-        res,
-        project,
-        photoPath: result.tempPhotoPath,
-        photoUrl,
-        email: result.email,
-        businessName: result.businessName || 'Virtual Booth Exhibitor',
-        hasCryptographicEmailProof: true,
-        removePeople: result.removePeople !== false,
-        enableSuperResolution: true,
-        applyGeometry: true,
-        skipAutoMastering: false
-      });
-
-      // Update verification entry with project reference
-      await db.mutate(d => {
-        const entry = (d.emailVerifications || []).find(v => v.normalizedEmail === db.normalizeEmail(result.email) && v.status === 'VERIFIED');
-        if (entry) {
-          entry.projectId = finalized.updatedProject.id;
-        }
-      });
-
-      result.project = finalized.updatedProject;
-      result.projectId = finalized.updatedProject.id;
-      result.previewUrl = finalized.assetReadiness.activeUrl;
-      result.originalUrl = finalized.assetReadiness.originalUrl;
-      result.customerToken = finalized.customerSessionInfo?.token || null;
-      result.accountId = finalized.customerSessionInfo?.accountId || null;
-      result.freeBoothQualityReport = finalized.freeBoothQualityReport;
-      result.assetReadiness = finalized.assetReadiness;
-    } catch (createErr) {
-      console.warn('[AUTO-PROMOTE BOOTH WARN]', createErr.message);
-      if (createErr.existingProjectId) {
-        result.projectId = createErr.existingProjectId;
       }
     }
+    return result;
+  };
+  const p = runPromote();
+  if (inflightKey) autoPromoteInFlightMap.set(inflightKey, p);
+  try {
+    return await p;
+  } finally {
+    if (inflightKey && autoPromoteInFlightMap.get(inflightKey) === p) {
+      autoPromoteInFlightMap.delete(inflightKey);
+    }
   }
-  return result;
 }
 
 // 0b. Send Email Verification Code with Outbound Email Dispatcher (with optional upfront photo ingestion)
