@@ -6619,7 +6619,7 @@
       panX: 0,
       panY: 0,
       fitZ: 110,
-      baseFov: 48,
+      baseFov: 46,
       imgW: 0,
       imgH: 0,
       decodedUrl: null,
@@ -6628,9 +6628,31 @@
       dragStartY: 0,
       dragStartPanX: 0,
       dragStartPanY: 0,
+      dragStartYaw: 0,
+      dragStartPitch: 0,
       pinchStartDist: 0,
       pinchStartZoom: 1.0,
-      listenersBound: false
+      listenersBound: false,
+      // Round 125 — Real Single-Photo 3D Depth-Parallax Engine
+      depthEnabled: true,
+      depthStrength: 1.0,
+      depthScale: 0.22,
+      optimalCameraZFactor: 0.89,
+      maxParallaxDeg: 13.5,
+      depthSource: null,
+      depthW: 0,
+      depthH: 0,
+      depthData: null,
+      depthTex: null,
+      depthMaterial: null,
+      depthLoadToken: 0,
+      orbitYawDeg: 0,
+      orbitPitchDeg: 0,
+      targetYawDeg: 0,
+      targetPitchDeg: 0,
+      autoSway: !(typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches),
+      userInteracted: false,
+      horizonTiltCorrectedDeg: 0
     };
     let currentSelectedProdIdx = 0;
     let isThreeInitialized = false;
@@ -7242,6 +7264,326 @@
       });
     }
 
+    function sampleSpatial3dZAtUV(u, v) {
+      const st = window.__RECTILINEAR_VIEWER_STATE__;
+      if (!st || !st.depthEnabled || !st.depthData || !st.depthW || !st.depthH) return 0.25;
+      const uu = Math.max(0, Math.min(1, Number(u) || 0.5));
+      const vv = Math.max(0, Math.min(1, Number(v) || 0.5));
+      const fx = uu * (st.depthW - 1);
+      const fy = vv * (st.depthH - 1);
+      const x0 = Math.floor(fx), y0 = Math.floor(fy);
+      const x1 = Math.min(st.depthW - 1, x0 + 1), y1 = Math.min(st.depthH - 1, y0 + 1);
+      const tx = fx - x0, ty = fy - y0;
+      const d00 = st.depthData[y0 * st.depthW + x0];
+      const d10 = st.depthData[y0 * st.depthW + x1];
+      const d01 = st.depthData[y1 * st.depthW + x0];
+      const d11 = st.depthData[y1 * st.depthW + x1];
+      const dTop = d00 * (1 - tx) + d10 * tx;
+      const dBot = d01 * (1 - tx) + d11 * tx;
+      const d = dTop * (1 - ty) + dBot * ty;
+      const edgeX = Math.min(1, Math.min(uu, 1 - uu) / 0.035);
+      const edgeY = Math.min(1, Math.min(vv, 1 - vv) / 0.035);
+      const edgeMask = 0.25 + 0.75 * (edgeX * edgeX * (3 - 2 * edgeX)) * (edgeY * edgeY * (3 - 2 * edgeY));
+      const effScale = st.depthScale * st.depthStrength;
+      return (d - 0.45) * effScale * st.planeH * edgeMask + 0.55;
+    }
+
+    function buildEstimatedDepthDataFromImage(img) {
+      const dw = 160, dh = 90;
+      const c = document.createElement('canvas');
+      c.width = dw; c.height = dh;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, dw, dh);
+      const rgba = ctx.getImageData(0, 0, dw, dh).data;
+      const gray = new Float32Array(dw * dh);
+      for (let i = 0; i < dw * dh; i++) {
+        gray[i] = (0.299 * rgba[i * 4] + 0.587 * rgba[i * 4 + 1] + 0.114 * rgba[i * 4 + 2]) / 255;
+      }
+      const data = new Float32Array(dw * dh);
+      for (let y = 0; y < dh; y++) {
+        const yn = y / Math.max(1, dh - 1);
+        const floorRamp = Math.pow(Math.max(0, (yn - 0.18) / 0.82), 1.15);
+        for (let x = 0; x < dw; x++) {
+          const xn = x / Math.max(1, dw - 1);
+          const sideWalls = Math.pow(Math.abs(xn - 0.5) * 2.0, 1.55) * 0.28;
+          const centerRecess = Math.exp(-Math.pow(xn - 0.5, 2) / 0.10) * Math.exp(-Math.pow(yn - 0.42, 2) / 0.09) * 0.28;
+          let gMag = 0;
+          if (x > 0 && x < dw - 1 && y > 0 && y < dh - 1) {
+            const gx = gray[y * dw + x + 1] - gray[y * dw + x - 1];
+            const gy = gray[(y + 1) * dw + x] - gray[(y - 1) * dw + x];
+            gMag = Math.min(1, Math.hypot(gx, gy) * 2.4);
+          }
+          data[y * dw + x] = Math.max(0, Math.min(1, 0.22 + floorRamp * 0.58 + sideWalls - centerRecess + gMag * 0.08));
+        }
+      }
+      // Fast 2-pass box blur to eliminate jitter while keeping broad architectural depth volumes
+      const tmp = new Float32Array(dw * dh);
+      for (let pass = 0; pass < 2; pass++) {
+        const src = pass === 0 ? data : tmp;
+        const dst = pass === 0 ? tmp : data;
+        for (let y = 0; y < dh; y++) {
+          for (let x = 0; x < dw; x++) {
+            let sum = 0, cnt = 0;
+            for (let dy = -2; dy <= 2; dy++) {
+              const yy = y + dy;
+              if (yy < 0 || yy >= dh) continue;
+              for (let dx = -2; dx <= 2; dx++) {
+                const xx = x + dx;
+                if (xx < 0 || xx >= dw) continue;
+                sum += src[yy * dw + xx]; cnt++;
+              }
+            }
+            dst[y * dw + x] = sum / cnt;
+          }
+        }
+      }
+      const bytes = new Uint8Array(dw * dh * 4);
+      for (let i = 0; i < dw * dh; i++) {
+        const v = Math.round(data[i] * 255);
+        bytes[i * 4] = v; bytes[i * 4 + 1] = v; bytes[i * 4 + 2] = v; bytes[i * 4 + 3] = 255;
+      }
+      const tex = new THREE.DataTexture(bytes, dw, dh, THREE.RGBAFormat);
+      tex.flipY = true;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.wrapS = THREE.ClampToEdgeWrapping;
+      tex.wrapT = THREE.ClampToEdgeWrapping;
+      tex.needsUpdate = true;
+      return { tex, data, width: dw, height: dh, source: 'CLIENT_ESTIMATED' };
+    }
+
+    function extractDepthArrayFromImage(img) {
+      const dw = Math.min(256, img.naturalWidth || img.width || 160);
+      const dh = Math.max(16, Math.round(dw * ((img.naturalHeight || 90) / Math.max(1, img.naturalWidth || 160))));
+      const c = document.createElement('canvas');
+      c.width = dw; c.height = dh;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, dw, dh);
+      const rgba = ctx.getImageData(0, 0, dw, dh).data;
+      const data = new Float32Array(dw * dh);
+      for (let i = 0; i < dw * dh; i++) data[i] = rgba[i * 4] / 255;
+      return { data, width: dw, height: dh };
+    }
+
+    function createSpatial3dShaderMaterial(colorTex, depthTex, planeH) {
+      const st = window.__RECTILINEAR_VIEWER_STATE__;
+      return new THREE.ShaderMaterial({
+        uniforms: {
+          uColorMap: { value: colorTex },
+          uDepthMap: { value: depthTex },
+          uDepthScale: { value: st.depthScale * st.depthStrength },
+          uDepthEnabled: { value: st.depthEnabled ? 1.0 : 0.0 },
+          uPlaneH: { value: planeH },
+          uLightDir: { value: new THREE.Vector2(0.0, 0.0) }
+        },
+        vertexShader: `
+          uniform sampler2D uDepthMap;
+          uniform float uDepthScale;
+          uniform float uDepthEnabled;
+          uniform float uPlaneH;
+          varying vec2 vUv;
+          varying float vDepth;
+          void main() {
+            vUv = uv;
+            float d = texture2D(uDepthMap, uv).r;
+            float edgeX = smoothstep(0.0, 0.035, min(uv.x, 1.0 - uv.x));
+            float edgeY = smoothstep(0.0, 0.035, min(uv.y, 1.0 - uv.y));
+            float edgeMask = mix(0.25, 1.0, edgeX * edgeY);
+            vDepth = d;
+            vec3 pos = position;
+            pos.z += (d - 0.45) * uDepthScale * uPlaneH * uDepthEnabled * edgeMask;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D uColorMap;
+          uniform sampler2D uDepthMap;
+          uniform float uDepthEnabled;
+          uniform vec2 uLightDir;
+          varying vec2 vUv;
+          varying float vDepth;
+          void main() {
+            vec4 col = texture2D(uColorMap, vUv);
+            // Subtle tactile 3D relief shading strictly bounded (±4%) so original booth colors remain 100% authentic
+            float dx = texture2D(uDepthMap, vUv + vec2(0.004, 0.0)).r - texture2D(uDepthMap, vUv - vec2(0.004, 0.0)).r;
+            float dy = texture2D(uDepthMap, vUv + vec2(0.0, 0.004)).r - texture2D(uDepthMap, vUv - vec2(0.0, 0.004)).r;
+            float relief = clamp((dx * uLightDir.x + dy * uLightDir.y) * 1.4, -0.045, 0.045) * uDepthEnabled;
+            float depthLift = mix(0.97, 1.025, vDepth) * uDepthEnabled + (1.0 - uDepthEnabled);
+            gl_FragColor = vec4(clamp(col.rgb * depthLift + relief, 0.0, 1.0), 1.0);
+          }
+        `,
+        side: THREE.FrontSide,
+        depthWrite: true,
+        transparent: false
+      });
+    }
+
+    function ensureSpatial3dControls(container) {
+      if (!container) return;
+      let bar = container.querySelector('#spatial3dControlBar');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.id = 'spatial3dControlBar';
+        bar.style.cssText = 'position:absolute; top:12px; left:12px; z-index:26; display:flex; align-items:center; gap:5px; background:rgba(8,14,26,0.86); backdrop-filter:blur(8px); border:1px solid rgba(56,189,248,0.4); border-radius:999px; padding:4px 8px; font-family:"Plus Jakarta Sans",sans-serif; font-size:10.5px; color:#e2e8f0; box-shadow:0 4px 16px rgba(0,0,0,0.45);';
+        bar.innerHTML = `
+          <span id="spatial3dBadge" style="font-weight:800; color:#38bdf8; letter-spacing:0.03em; white-space:nowrap;">3D DEPTH</span>
+          <button type="button" id="btnSpatial3dToggle" style="padding:2px 8px; border-radius:999px; border:1px solid rgba(56,189,248,0.5); background:#0284c7; color:#fff; font-weight:700; font-size:10px; cursor:pointer;">3D ON</button>
+          <button type="button" id="btnSpatial3dStrength" style="padding:2px 7px; border-radius:999px; border:1px solid rgba(255,255,255,0.2); background:rgba(255,255,255,0.08); color:#e2e8f0; font-weight:700; font-size:10px; cursor:pointer;">Normal</button>
+          <button type="button" id="btnSpatial3dReset" title="Reset 3D View" style="padding:2px 6px; border-radius:999px; border:1px solid rgba(255,255,255,0.2); background:rgba(255,255,255,0.06); color:#cbd5e1; font-size:10px; cursor:pointer;"><i class="fa-solid fa-rotate-left"></i></button>
+        `;
+        container.appendChild(bar);
+        bar.querySelector('#btnSpatial3dToggle').onclick = (e) => {
+          e.stopPropagation();
+          window.setSpatial3dEnabled(!window.__RECTILINEAR_VIEWER_STATE__.depthEnabled);
+        };
+        bar.querySelector('#btnSpatial3dStrength').onclick = (e) => {
+          e.stopPropagation();
+          const st = window.__RECTILINEAR_VIEWER_STATE__;
+          const next = st.depthStrength < 0.85 ? 1.0 : (st.depthStrength < 1.25 ? 1.45 : 0.65);
+          window.setSpatial3dStrength(next);
+        };
+        bar.querySelector('#btnSpatial3dReset').onclick = (e) => {
+          e.stopPropagation();
+          window.setSpatial3dCameraOrbit(0, 0);
+          const st = window.__RECTILINEAR_VIEWER_STATE__;
+          st.zoom = 1.0; st.panX = 0; st.panY = 0;
+          updateRectilinearCameraTransform();
+        };
+      }
+      syncSpatial3dControlBar();
+    }
+
+    function syncSpatial3dControlBar() {
+      const st = window.__RECTILINEAR_VIEWER_STATE__;
+      const bar = document.getElementById('spatial3dControlBar');
+      if (!bar || !st) return;
+      const is360 = window.__PHOTO_VIEWER_PROJECTION_MODE__ !== 'RECTILINEAR_WIDE';
+      bar.style.display = is360 ? 'none' : 'flex';
+      const badge = bar.querySelector('#spatial3dBadge');
+      const toggle = bar.querySelector('#btnSpatial3dToggle');
+      const strBtn = bar.querySelector('#btnSpatial3dStrength');
+      if (badge) {
+        const srcTag = st.depthSource === 'DEPTH_ANYTHING_V2_SMALL' ? 'AI' : (st.depthSource ? 'EST' : '…');
+        const tiltTag = Math.abs(st.horizonTiltCorrectedDeg || 0) >= 0.3 ? ` · LVL` : '';
+        badge.textContent = st.depthEnabled ? `3D ${srcTag}${tiltTag}` : '2D FLAT';
+        badge.style.color = st.depthEnabled ? (srcTag === 'AI' ? '#34d399' : '#38bdf8') : '#94a3b8';
+      }
+      if (toggle) {
+        toggle.textContent = st.depthEnabled ? '3D ON' : '2D';
+        toggle.style.background = st.depthEnabled ? '#0284c7' : 'rgba(100,116,139,0.35)';
+      }
+      if (strBtn) {
+        strBtn.textContent = st.depthStrength < 0.85 ? 'Subtle' : (st.depthStrength > 1.25 ? 'Strong' : 'Normal');
+        strBtn.style.display = st.depthEnabled ? 'inline-block' : 'none';
+      }
+    }
+
+    window.setSpatial3dEnabled = function(enabled) {
+      const st = window.__RECTILINEAR_VIEWER_STATE__;
+      st.depthEnabled = Boolean(enabled);
+      st.userInteracted = true;
+      st.autoSway = false;
+      if (!st.depthEnabled) {
+        st.orbitYawDeg = 0; st.orbitPitchDeg = 0;
+        st.targetYawDeg = 0; st.targetPitchDeg = 0;
+      }
+      if (st.depthMaterial && st.depthMaterial.uniforms) {
+        st.depthMaterial.uniforms.uDepthEnabled.value = st.depthEnabled ? 1.0 : 0.0;
+      }
+      syncSpatial3dControlBar();
+      updateRectilinearCameraTransform();
+      if (window.__VSHOW_TEST_DIAG__) {
+        window.__VSHOW_TEST_DIAG__.record('VIEWER', 'SPATIAL_3D_TOGGLED', { meta: { enabled: st.depthEnabled, source: st.depthSource } });
+      }
+    };
+
+    window.setSpatial3dStrength = function(mult) {
+      const st = window.__RECTILINEAR_VIEWER_STATE__;
+      st.depthStrength = Math.max(0.3, Math.min(2.0, Number(mult) || 1.0));
+      if (st.depthMaterial && st.depthMaterial.uniforms) {
+        st.depthMaterial.uniforms.uDepthScale.value = st.depthScale * st.depthStrength;
+      }
+      syncSpatial3dControlBar();
+      updateRectilinearCameraTransform();
+    };
+
+    window.setSpatial3dCameraOrbit = function(yawDeg, pitchDeg) {
+      const st = window.__RECTILINEAR_VIEWER_STATE__;
+      const lim = st.maxParallaxDeg || 13.5;
+      const y = Math.max(-lim, Math.min(lim, Number(yawDeg) || 0));
+      const p = Math.max(-lim * 0.65, Math.min(lim * 0.65, Number(pitchDeg) || 0));
+      st.userInteracted = true;
+      st.autoSway = false;
+      st.orbitYawDeg = y; st.targetYawDeg = y;
+      st.orbitPitchDeg = p; st.targetPitchDeg = p;
+      updateRectilinearCameraTransform();
+    };
+
+    async function applySpatial3dDepthForBooth(img, projectData) {
+      const st = window.__RECTILINEAR_VIEWER_STATE__;
+      if (!st || !photoPlane) return;
+      const tok = (st.depthLoadToken = (st.depthLoadToken || 0) + 1);
+      const activeBg = getActiveBoothBackground(projectData || window.activeProjectData);
+      const s3d = activeBg?.spatial3d || projectData?.freeBoothQualityReport?.spatial3d || null;
+      const geom = activeBg?.geometryCorrection || projectData?.freeBoothQualityReport?.geometryCorrection || null;
+      st.horizonTiltCorrectedDeg = Number(s3d?.horizonTiltCorrectedDeg ?? geom?.tiltDeg ?? 0);
+      if (s3d?.optimalDepthScale) st.depthScale = Number(s3d.optimalDepthScale);
+      if (s3d?.optimalCameraZFactor) st.optimalCameraZFactor = Number(s3d.optimalCameraZFactor);
+      if (s3d?.optimalFov) st.baseFov = Number(s3d.optimalFov);
+      if (s3d?.maxParallaxDeg) st.maxParallaxDeg = Number(s3d.maxParallaxDeg);
+
+      // Apply immediate client-estimated depth so 3D works on Frame 1 even for older booths or slow downloads
+      const est = buildEstimatedDepthDataFromImage(img);
+      const installDepth = (texObj, dataArr, dw, dh, srcLabel) => {
+        if (st.depthLoadToken !== tok) { try { texObj.dispose(); } catch (e) {} return; }
+        if (st.depthTex && st.depthTex !== texObj) { try { st.depthTex.dispose(); } catch (e) {} }
+        st.depthTex = texObj;
+        st.depthData = dataArr;
+        st.depthW = dw;
+        st.depthH = dh;
+        st.depthSource = srcLabel;
+        if (st.depthMaterial && st.depthMaterial.uniforms) {
+          st.depthMaterial.uniforms.uDepthMap.value = texObj;
+          st.depthMaterial.uniforms.uDepthScale.value = st.depthScale * st.depthStrength;
+          st.depthMaterial.uniforms.uDepthEnabled.value = st.depthEnabled ? 1.0 : 0.0;
+          st.depthMaterial.needsUpdate = true;
+        }
+        syncSpatial3dControlBar();
+        updateRectilinearCameraTransform();
+      };
+      installDepth(est.tex, est.data, est.width, est.height, est.source);
+
+      // Upgrade seamlessly to server AI Depth Anything V2 Small PNG (authenticated V7 asset!) if available
+      const depthUrl = activeBg?.depthMapUrl || s3d?.depthUrl || null;
+      if (depthUrl) {
+        try {
+          const dImg = await loadBoothImageElement(depthUrl, { projectId: projectData?.id || window.activeProjectId || null, projectData });
+          if (st.depthLoadToken !== tok) {
+            if (dImg?.__vshowMeta?.blobUrl) { try { URL.revokeObjectURL(dImg.__vshowMeta.blobUrl); } catch (e) {} }
+            return;
+          }
+          const dTex = new THREE.Texture(dImg);
+          dTex.flipY = true;
+          dTex.minFilter = THREE.LinearFilter;
+          dTex.magFilter = THREE.LinearFilter;
+          dTex.wrapS = THREE.ClampToEdgeWrapping;
+          dTex.wrapT = THREE.ClampToEdgeWrapping;
+          dTex.encoding = THREE.LinearEncoding;
+          dTex.needsUpdate = true;
+          const sampled = extractDepthArrayFromImage(dImg);
+          installDepth(dTex, sampled.data, sampled.width, sampled.height, s3d?.source || 'DEPTH_ANYTHING_V2_SMALL');
+          if (window.__VSHOW_TEST_DIAG__) {
+            window.__VSHOW_TEST_DIAG__.record('VIEWER', 'SPATIAL_3D_DEPTH_LOADED', {
+              severity: 'INFO', result: 'OK', projectId: projectData?.id || window.activeProjectId || null,
+              meta: { source: s3d?.source || 'DEPTH_ANYTHING_V2_SMALL', depthW: sampled.width, depthH: sampled.height, depthScale: st.depthScale, cameraZFactor: st.optimalCameraZFactor }
+            });
+          }
+        } catch (e) {
+          // Keep clean client-estimated 3D depth fallback honestly labeled
+        }
+      }
+    }
+
     function updateRectilinearCameraTransform() {
       if (!camera || !renderer || window.__PHOTO_VIEWER_PROJECTION_MODE__ !== 'RECTILINEAR_WIDE') return;
       const st = window.__RECTILINEAR_VIEWER_STATE__;
@@ -7263,8 +7605,9 @@
       const tanHalfV = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
       const distForH = (st.planeH * 0.5) / tanHalfV;
       const distForW = (st.planeW * 0.5) / (tanHalfV * vpAspect);
-      // Fit entire wide booth cleanly inside viewport with zero stretching and zero cropping
-      st.fitZ = Math.max(distForH, distForW);
+      const rawFitZ = Math.max(distForH, distForW);
+      // Apply optimal 3D camera distance factor when 3D depth is enabled (immersive closeness with zero black border gaps!)
+      st.fitZ = st.depthEnabled ? (rawFitZ * (st.optimalCameraZFactor || 0.89)) : rawFitZ;
 
       st.zoom = Math.max(st.minZoom, Math.min(st.maxZoom, st.zoom));
       const curZ = st.fitZ / st.zoom;
@@ -7276,9 +7619,19 @@
       st.panX = Math.max(-maxPanX, Math.min(maxPanX, st.panX));
       st.panY = Math.max(-maxPanY, Math.min(maxPanY, st.panY));
 
-      camera.position.set(st.panX, st.panY, curZ);
+      // Spherical 3D camera orbit around (panX, panY, 0) for genuine foreground/midground/background parallax!
+      const yawRad = st.depthEnabled ? THREE.MathUtils.degToRad(st.orbitYawDeg || 0) : 0;
+      const pitchRad = st.depthEnabled ? THREE.MathUtils.degToRad(st.orbitPitchDeg || 0) : 0;
+      const camX = st.panX + Math.sin(yawRad) * Math.cos(pitchRad) * curZ;
+      const camY = st.panY + Math.sin(pitchRad) * curZ;
+      const camZ = Math.cos(yawRad) * Math.cos(pitchRad) * curZ;
+
+      camera.position.set(camX, camY, camZ);
       camera.lookAt(st.panX, st.panY, 0);
       camera.updateMatrixWorld(true);
+      if (st.depthMaterial && st.depthMaterial.uniforms) {
+        st.depthMaterial.uniforms.uLightDir.value.set(Math.sin(yawRad) * 2.2, Math.sin(pitchRad) * 2.2);
+      }
       if (controls) {
         controls.enabled = false;
       }
@@ -7292,6 +7645,7 @@
       if (container) container.classList.toggle('compact-pins-mode', isCompactPins);
 
       window.__FREE_BOOTH_VIEWER_STATE__ = {
+        ...(window.__FREE_BOOTH_VIEWER_STATE__ || {}),
         projectionMode: 'RECTILINEAR_WIDE',
         decodedUrl: st.decodedUrl,
         decodedWidth: st.imgW,
@@ -7312,7 +7666,18 @@
         pinsHidden: isPinsHidden,
         compactPinsMode: isCompactPins,
         maxTextureSize: renderer ? renderer.capabilities.maxTextureSize : null,
-        pixelRatio: renderer ? renderer.getPixelRatio() : 1
+        pixelRatio: renderer ? renderer.getPixelRatio() : 1,
+        spatial3d: {
+          enabled: Boolean(st.depthEnabled),
+          source: st.depthSource,
+          depthScale: Number((st.depthScale * st.depthStrength).toFixed(4)),
+          cameraZFactor: st.optimalCameraZFactor,
+          orbitYawDeg: Number((st.orbitYawDeg || 0).toFixed(2)),
+          orbitPitchDeg: Number((st.orbitPitchDeg || 0).toFixed(2)),
+          horizonTiltCorrectedDeg: Number((st.horizonTiltCorrectedDeg || 0).toFixed(3)),
+          depthWidth: st.depthW,
+          depthHeight: st.depthH
+        }
       };
       if (typeof updateFovButtonLabel === 'function') updateFovButtonLabel();
       if (typeof recalculatePinpointPositions === 'function' && window.activeProjectData) {
@@ -7332,26 +7697,50 @@
         if (window.PIN_EDIT_MODE || window.PIN_AUTHORING_STATE === 'PLACING_NEW_PIN' || isDraggingPin) return;
         if (e.pointerType === 'mouse' && e.button !== 0) return;
         st.isDragging = true;
+        st.userInteracted = true;
+        st.autoSway = false;
         st.dragStartX = e.clientX;
         st.dragStartY = e.clientY;
         st.dragStartPanX = st.panX;
         st.dragStartPanY = st.panY;
+        st.dragStartYaw = st.orbitYawDeg || 0;
+        st.dragStartPitch = st.orbitPitchDeg || 0;
         try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
       });
 
       canvas.addEventListener('pointermove', (e) => {
-        if (window.__PHOTO_VIEWER_PROJECTION_MODE__ !== 'RECTILINEAR_WIDE' || !st.isDragging) return;
+        if (window.__PHOTO_VIEWER_PROJECTION_MODE__ !== 'RECTILINEAR_WIDE') return;
         const rect = container.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
-        const tanHalfV = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
-        const curZ = st.fitZ / st.zoom;
-        const visH = 2 * curZ * tanHalfV;
-        const visW = visH * (rect.width / rect.height);
-        const dx = ((e.clientX - st.dragStartX) / rect.width) * visW;
-        const dy = ((e.clientY - st.dragStartY) / rect.height) * visH;
-        st.panX = st.dragStartPanX - dx;
-        st.panY = st.dragStartPanY + dy;
-        updateRectilinearCameraTransform();
+        if (st.isDragging) {
+          if (st.depthEnabled && st.zoom <= 1.08) {
+            // Genuine 3D camera orbit when viewing full booth
+            const lim = st.maxParallaxDeg || 13.5;
+            const dxNorm = (e.clientX - st.dragStartX) / rect.width;
+            const dyNorm = (e.clientY - st.dragStartY) / rect.height;
+            st.targetYawDeg = Math.max(-lim, Math.min(lim, st.dragStartYaw - dxNorm * lim * 2.2));
+            st.targetPitchDeg = Math.max(-lim * 0.65, Math.min(lim * 0.65, st.dragStartPitch + dyNorm * lim * 1.6));
+          } else {
+            // Pan when zoomed in (keeps subtle 3D tilt intact)
+            const tanHalfV = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+            const curZ = st.fitZ / st.zoom;
+            const visH = 2 * curZ * tanHalfV;
+            const visW = visH * (rect.width / rect.height);
+            const dx = ((e.clientX - st.dragStartX) / rect.width) * visW;
+            const dy = ((e.clientY - st.dragStartY) / rect.height) * visH;
+            st.panX = st.dragStartPanX - dx;
+            st.panY = st.dragStartPanY + dy;
+          }
+          updateRectilinearCameraTransform();
+        } else if (st.depthEnabled && e.pointerType === 'mouse' && !window.PIN_EDIT_MODE) {
+          // Subtle live desktop cursor parallax for immediate tactile 3D feel
+          const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1;
+          const lim = Math.min(6.0, (st.maxParallaxDeg || 13.5) * 0.45);
+          st.autoSway = false;
+          st.targetYawDeg = -nx * lim;
+          st.targetPitchDeg = ny * lim * 0.6;
+        }
       });
 
       const endDrag = () => { st.isDragging = false; };
@@ -7624,16 +8013,35 @@
         }
 
         if (!photoPlane) {
-          const planeGeo = new THREE.PlaneGeometry(st.planeW, st.planeH, 1, 1);
-          photoPlane = new THREE.Mesh(planeGeo, photoMaterial);
+          const segX = window.innerWidth <= 768 ? 96 : 160;
+          const segY = window.innerWidth <= 768 ? 54 : 90;
+          const planeGeo = new THREE.PlaneGeometry(st.planeW, st.planeH, segX, segY);
+          const initDepth = st.depthTex || buildEstimatedDepthDataFromImage(img).tex;
+          // Three.js r128 ShaderMaterial expects raw sRGB bytes (LinearEncoding) so original colors match 100%
+          tex.encoding = THREE.LinearEncoding;
+          const sMat = createSpatial3dShaderMaterial(tex, initDepth, st.planeH);
+          st.depthMaterial = sMat;
+          photoPlane = new THREE.Mesh(planeGeo, sMat);
           photoPlane.position.set(0, 0, 0);
           scene.add(photoPlane);
         } else {
+          const segX = window.innerWidth <= 768 ? 96 : 160;
+          const segY = window.innerWidth <= 768 ? 54 : 90;
           const oldGeo = photoPlane.geometry;
-          photoPlane.geometry = new THREE.PlaneGeometry(st.planeW, st.planeH, 1, 1);
+          photoPlane.geometry = new THREE.PlaneGeometry(st.planeW, st.planeH, segX, segY);
           if (oldGeo) oldGeo.dispose();
+          tex.encoding = THREE.LinearEncoding;
+          const initDepth = st.depthTex || buildEstimatedDepthDataFromImage(img).tex;
+          const sMat = createSpatial3dShaderMaterial(tex, initDepth, st.planeH);
+          if (st.depthMaterial && st.depthMaterial !== sMat && typeof st.depthMaterial.dispose === 'function') {
+            try { st.depthMaterial.dispose(); } catch (e) {}
+          }
+          st.depthMaterial = sMat;
+          photoPlane.material = sMat;
           photoPlane.visible = true;
         }
+        ensureSpatial3dControls(container);
+        applySpatial3dDepthForBooth(img, projectData);
 
         updateRectilinearCameraTransform();
       }
@@ -8190,7 +8598,7 @@
         spot.v = v;
 
         if (isRectilinear) {
-          spot.worldPos = new THREE.Vector3((u - 0.5) * st.planeW, (0.5 - v) * st.planeH, 0.25);
+          spot.worldPos = new THREE.Vector3((u - 0.5) * st.planeW, (0.5 - v) * st.planeH, sampleSpatial3dZAtUV(u, v));
         } else {
           const phi = (1 - v) * Math.PI;
           const theta = (0.5 - 2 * u) * Math.PI;
@@ -9751,7 +10159,7 @@
         if (isRectilinear) {
           const u = typeof spot.u === 'number' ? spot.u : (typeof spot.pinData?.u === 'number' ? spot.pinData.u : 0.5);
           const v = typeof spot.v === 'number' ? spot.v : (typeof spot.pinData?.v === 'number' ? spot.pinData.v : 0.5);
-          wp = new THREE.Vector3((u - 0.5) * st.planeW, (0.5 - v) * st.planeH, 0.25);
+          wp = new THREE.Vector3((u - 0.5) * st.planeW, (0.5 - v) * st.planeH, sampleSpatial3dZAtUV(u, v));
           spot.worldPos = wp;
         } else if (!(wp instanceof THREE.Vector3)) {
           if (wp && typeof wp.x === 'number') {
@@ -13173,6 +13581,22 @@
       window.studioAnimateId = requestAnimationFrame(studioAnimate);
       if (controls && controls.enabled && window.__PHOTO_VIEWER_PROJECTION_MODE__ !== 'RECTILINEAR_WIDE') {
         controls.update();
+      } else if (window.__PHOTO_VIEWER_PROJECTION_MODE__ === 'RECTILINEAR_WIDE') {
+        const st = window.__RECTILINEAR_VIEWER_STATE__;
+        if (st && st.depthEnabled && !st.isDragging) {
+          if (st.autoSway && !st.userInteracted) {
+            const tSec = (time || performance.now()) * 0.00055;
+            st.targetYawDeg = Math.sin(tSec) * 4.8;
+            st.targetPitchDeg = Math.cos(tSec * 0.72) * 2.1;
+          }
+          const dy = (st.targetYawDeg || 0) - (st.orbitYawDeg || 0);
+          const dp = (st.targetPitchDeg || 0) - (st.orbitPitchDeg || 0);
+          if (Math.abs(dy) > 0.015 || Math.abs(dp) > 0.015) {
+            st.orbitYawDeg = (st.orbitYawDeg || 0) + dy * 0.085;
+            st.orbitPitchDeg = (st.orbitPitchDeg || 0) + dp * 0.085;
+            updateRectilinearCameraTransform();
+          }
+        }
       }
       updateHotspots();
       drawRadar();

@@ -82,6 +82,16 @@ LOCAL_ONNX_MODELS = {
         "sha256": "1940a93ee08283a0a7286183186357b1688fe9fa8ede74604b424586aaddf112",
         "min_bytes": 2_000_000,
     },
+    "depth_anything_v2_small": {
+        "repo": "onnx-community/depth-anything-v2-small",
+        "revision": "4472b7362082ad9968fee890ca0f1e5aca36b93d",
+        "license": "Apache-2.0",
+        "filename": "depth_anything_v2_small.onnx",
+        "label": "onnx-community/depth-anything-v2-small@4472b736 (Apache-2.0)",
+        "url": "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx",
+        "sha256": "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c",
+        "min_bytes": 80_000_000,
+    },
 }
 
 # Exact 1-indexed 80-class COCO mapping for ONNX Model Zoo MaskRCNN-10
@@ -423,92 +433,111 @@ def mode_refine_mask(args):
 
 def detect_conservative_tilt_deg(bgr: np.ndarray):
     """
-    Detect subtle camera roll/horizon tilt from dominant near-vertical architectural booth lines.
-    Returns (angle_deg_to_correct, supporting_lines). Conservative clamp: 0.35° .. 3.5°.
+    Detect camera roll/horizon tilt using combined consensus of:
+      1) near-vertical architectural booth lines in central 60% band (columns, wall seams)
+      2) near-horizontal architectural lines across full booth band (fascia, ceiling beam, floor edge)
+    Conservative clamp: 0.30° .. 8.0° with tight MAD consensus (zero black corners via exact inscribed crop).
+    Returns (angle_deg_to_correct, supporting_lines).
     """
     h, w = bgr.shape[:2]
-    scale = min(1.0, 1200.0 / max(h, w))
+    scale = min(1.0, 1280.0 / max(h, w))
     small = cv2.resize(bgr, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA) if scale < 1.0 else bgr
     sh, sw = small.shape[:2]
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     blur = cv2.GaussianBlur(gray, (3, 3), 0)
-    edges = cv2.Canny(blur, 55, 150)
+    edges = cv2.Canny(blur, 50, 145)
 
-    min_len = max(45, int(round(sh * 0.14)))
-    lines = cv2.HoughLinesP(edges, 1, math.pi / 360.0, threshold=65, minLineLength=min_len, maxLineGap=16)
+    min_len_v = max(40, int(round(sh * 0.13)))
+    min_len_h = max(60, int(round(sw * 0.16)))
+    lines = cv2.HoughLinesP(edges, 1, math.pi / 360.0, threshold=60, minLineLength=min_len_v, maxLineGap=16)
     if lines is None:
         return 0.0, 0
 
     angles = []
     weights = []
-    # Sample central 54% horizontal band (0.23*W .. 0.77*W) so wide-angle edge keystone convergence is never mistaken for roll tilt
-    cx_min = sw * 0.23
-    cx_max = sw * 0.77
+    cx_min = sw * 0.20
+    cx_max = sw * 0.80
+    v_count = 0
+    h_count = 0
     for line in lines.reshape(-1, 4):
         x1, y1, x2, y2 = int(line[0]), int(line[1]), int(line[2]), int(line[3])
         mid_x = 0.5 * (x1 + x2)
-        if mid_x < cx_min or mid_x > cx_max:
-            continue
         dx = float(x2 - x1)
         dy = float(y2 - y1)
         length = math.hypot(dx, dy)
-        if length < min_len:
-            continue
-        # Vertical lines: |dy| >> |dx|
-        if abs(dy) > abs(dx) * 6.0:
-            # Make dy positive (downward)
+        # Vertical architectural lines inside central band
+        # OpenCV y-down getRotationMatrix2D(+theta): x' = x cos t + y sin t -> x' = 0 iff theta = atan2(-dx, dy)
+        if cx_min <= mid_x <= cx_max and length >= min_len_v and abs(dy) > abs(dx) * 4.5:
             if dy < 0:
                 dx, dy = -dx, -dy
-            tilt = math.degrees(math.atan2(dx, dy))  # positive => top leans left / vertical tilted CW
-            if abs(tilt) <= 4.0:
+            tilt = math.degrees(math.atan2(-dx, dy))
+            if abs(tilt) <= 9.0:
                 angles.append(tilt)
-                weights.append(length)
+                weights.append(length * 1.25)
+                v_count += 1
+        # Horizontal architectural lines (beam/signage/countertop/floor)
+        elif length >= min_len_h and abs(dx) > abs(dy) * 4.5:
+            if dx < 0:
+                dx, dy = -dx, -dy
+            # Line rising left->right has dy < 0 (CCW tilt); rotate CW (-angle) => correction = +atan2(-dy, dx)
+            tilt = math.degrees(math.atan2(-dy, dx))
+            # Check angle sign consistency with vertical: rotating image by +tilt CCW turns +dx,+dy vector by -tilt in screen coords (y-down)
+            # In OpenCV y-down, getRotationMatrix2D(+a) maps (1,0) -> (cos a, -sin a), so horizontal tilted down-right (dy>0) needs +a CCW!
+            tilt_cv = math.degrees(math.atan2(dy, dx))
+            if abs(tilt_cv) <= 9.0:
+                angles.append(tilt_cv)
+                weights.append(length * 1.0)
+                h_count += 1
 
-    if len(angles) < 6:
+    if len(angles) < 5:
         return 0.0, len(angles)
 
     arr = np.array(angles, dtype=np.float64)
     w_arr = np.array(weights, dtype=np.float64)
-    med = float(np.median(arr))
+    # Weighted median estimate
+    order = np.argsort(arr)
+    arr_s, w_s = arr[order], w_arr[order]
+    cum_w = np.cumsum(w_s)
+    med = float(arr_s[np.searchsorted(cum_w, cum_w[-1] * 0.5)])
     mad = float(np.median(np.abs(arr - med)))
-    # Require tight central architectural consensus (MAD <= 0.85°)
-    if mad > 0.85:
+    # Require strong architectural consensus (MAD <= 1.2°)
+    if mad > 1.2:
         return 0.0, len(angles)
 
-    inliers = np.abs(arr - med) <= max(0.6, mad * 2.0)
-    if int(np.sum(inliers)) < 5:
-        return 0.0, int(np.sum(inliers))
+    inliers = np.abs(arr - med) <= max(0.65, mad * 2.1)
+    n_inliers = int(np.sum(inliers))
+    if n_inliers < 4:
+        return 0.0, n_inliers
 
     weighted_tilt = float(np.sum(arr[inliers] * w_arr[inliers]) / np.sum(w_arr[inliers]))
-    if abs(weighted_tilt) < 0.45 or abs(weighted_tilt) > 3.5:
-        return 0.0, int(np.sum(inliers))
+    if abs(weighted_tilt) < 0.30 or abs(weighted_tilt) > 8.0:
+        return 0.0, n_inliers
 
-    return round(weighted_tilt, 3), int(np.sum(inliers))
+    return round(weighted_tilt, 3), n_inliers
 
 
 def largest_rotated_rect(w: int, h: int, angle_rad: float):
-    """Exact inscribed axis-aligned rectangle inside a rotated w x h image (zero black corners)."""
-    quadrant = int(math.floor(angle_rad / (math.pi / 2.0))) & 3
-    sign_alpha = angle_rad if ((quadrant & 1) == 0) else math.pi - angle_rad
-    alpha = (sign_alpha % math.pi + math.pi) % math.pi
-    bb_w = w * math.cos(alpha) + h * math.sin(alpha)
-    bb_h = w * math.sin(alpha) + h * math.cos(alpha)
-    gamma = math.atan2(bb_w, bb_w) if w < h else math.atan2(bb_w, bb_w)
-    delta = math.pi - alpha - gamma
-    length = h if w < h else w
-    d = length * math.cos(alpha)
-    a = d * math.sin(alpha) / max(1e-9, math.sin(delta))
-    y = a * math.cos(gamma)
-    x = y * math.tan(gamma)
-    rw = max(16, int(math.floor(bb_w - 2 * x)))
-    rh = max(16, int(math.floor(bb_h - 2 * y)))
-    # Safe bound inside original frame
-    cos_a = abs(math.cos(angle_rad))
-    sin_a = abs(math.sin(angle_rad))
-    # Conservative exact interior bound for small angles
-    crop_w = int(math.floor(w - h * sin_a - 2))
-    crop_h = int(math.floor(h - w * sin_a - 2))
-    return max(16, min(w, crop_w)), max(16, min(h, crop_h))
+    """Exact largest inscribed axis-aligned rectangle inside a rotated w x h image (zero black corners)."""
+    a = abs(angle_rad) % math.pi
+    if a > math.pi / 2.0:
+        a = math.pi - a
+    if a < 1e-6:
+        return int(w), int(h)
+    sin_a = math.sin(a)
+    cos_a = math.cos(a)
+    width_is_longer = w >= h
+    side_long, side_short = (float(w), float(h)) if width_is_longer else (float(h), float(w))
+    if side_short <= 2.0 * sin_a * cos_a * side_long or abs(sin_a - cos_a) < 1e-6:
+        x = 0.5 * side_short
+        wr, hr = (x / sin_a, x / cos_a) if width_is_longer else (x / cos_a, x / sin_a)
+    else:
+        cos_2a = cos_a * cos_a - sin_a * sin_a
+        wr = (w * cos_a - h * sin_a) / cos_2a
+        hr = (h * cos_a - w * sin_a) / cos_2a
+    # Extra 2px safety margin so interpolation never touches a border pixel
+    crop_w = max(16, min(w, int(math.floor(wr)) - 2))
+    crop_h = max(16, min(h, int(math.floor(hr)) - 2))
+    return crop_w, crop_h
 
 
 def apply_geometry_straighten(bgr: np.ndarray, enabled: bool = True):
@@ -517,6 +546,7 @@ def apply_geometry_straighten(bgr: np.ndarray, enabled: bool = True):
         "applied": False,
         "tiltDeg": 0.0,
         "supportingLines": 0,
+        "method": "COMBINED_VERTICAL_HORIZONTAL_CONSENSUS",
         "origW": int(w),
         "origH": int(h),
         "cropX": 0,
@@ -529,18 +559,18 @@ def apply_geometry_straighten(bgr: np.ndarray, enabled: bool = True):
         return bgr, identity_transform
 
     tilt_deg, line_count = detect_conservative_tilt_deg(bgr)
-    if abs(tilt_deg) < 0.35:
+    if abs(tilt_deg) < 0.30:
         identity_transform["supportingLines"] = int(line_count)
         return bgr, identity_transform
 
-    # Rotate by +tilt_deg (in OpenCV positive angle rotates CCW; vertical tilted CW needs CCW rotation)
+    # Rotate by +tilt_deg (in OpenCV positive angle rotates CCW)
     center = (w / 2.0, h / 2.0)
     rot_mat = cv2.getRotationMatrix2D(center, tilt_deg, 1.0)
     rotated = cv2.warpAffine(bgr, rot_mat, (w, h), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT_101)
 
     crop_w, crop_h = largest_rotated_rect(w, h, abs(math.radians(tilt_deg)))
-    # Never crop more than 6% of either dimension
-    if crop_w < int(w * 0.94) or crop_h < int(h * 0.94):
+    # Allow safe interior crop up to 18% (handles up to ~8° tilts cleanly with zero black corners)
+    if crop_w < int(w * 0.82) or crop_h < int(h * 0.82):
         identity_transform["supportingLines"] = int(line_count)
         return bgr, identity_transform
 
@@ -557,6 +587,7 @@ def apply_geometry_straighten(bgr: np.ndarray, enabled: bool = True):
         "applied": True,
         "tiltDeg": float(tilt_deg),
         "supportingLines": int(line_count),
+        "method": "COMBINED_VERTICAL_HORIZONTAL_CONSENSUS",
         "origW": int(w),
         "origH": int(h),
         "cropX": int(cx),
@@ -566,6 +597,197 @@ def apply_geometry_straighten(bgr: np.ndarray, enabled: bool = True):
         "affine2x3": [[round(float(v), 8) for v in row] for row in m.tolist()],
     }
     return cropped, transform
+
+
+def _guided_filter_gray(guide_01: np.ndarray, src_01: np.ndarray, radius: int = 10, eps: float = 1.5e-3) -> np.ndarray:
+    """Fast O(N) edge-preserving guided filter (He et al.) using OpenCV boxFilter."""
+    ksize = (2 * radius + 1, 2 * radius + 1)
+    mean_i = cv2.boxFilter(guide_01, cv2.CV_32F, ksize)
+    mean_p = cv2.boxFilter(src_01, cv2.CV_32F, ksize)
+    mean_ip = cv2.boxFilter(guide_01 * src_01, cv2.CV_32F, ksize)
+    cov_ip = mean_ip - mean_i * mean_p
+    mean_ii = cv2.boxFilter(guide_01 * guide_01, cv2.CV_32F, ksize)
+    var_i = mean_ii - mean_i * mean_i
+    a = cov_ip / (var_i + eps)
+    b = mean_p - a * mean_i
+    mean_a = cv2.boxFilter(a, cv2.CV_32F, ksize)
+    mean_b = cv2.boxFilter(b, cv2.CV_32F, ksize)
+    out = mean_a * guide_01 + mean_b
+    return np.clip(out, 0.0, 1.0)
+
+
+def _estimate_structural_depth_fallback(bgr: np.ndarray) -> np.ndarray:
+    """
+    Deterministic non-AI structural depth fallback (used ONLY if Depth Anything V2 ONNX is unavailable).
+    Always labeled honestly as STRUCTURAL_ESTIMATED (never misrepresented as AI depth).
+    Near=1.0 (white), Far=0.0 (black).
+    """
+    h, w = bgr.shape[:2]
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    yn = yy / max(1.0, float(h - 1))
+    xn = xx / max(1.0, float(w - 1))
+
+    # Perspective floor + ceiling + central booth depth envelope
+    floor_ramp = np.clip((yn - 0.18) / 0.82, 0.0, 1.0) ** 1.15
+    side_walls = (np.abs(xn - 0.5) * 2.0) ** 1.6 * 0.28
+    # Central aisle / backwall recedes slightly compared to foreground floor & flanking columns
+    center_recess = np.exp(-((xn - 0.5) ** 2) / 0.10) * np.exp(-((yn - 0.42) ** 2) / 0.09) * 0.30
+    base = 0.22 + floor_ramp * 0.58 + side_walls - center_recess
+
+    # Subtle edge/structure saliency pop for foreground counters, kiosks & displays
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    grad = cv2.GaussianBlur(np.sqrt(gx * gx + gy * gy), (0, 0), sigmaX=max(2.0, w * 0.015))
+    grad_n = grad / max(1e-4, float(np.percentile(grad, 95)))
+    raw = np.clip(base + np.clip(grad_n, 0.0, 1.0) * 0.12, 0.0, 1.0)
+    refined = _guided_filter_gray(gray, raw, radius=max(6, int(min(w, h) * 0.018)), eps=2.0e-3)
+    p5, p95 = float(np.percentile(refined, 3)), float(np.percentile(refined, 97))
+    if p95 - p5 > 1e-3:
+        refined = np.clip((refined - p5) / (p95 - p5), 0.0, 1.0)
+    return refined.astype(np.float32)
+
+
+def _infer_depth_anything_v2_onnx(sess, bgr: np.ndarray) -> np.ndarray:
+    """
+    Run pinned onnx-community/depth-anything-v2-small (Apache-2.0) monocular depth inference.
+    Output normalized relative inverse depth in [0..1] where 1.0 = nearest foreground, 0.0 = farthest background.
+    """
+    h, w = bgr.shape[:2]
+    in_size = 518
+    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    resized = cv2.resize(rgb, (in_size, in_size), interpolation=cv2.INTER_CUBIC).astype(np.float32) / 255.0
+    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+    std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+    norm = (resized - mean) / std
+    inp = np.transpose(norm, (2, 0, 1))[None, ...].astype(np.float32)
+
+    in_name = sess.get_inputs()[0].name
+    out_name = sess.get_outputs()[0].name
+    raw_out = sess.run([out_name], {in_name: inp})[0]
+    depth = np.squeeze(raw_out).astype(np.float32)
+    if depth.ndim != 2:
+        raise ValueError(f"Unexpected depth output shape: {raw_out.shape}")
+
+    # Depth Anything V2 outputs relative disparity/inverse depth (higher = closer to camera)
+    p2, p98 = float(np.percentile(depth, 2)), float(np.percentile(depth, 98))
+    if p98 - p2 < 1e-6:
+        raise ValueError("Degenerate flat depth prediction")
+    d01 = np.clip((depth - p2) / (p98 - p2), 0.0, 1.0)
+    return d01.astype(np.float32)
+
+
+def generate_spatial_3d_depth_and_framing(
+    bgr: np.ndarray,
+    out_path: str,
+    model_cache_dir: str = None,
+    allow_ai: bool = True,
+    tilt_deg_applied: float = 0.0,
+    max_longest: int = 1024,
+):
+    """
+    Generate an edge-preserving depth map PNG (near=255, far=0) plus optimal 3D camera distance/parallax metadata.
+    Uses pinned Apache-2.0 Depth-Anything-V2-Small ONNX when available; honestly falls back to STRUCTURAL_ESTIMATED otherwise.
+    """
+    t0 = time.time()
+    h, w = bgr.shape[:2]
+    scale = min(1.0, float(max_longest) / float(max(w, h)))
+    dw = max(32, int(round(w * scale)))
+    dh = max(32, int(round(h * scale)))
+    small_bgr = cv2.resize(bgr, (dw, dh), interpolation=cv2.INTER_AREA) if scale < 1.0 else bgr
+    small_gray = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+
+    source = "STRUCTURAL_ESTIMATED"
+    model_label = None
+    ai_error = None
+    depth_f32 = None
+
+    if allow_ai and os.environ.get("FREE_BOOTH_DISABLE_LOCAL_ONNX", "").lower() != "true":
+        try:
+            cache_dir = model_cache_dir or os.environ.get("FREE_BOOTH_MODEL_CACHE_DIR") or os.path.join(
+                os.environ.get("DATA_DIR", os.path.join(os.path.dirname(__file__), "..", "data")),
+                "free_booth_models",
+            )
+            model_path = _ensure_onnx_model(cache_dir, "depth_anything_v2_small")
+            sess = _ort_session(model_path)
+            raw_d = _infer_depth_anything_v2_onnx(sess, small_bgr)
+            del sess
+            gc.collect()
+            up_d = cv2.resize(raw_d, (dw, dh), interpolation=cv2.INTER_CUBIC)
+            # Edge-preserving guided filter aligns depth silhouettes sharply to booth columns/counters/displays
+            up_d = _guided_filter_gray(small_gray, np.clip(up_d, 0.0, 1.0), radius=max(5, int(min(dw, dh) * 0.014)), eps=1.2e-3)
+            # Gentle bilateral smooth removes micro-jitter inside flat walls while keeping hard structural edges
+            up_d = cv2.bilateralFilter(up_d.astype(np.float32), d=7, sigmaColor=0.06, sigmaSpace=5.0)
+            p1, p99 = float(np.percentile(up_d, 1)), float(np.percentile(up_d, 99))
+            if p99 - p1 > 1e-4:
+                up_d = np.clip((up_d - p1) / (p99 - p1), 0.0, 1.0)
+            depth_f32 = up_d.astype(np.float32)
+            source = "DEPTH_ANYTHING_V2_SMALL"
+            model_label = LOCAL_ONNX_MODELS["depth_anything_v2_small"]["label"]
+        except Exception as exc:
+            ai_error = str(exc)[:240]
+
+    if depth_f32 is None:
+        depth_f32 = _estimate_structural_depth_fallback(small_bgr)
+        source = "STRUCTURAL_ESTIMATED"
+
+    # Save crisp 8-bit grayscale PNG (universally decoded by WebGL/Canvas textures in every browser & mobile GPU)
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    depth_u8 = np.clip(np.round(depth_f32 * 255.0), 0, 255).astype(np.uint8)
+    ok_enc, enc_buf = cv2.imencode(".png", depth_u8, [cv2.IMWRITE_PNG_COMPRESSION, 6])
+    if not ok_enc:
+        raise RuntimeError("Failed to encode depth map PNG")
+    enc_buf.tofile(out_path)
+
+    # Compute optimal 3D camera distance, depth displacement & parallax envelope from actual scene depth distribution
+    p05, p10, p50, p90, p95 = [float(v) for v in np.percentile(depth_f32, [5, 10, 50, 90, 95])]
+    dyn_range = max(0.05, min(1.0, p95 - p05))
+    # Border mean depth helps prevent clipping/black edges when rotating camera around the 3D booth mesh
+    border_depth = float(np.mean(np.concatenate([
+        depth_f32[0, :], depth_f32[-1, :], depth_f32[:, 0], depth_f32[:, -1]
+    ])))
+    aspect = float(w) / max(1.0, float(h))
+    # Optimal depth scale: strong tactile 3D separation without tearing booth columns or stretching text
+    base_scale = 0.24 if source == "DEPTH_ANYTHING_V2_SMALL" else 0.17
+    optimal_depth_scale = round(max(0.12, min(0.28, base_scale * (0.78 + 0.32 * dyn_range))), 4)
+    # Optimal camera distance factor (< 1.0 pulls slightly closer into the booth volume while keeping all edges framed at max parallax!)
+    edge_guard = 0.03 * max(0.0, border_depth - 0.5)
+    optimal_cam_z_factor = round(max(0.84, min(0.95, 0.88 + edge_guard)), 4)
+    optimal_fov = round(max(42.0, min(50.0, 44.0 + (1.78 - min(1.78, aspect)) * 6.0)), 1)
+    max_parallax_deg = round(13.5 if source == "DEPTH_ANYTHING_V2_SMALL" else 10.5, 1)
+
+    return {
+        "depthFile": {
+            "filename": os.path.basename(out_path),
+            "path": out_path,
+            "width": int(dw),
+            "height": int(dh),
+            "bytes": int(os.path.getsize(out_path)),
+            "sha256": sha256_file(out_path),
+        },
+        "spatial3d": {
+            "enabled": True,
+            "source": source,
+            "modelLabel": model_label,
+            "fallbackReason": ai_error if source != "DEPTH_ANYTHING_V2_SMALL" else None,
+            "depthWidth": int(dw),
+            "depthHeight": int(dh),
+            "depthDynamicRange": round(dyn_range, 4),
+            "depthPercentiles": {
+                "p05": round(p05, 4),
+                "p10": round(p10, 4),
+                "p50": round(p50, 4),
+                "p90": round(p90, 4),
+                "p95": round(p95, 4),
+            },
+            "optimalDepthScale": optimal_depth_scale,
+            "optimalCameraZFactor": optimal_cam_z_factor,
+            "optimalFov": optimal_fov,
+            "maxParallaxDeg": max_parallax_deg,
+            "horizonTiltCorrectedDeg": round(float(tilt_deg_applied), 3),
+            "latencyMs": int(round((time.time() - t0) * 1000)),
+        },
+    }
 
 
 def apply_commercial_color_and_clarity(bgr: np.ndarray, noise_sigma: float):
@@ -823,6 +1045,23 @@ def mode_composite_and_master(args):
 
     sharp_post = measure_sharpness(cv2.cvtColor(final_master, cv2.COLOR_BGR2GRAY))
 
+    # 7. Generate edge-preserving 3D depth map + optimal 3D camera distance/parallax framing
+    depth_info = None
+    spatial3d = None
+    try:
+        depth_out_path = os.path.join(args.output_dir, f"{base}_depth.png")
+        d_res = generate_spatial_3d_depth_and_framing(
+            final_master,
+            depth_out_path,
+            model_cache_dir=args.model_cache_dir,
+            allow_ai=(str(getattr(args, "enable_3d_depth", "true")).lower() != "false"),
+            tilt_deg_applied=pin_transform.get("tiltDeg", 0.0),
+        )
+        depth_info = d_res["depthFile"]
+        spatial3d = d_res["spatial3d"]
+    except Exception as d_err:
+        spatial3d = {"enabled": False, "source": "ERROR", "error": str(d_err)[:200]}
+
     print(json.dumps({
         "ok": True,
         "originalDimensions": {"width": int(orig_w), "height": int(orig_h)},
@@ -836,6 +1075,8 @@ def mode_composite_and_master(args):
         "noiseBefore": noise_pre,
         "pinTransform": pin_transform,
         "colorCorrection": color_meta,
+        "depthMap": depth_info,
+        "spatial3d": spatial3d,
         "master": master_info,
         "derivatives": {
             "master": master_info,
@@ -2502,6 +2743,34 @@ def mode_local_onnx_pipeline(args):
             "latencyMs": final_master_residual_check["latencyMs"],
         })
 
+    # Stage 5C: Generate high-precision edge-preserving 3D depth map + optimal 3D camera distance/parallax framing
+    depth_info = None
+    spatial3d = None
+    try:
+        depth_out_path = os.path.join(args.output_dir, f"{base}_depth.png")
+        d_res = generate_spatial_3d_depth_and_framing(
+            final_master_disk,
+            depth_out_path,
+            model_cache_dir=args.model_cache_dir,
+            allow_ai=(str(getattr(args, "enable_3d_depth", "true")).lower() != "false"),
+            tilt_deg_applied=pin_transform.get("tiltDeg", 0.0),
+        )
+        depth_info = d_res["depthFile"]
+        spatial3d = d_res["spatial3d"]
+        stages.append({
+            "stage": "SPATIAL_3D_DEPTH_GENERATION",
+            "status": "COMPLETED",
+            "source": spatial3d["source"],
+            "depthWidth": spatial3d["depthWidth"],
+            "depthHeight": spatial3d["depthHeight"],
+            "optimalDepthScale": spatial3d["optimalDepthScale"],
+            "optimalCameraZFactor": spatial3d["optimalCameraZFactor"],
+            "latencyMs": spatial3d["latencyMs"],
+        })
+    except Exception as d_err:
+        spatial3d = {"enabled": False, "source": "ERROR", "error": str(d_err)[:200]}
+        stages.append({"stage": "SPATIAL_3D_DEPTH_GENERATION", "status": "FAILED_SAFE_FALLBACK", "error": str(d_err)[:200]})
+
     print(json.dumps({
         "ok": True,
         "engine": "LOCAL_ONNX",
@@ -2514,6 +2783,8 @@ def mode_local_onnx_pipeline(args):
         "superResolution": sr_info,
         "pinTransform": pin_transform,
         "colorCorrection": color_meta,
+        "depthMap": depth_info,
+        "spatial3d": spatial3d,
         "sharpnessBefore": sharp_pre,
         "sharpnessAfter": sharp_post,
         "warnings": warnings,
@@ -2528,9 +2799,32 @@ def mode_local_onnx_pipeline(args):
     }))
 
 
+def mode_generate_3d_depth(args):
+    src = read_image_bgr(args.image or args.original)
+    apply_geom = str(args.apply_geometry).lower() != "false"
+    straightened, pin_transform = apply_geometry_straighten(src, enabled=apply_geom)
+    os.makedirs(args.output_dir, exist_ok=True)
+    base = args.base_name
+    out_path = os.path.join(args.output_dir, f"{base}_depth.png")
+    d_res = generate_spatial_3d_depth_and_framing(
+        straightened,
+        out_path,
+        model_cache_dir=args.model_cache_dir,
+        allow_ai=(str(getattr(args, "enable_3d_depth", "true")).lower() != "false"),
+        tilt_deg_applied=pin_transform.get("tiltDeg", 0.0),
+    )
+    print(json.dumps({
+        "ok": True,
+        "pinTransform": pin_transform,
+        "depthMap": d_res["depthFile"],
+        "spatial3d": d_res["spatial3d"],
+    }))
+
+
 def main():
     p = argparse.ArgumentParser(description="3D2 Commercial FREE BOOTH Image Mastering Worker")
-    p.add_argument("--mode", required=True, choices=["forensics", "refine-mask", "composite-only", "composite-and-master", "audit-final-master", "verify-final-master-residuals", "local-onnx-health", "local-onnx-pipeline"])
+    p.add_argument("--mode", required=True, choices=["forensics", "refine-mask", "composite-only", "composite-and-master", "audit-final-master", "verify-final-master-residuals", "generate-3d-depth", "local-onnx-health", "local-onnx-pipeline"])
+    p.add_argument("--enable-3d-depth", default="true", help="Enable Depth Anything V2 Small ONNX 3D depth map generation")
     p.add_argument("--image", help="Input image path (forensics / refine-mask)")
     p.add_argument("--sam-mask", help="SAM mask path")
     p.add_argument("--boxes-json", help="Boxes JSON path")
@@ -2570,6 +2864,8 @@ def main():
             mode_audit_final_master(args)
         elif args.mode == "verify-final-master-residuals":
             mode_verify_final_master_residuals(args)
+        elif args.mode == "generate-3d-depth":
+            mode_generate_3d_depth(args)
         elif args.mode == "local-onnx-health":
             mode_local_onnx_health(args)
         elif args.mode == "local-onnx-pipeline":

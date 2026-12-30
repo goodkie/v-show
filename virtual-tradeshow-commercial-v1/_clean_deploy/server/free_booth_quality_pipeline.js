@@ -683,6 +683,22 @@ class FreeBoothQualityPipeline {
         if (pr.maskUrl && !registeredUploadUrls.includes(pr.maskUrl)) registeredUploadUrls.push(pr.maskUrl);
         if (pr.overlayUrl && !registeredUploadUrls.includes(pr.overlayUrl)) registeredUploadUrls.push(pr.overlayUrl);
 
+        let depthMapInfo = null;
+        let spatial3d = localRes.spatial3d || null;
+        if (localRes.depthMap && localRes.depthMap.filename) {
+          const depthUrl = `/uploads/${localRes.depthMap.filename}`;
+          depthMapInfo = {
+            url: depthUrl,
+            filename: localRes.depthMap.filename,
+            width: localRes.depthMap.width,
+            height: localRes.depthMap.height,
+            bytes: localRes.depthMap.bytes,
+            sha256: localRes.depthMap.sha256
+          };
+          if (spatial3d) spatial3d = { ...spatial3d, depthUrl };
+          if (!registeredUploadUrls.includes(depthUrl)) registeredUploadUrls.push(depthUrl);
+        }
+
         const rq = localRes.reconstructionQuality || {
           overallVerdict: 'NOT_APPLICABLE',
           regionCount: 0,
@@ -729,6 +745,8 @@ class FreeBoothQualityPipeline {
           superResolution: localRes.superResolution,
           geometryCorrection: localRes.pinTransform,
           colorCorrection: localRes.colorCorrection,
+          depthMap: depthMapInfo,
+          spatial3d,
           sharpnessBefore: localRes.sharpnessBefore,
           sharpnessAfter: localRes.sharpnessAfter,
           qualityWarnings: localRes.warnings || [],
@@ -1028,6 +1046,22 @@ class FreeBoothQualityPipeline {
         registeredUploadUrls.push(peopleRemoval.overlayUrl);
       }
 
+      let depthMapInfo = null;
+      let spatial3d = masterOut.spatial3d || null;
+      if (masterOut.depthMap && masterOut.depthMap.filename) {
+        const depthUrl = `/uploads/${masterOut.depthMap.filename}`;
+        depthMapInfo = {
+          url: depthUrl,
+          filename: masterOut.depthMap.filename,
+          width: masterOut.depthMap.width,
+          height: masterOut.depthMap.height,
+          bytes: masterOut.depthMap.bytes,
+          sha256: masterOut.depthMap.sha256
+        };
+        if (spatial3d) spatial3d = { ...spatial3d, depthUrl };
+        if (!registeredUploadUrls.includes(depthUrl)) registeredUploadUrls.push(depthUrl);
+      }
+
       // ── STAGE 5: Final-Deliverable Visual & Product-Preservation Audit (Cloud Fallback Parity) ──
       let reconstructionQuality = {
         overallVerdict: 'NOT_APPLICABLE',
@@ -1107,6 +1141,8 @@ class FreeBoothQualityPipeline {
         superResolution: srInfo,
         geometryCorrection: masterOut.pinTransform,
         colorCorrection: masterOut.colorCorrection,
+        depthMap: depthMapInfo,
+        spatial3d,
         sharpnessBefore: masterOut.sharpnessBefore,
         sharpnessAfter: masterOut.sharpnessAfter,
         qualityWarnings: warnings,
