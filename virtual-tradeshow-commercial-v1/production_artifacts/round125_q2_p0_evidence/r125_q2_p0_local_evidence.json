@@ -1,0 +1,85 @@
+{
+  "executedAt": "2026-12-30T07:23:09.991Z",
+  "port": 9341,
+  "mode": "LOCAL_TEST_NO_DEPLOY",
+  "otpServerMatrix": {
+    "guestFreshSent": true,
+    "sameAccountFreshForcedOtp": true,
+    "oldClientCompatPreserved": true,
+    "expiredSessionFreshSent": true,
+    "diffEmailFreshSent": true,
+    "dupClickWithin5sIdempotent": true,
+    "resendAfter5sRotatedPollSecret": true,
+    "stalePollRejected": true
+  },
+  "depthAssetIsolation": {
+    "unauth": 401,
+    "owner": 200,
+    "crossAccountNonOwner": 403,
+    "source": "DEPTH_ANYTHING_V2_SMALL"
+  },
+  "diagnosticsColdWarm": {
+    "homepageReadyMs": 4253,
+    "lazyDemoIframesDeferred": true,
+    "coldModalToRecMs": 1465,
+    "urlContainsSecret": false,
+    "offlineQueuedBeforeReconnect": 4,
+    "reconnectedSyncedZeroQueued": true,
+    "warmPillVisibleMs": 966,
+    "warmFullDiagLoadedMs": 970
+  },
+  "hudPlacement": {
+    "barBottom": 51,
+    "navBottom": 58,
+    "viewerTop": 78,
+    "barOverlapsViewer": false,
+    "navOverlapsViewer": false
+  },
+  "livePointerDrag": {
+    "mouseHoldYawDeg": -4.936335403726708,
+    "mouseHoldPitchDeg": 0.9612616559233995,
+    "mouseHoldStillDragging": true,
+    "mouseHoldCanvasDiff": 27.66,
+    "touchHoldYawDeg": -4.611801242236025,
+    "touchHoldPitchDeg": 0.7209462419425496,
+    "touchHoldCanvasDiff": 26.415,
+    "zoomed2dPan": {
+      "yaw": 0,
+      "panX": 13.350856332269435
+    },
+    "pinEditLocked": {
+      "yaw": 0,
+      "dragging": false
+    }
+  },
+  "cornerMargins": {
+    "centerBorderBlackRatio": 0.02,
+    "leftOrbitBorderBlackRatio": 0,
+    "rightOrbitBorderBlackRatio": 0.004,
+    "nonBlackCenter": 0.99,
+    "nonBlackLeft": 1,
+    "nonBlackRight": 0.99
+  },
+  "snapshotExportFieldsVerified": {
+    "label": "POST_DRAG_Q2",
+    "depthEnabled": true,
+    "depthSource": "DEPTH_ANYTHING_V2_SMALL",
+    "depthStrength": 1,
+    "depthScale": 0.103,
+    "reducedMotion": false,
+    "autoSway": false,
+    "depthFallbackReason": null,
+    "dragEndEventCount": 4
+  },
+  "versionBoundDepthCheck": {
+    "bgIsOriginal": true,
+    "bgMatchesReport": false,
+    "wouldInheritDepth": false
+  },
+  "sphere360Check": {
+    "minAzIsNegInf": true,
+    "maxAzIsInf": true,
+    "rotatedYaw": 120
+  },
+  "overallStatus": "PASS"
+}

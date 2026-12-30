@@ -6,16 +6,48 @@
   fetch('/api/build-info').then(function(r){return r.json();}).then(function(d){if(d&&d.gitCommit)window.__3DZ_BUILD_INFO__.gitCommit=d.gitCommit;}).catch(function(){});
   </script>
   <script>
-  /* Round 124: TEST DIAGNOSTICS bootstrap — inert unless a tester enrolled (?testDiag=<code> or active enrollment) AND the server
+  /* Round 124/125-Q2: TEST DIAGNOSTICS bootstrap — inert unless a tester enrolled (?testDiag=<code> or active enrollment) AND the server
      reports diagnostics enabled (isolated Preview/local test only). Production: /api/test-diag/config => 404 => nothing loads. */
   (function(){try{
+    function mountBootPill(label, border, color){
+      try{
+        if(document.getElementById('vshowTestDiagRoot')) return;
+        var el=document.getElementById('vshowTestDiagBootPill');
+        if(!el){
+          el=document.createElement('div');
+          el.id='vshowTestDiagBootPill';
+          el.style.cssText='position:fixed;left:10px;bottom:10px;z-index:2147482999;display:flex;align-items:center;gap:6px;background:rgba(8,13,24,0.94);border:1px solid '+border+';color:'+color+';padding:5px 10px;border-radius:999px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;box-shadow:0 4px 16px rgba(0,0,0,0.45);';
+          var attach=function(){if(document.body&&!document.getElementById('vshowTestDiagRoot')&&!document.getElementById('vshowTestDiagBootPill'))document.body.appendChild(el);};
+          if(document.body) attach(); else document.addEventListener('DOMContentLoaded',attach);
+        }
+        el.style.borderColor=border; el.style.color=color;
+        el.innerHTML='<span style="width:7px;height:7px;border-radius:50%;background:'+border+';display:inline-block;"></span>'+label;
+      }catch(e){}
+    }
     var has=false; try{has=Boolean(sessionStorage.getItem('vshow_testdiag_enroll')||sessionStorage.getItem('vshow_testdiag_session'));}catch(e){}
     var code=new URLSearchParams(location.search).get('testDiag');
-    if(!code&&!has) return;
-    fetch('/api/test-diag/config',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(c){
-      if(!c||!c.enabled){try{sessionStorage.removeItem('vshow_testdiag_enroll');sessionStorage.removeItem('vshow_testdiag_session');}catch(e){} return;}
-      var s=document.createElement('script');s.src='/test-diagnostics.js';s.async=false;document.head.appendChild(s);
-    }).catch(function(){});
+    if(code||has){ mountBootPill('TD STARTING…','#38bdf8','#e2e8f0'); }
+    window.__VSHOW_LOAD_TEST_DIAG_SCRIPT__=function(cb){
+      if(window.__VSHOW_TEST_DIAG__&&window.__VSHOW_TEST_DIAG__.__loaded){if(cb)cb(true);return;}
+      var s=document.createElement('script');s.src='/test-diagnostics.js';s.async=true;
+      s.onload=function(){if(cb)cb(true);};
+      s.onerror=function(){mountBootPill('TD FAILED','#ef4444','#fecaca');if(cb)cb(false);};
+      document.head.appendChild(s);
+    };
+    window.__VSHOW_TEST_DIAG_CONFIG_CHECK__=fetch('/api/test-diag/config',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(c){
+      if(!c||!c.enabled){
+        try{sessionStorage.removeItem('vshow_testdiag_enroll');sessionStorage.removeItem('vshow_testdiag_session');}catch(e){}
+        var bp=document.getElementById('vshowTestDiagBootPill');if(bp&&bp.parentNode)bp.parentNode.removeChild(bp);
+        return null;
+      }
+      var showFooterEntry=function(){var btn=document.getElementById('btnOpenTestDiagModal');if(btn)btn.style.display='inline-flex';};
+      if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',showFooterEntry); else showFooterEntry();
+      if(code||has){ window.__VSHOW_LOAD_TEST_DIAG_SCRIPT__(); }
+      return c;
+    }).catch(function(){
+      if(code||has) mountBootPill('TD FAILED','#ef4444','#fecaca');
+      return null;
+    });
   }catch(e){}})();
   </script>
 
@@ -3418,6 +3450,9 @@
           <div id="fbqWarningBanner" style="display: none; width: 100%; background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.45); color: #fde68a; border-radius: 7px; padding: 6px 10px; font-size: 11px; line-height: 1.4;"></div>
         </div>
 
+        <!-- Round 125-Q2: Dedicated compact 3D control dock ABOVE #viewer-container so booth signage/logos are 100% unobstructed -->
+        <div id="spatial3dControlDock" style="display: none; align-items: center; justify-content: flex-start; gap: 8px; margin-bottom: 8px; flex-wrap: wrap;"></div>
+
         <div id="viewer-container" style="position: relative; width: 100%; height: auto; aspect-ratio: 16 / 9; max-width: 100%; max-height: 80vh; overflow: hidden; overflow: clip; background: #000; border-radius: 12px; box-sizing: border-box;">
           <canvas id="three-canvas" style="position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none;"></canvas>
           <div id="hotspot-layer" style="position: absolute; inset: 0; pointer-events: none; z-index: 20; overflow: hidden;"></div>
@@ -5391,15 +5426,15 @@
     </div>
     <div class="demo-grid">
       <div class="demo-card">
-        <iframe class="demo-frame" scrolling="no" src="/demo-matterport.html" title="Photo Immersive Booth Demo" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation allow-top-navigation-by-user-activation" loading="eager"></iframe>
+        <iframe class="demo-frame js-lazy-demo-frame" scrolling="no" data-src="/demo-matterport.html" title="3-Station 360° Panorama Demo" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation allow-top-navigation-by-user-activation" loading="lazy"></iframe>
         <div class="demo-info">
-          <div class="section-tag" style="font-size: 10px; color: #38bdf8;">INDUSTRIAL TECH</div>
+          <div class="section-tag" style="font-size: 10px; color: #38bdf8;">INDUSTRIAL TECH · 3-STATION 360° DEMO</div>
           <div class="demo-title">³D₂ ROBOTIC — SMART BOOTH</div>
-          <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 0;">Next-gen industrial robotics with 360° multi-node floor roaming, real-time ROS telemetry, and 3D equipment inspection.</p>
+          <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 0;">3 pre-captured 360° panoramas with multi-node floor roaming, real-time ROS telemetry, and 3D equipment inspection. (Distinct from single-photo 3D depth-parallax.)</p>
         </div>
       </div>
       <div class="demo-card">
-        <iframe class="demo-frame" scrolling="no" src="/demo-fashion.html" title="Vantelle Paris Luxury Fashion Showroom Demo" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation allow-top-navigation-by-user-activation" loading="eager"></iframe>
+        <iframe class="demo-frame js-lazy-demo-frame" scrolling="no" data-src="/demo-fashion.html" title="Vantelle Paris Luxury Fashion Showroom Demo" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation allow-top-navigation-by-user-activation" loading="lazy"></iframe>
         <div class="demo-info">
           <div class="section-tag" style="font-size: 10px; color: #fb7185;">LUXURY FASHION</div>
           <div class="demo-title">VANTÉLLE PARIS — RUNWAY BOOTH</div>
@@ -5407,7 +5442,7 @@
         </div>
       </div>
       <div class="demo-card">
-        <iframe class="demo-frame" scrolling="no" src="/demo-cosmetic.html" title="Lumiere Skincare Botanical Bio-Cellular Pavilion Demo" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation allow-top-navigation-by-user-activation" loading="eager"></iframe>
+        <iframe class="demo-frame js-lazy-demo-frame" scrolling="no" data-src="/demo-cosmetic.html" title="Lumiere Skincare Botanical Bio-Cellular Pavilion Demo" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation allow-top-navigation-by-user-activation" loading="lazy"></iframe>
         <div class="demo-info">
           <div class="section-tag" style="font-size: 10px; color: #e2c974;">CLINICAL COSMETICS</div>
           <div class="demo-title">LUMIÈRE — BEAUTY PAVILION</div>
@@ -5415,7 +5450,7 @@
         </div>
       </div>
       <div class="demo-card">
-        <iframe class="demo-frame" scrolling="no" src="/demo-furniture.html" title="Nova Living Scandinavian Designer Furniture Demo" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation allow-top-navigation-by-user-activation" loading="eager"></iframe>
+        <iframe class="demo-frame js-lazy-demo-frame" scrolling="no" data-src="/demo-furniture.html" title="Nova Living Scandinavian Designer Furniture Demo" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation allow-top-navigation-by-user-activation" loading="lazy"></iframe>
         <div class="demo-info">
           <div class="section-tag" style="font-size: 10px; color: #f59e0b;">DESIGNER FURNITURE</div>
           <div class="demo-title">NOVA LIVING — FURNITURE BOOTH</div>
@@ -5486,7 +5521,7 @@
 
           <!-- Video Container -->
           <div style="position: relative; width: 100%; aspect-ratio: 16/9; background: #000; display: flex; align-items: center; justify-content: center; overflow: hidden; cursor: pointer;" onclick="togglePlayVideo('vfr-video-player', 'vfr-play-btn')">
-            <video id="vfr-video-player" src="/assets/demo/virtual-fitting-room/fashion.mp4" autoplay loop muted playsinline preload="auto" poster="/assets/demo/virtual-fitting-room/fashion-poster-last-frame.jpg" style="width: 100%; height: 100%; object-fit: cover; pointer-events: none;"></video>
+            <video id="vfr-video-player" src="/assets/demo/virtual-fitting-room/fashion.mp4" autoplay loop muted playsinline preload="none" poster="/assets/demo/virtual-fitting-room/fashion-poster-last-frame.jpg" style="width: 100%; height: 100%; object-fit: cover; pointer-events: none;"></video>
             <div id="vfr-play-btn" style="position: absolute; width: 64px; height: 64px; background: rgba(56, 189, 248, 0.85); backdrop-filter: blur(8px); border: 2px solid #fff; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 22px; box-shadow: 0 10px 30px rgba(0,0,0,0.7); pointer-events: none; transition: opacity 0.25s, transform 0.2s;">
               <i class="fa-solid fa-play" style="margin-left: 3px;"></i>
             </div>
@@ -5659,9 +5694,91 @@
         <span>Non-Destructive Digital Twin</span>
         <span>•</span>
         <span>Instant Photo Immersive Showrooms</span>
+        <button type="button" id="btnOpenTestDiagModal" onclick="window.__VSHOW_OPEN_TEST_DIAG_MODAL__ && window.__VSHOW_OPEN_TEST_DIAG_MODAL__()" style="display: none; align-items: center; gap: 5px; background: rgba(56,189,248,0.1); border: 1px solid rgba(56,189,248,0.35); color: #38bdf8; border-radius: 999px; padding: 2px 10px; font-size: 11px; font-weight: 700; cursor: pointer;">Test Diagnostics</button>
       </div>
     </div>
   </footer>
+
+  <!-- Round 125-Q2: Preview-only in-page POST enrollment modal (zero secret in URL; hidden on Production) -->
+  <div id="testDiagEnrollModal" style="display: none; position: fixed; inset: 0; z-index: 2147483050; background: rgba(2,6,23,0.78); backdrop-filter: blur(6px); align-items: center; justify-content: center; padding: 16px;">
+    <div style="width: min(380px, 94vw); background: #0b1526; border: 1px solid rgba(56,189,248,0.45); border-radius: 14px; padding: 18px; color: #e2e8f0; box-shadow: 0 20px 50px rgba(0,0,0,0.75); font-family: 'Plus Jakarta Sans', sans-serif;">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+        <b style="font-size: 14px; color: #38bdf8;">TEST DIAGNOSTICS (PREVIEW ONLY)</b>
+        <button type="button" onclick="document.getElementById('testDiagEnrollModal').style.display='none'" style="background:none;border:none;color:#94a3b8;font-size:18px;cursor:pointer;">&times;</button>
+      </div>
+      <p style="font-size: 12px; color: #94a3b8; margin: 0 0 10px 0; line-height: 1.45;">Enter your private tester code. It is sent via secure POST and never placed in the URL.</p>
+      <input type="password" id="testDiagCodeInput" autocomplete="off" placeholder="Tester enrollment code" style="width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 8px; border: 1px solid #334155; background: #030712; color: #e2e8f0; font-size: 13px; margin-bottom: 8px;">
+      <div id="testDiagModalErr" style="display: none; font-size: 11.5px; color: #f87171; margin-bottom: 8px;"></div>
+      <div style="display: flex; gap: 8px; justify-content: flex-end;">
+        <button type="button" onclick="document.getElementById('testDiagEnrollModal').style.display='none'" style="padding: 7px 12px; border-radius: 8px; border: 1px solid #334155; background: transparent; color: #cbd5e1; font-size: 12px; cursor: pointer;">Cancel</button>
+        <button type="button" id="btnSubmitTestDiagCode" style="padding: 7px 14px; border-radius: 8px; border: 1px solid #38bdf8; background: #0284c7; color: #fff; font-weight: 700; font-size: 12px; cursor: pointer;">Activate &amp; Record</button>
+      </div>
+    </div>
+  </div>
+  <script>
+  (function(){
+    // Defer offscreen heavy demo iframes until scrolled near viewport so initial load & diagnostics stay instant
+    function initLazyDemos(){
+      var frames = document.querySelectorAll('iframe.js-lazy-demo-frame[data-src]');
+      if (!frames.length) return;
+      var loadFrame = function(f){ if (f && f.dataset && f.dataset.src && !f.getAttribute('src')) { f.setAttribute('src', f.dataset.src); } };
+      if ('IntersectionObserver' in window) {
+        var io = new IntersectionObserver(function(entries){
+          entries.forEach(function(ent){ if (ent.isIntersecting) { loadFrame(ent.target); io.unobserve(ent.target); } });
+        }, { rootMargin: '300px 0px' });
+        frames.forEach(function(f){ io.observe(f); });
+      } else {
+        frames.forEach(loadFrame);
+      }
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initLazyDemos); else initLazyDemos();
+
+    window.__VSHOW_OPEN_TEST_DIAG_MODAL__ = function(){
+      var m = document.getElementById('testDiagEnrollModal');
+      var err = document.getElementById('testDiagModalErr');
+      var inp = document.getElementById('testDiagCodeInput');
+      if (err) { err.style.display = 'none'; err.textContent = ''; }
+      if (inp) inp.value = '';
+      if (m) { m.style.display = 'flex'; setTimeout(function(){ if (inp) inp.focus(); }, 40); }
+    };
+    var bindModal = function(){
+      var btn = document.getElementById('btnSubmitTestDiagCode');
+      if (!btn || btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.onclick = function(){
+        var inp = document.getElementById('testDiagCodeInput');
+        var err = document.getElementById('testDiagModalErr');
+        var code = inp ? inp.value.trim() : '';
+        if (!code) { if (err) { err.textContent = 'Please enter the tester code.'; err.style.display = 'block'; } return; }
+        btn.disabled = true; btn.textContent = 'Activating…';
+        fetch('/api/test-diag/enroll', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: code }) })
+          .then(function(r){ return r.ok ? r.json() : null; })
+          .then(function(d){
+            if (!d || !d.enrollToken) {
+              btn.disabled = false; btn.textContent = 'Activate & Record';
+              if (err) { err.textContent = 'Invalid or unavailable tester code.'; err.style.display = 'block'; }
+              return;
+            }
+            try { sessionStorage.setItem('vshow_testdiag_enroll', d.enrollToken); } catch (e) {}
+            if (inp) inp.value = '';
+            document.getElementById('testDiagEnrollModal').style.display = 'none';
+            btn.disabled = false; btn.textContent = 'Activate & Record';
+            var startNow = function(){
+              if (window.__VSHOW_TEST_DIAG__ && typeof window.__VSHOW_TEST_DIAG__.start === 'function') {
+                window.__VSHOW_TEST_DIAG__.start();
+              }
+            };
+            if (window.__VSHOW_TEST_DIAG__ && window.__VSHOW_TEST_DIAG__.__loaded) startNow();
+            else if (window.__VSHOW_LOAD_TEST_DIAG_SCRIPT__) window.__VSHOW_LOAD_TEST_DIAG_SCRIPT__(function(ok){ if (ok) setTimeout(startNow, 150); });
+          }).catch(function(){
+            btn.disabled = false; btn.textContent = 'Activate & Record';
+            if (err) { err.textContent = 'Network error. Please retry.'; err.style.display = 'block'; }
+          });
+      };
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindModal); else bindModal();
+  })();
+  </script>
 
   <!-- Client JavaScript Logic -->
   <script>
@@ -6100,6 +6217,7 @@
       verifiedEmailAddress = null;
       currentPollSecret = null;
       currentPendingEmail = null;
+      window.__VSHOW_OTP_CHALLENGE_LOCK__ = { inFlight: false, completedKey: null };
       if (statusPollInterval) clearInterval(statusPollInterval);
       await initiateCleanEmailVerification(workEmail, bizName);
     }
@@ -6254,6 +6372,13 @@
     }
 
     async function onVerificationSuccess(data) {
+      const challengeKey = String(currentPollSecret || data.verificationToken || data.projectId || data.project?.id || '');
+      const lock = (window.__VSHOW_OTP_CHALLENGE_LOCK__ = window.__VSHOW_OTP_CHALLENGE_LOCK__ || { inFlight: false, completedKey: null });
+      if (lock.inFlight || (challengeKey && lock.completedKey === challengeKey)) {
+        return;
+      }
+      lock.inFlight = true;
+      if (challengeKey) lock.completedKey = challengeKey;
       if (statusPollInterval) clearInterval(statusPollInterval);
       if (otpTimerInterval) clearInterval(otpTimerInterval);
       if (resendCooldownInterval) clearInterval(resendCooldownInterval);
@@ -6269,12 +6394,16 @@
         });
       }
 
-      if (data.project) {
-        showProgress();
-        updateProgressDisplay(82, 'PREPARING VERIFIED BOOTH', 'Activating Booth Session', 'Finalizing verified private session and loading booth image...');
-        await completeBoothTransitionAndVerifyFirstFrame(data);
-      } else {
-        executeBoothGeneration();
+      try {
+        if (data.project) {
+          showProgress();
+          updateProgressDisplay(82, 'PREPARING VERIFIED BOOTH', 'Activating Booth Session', 'Finalizing verified private session and loading booth image...');
+          await completeBoothTransitionAndVerifyFirstFrame(data);
+        } else {
+          await executeBoothGeneration();
+        }
+      } finally {
+        lock.inFlight = false;
       }
     }
 
@@ -6638,8 +6767,10 @@
       depthStrength: 1.0,
       depthScale: 0.095,
       optimalCameraZFactor: 0.99,
+      overscanScale: 1.075,
       maxParallaxDeg: 7.5,
       depthSource: null,
+      depthFallbackReason: null,
       depthW: 0,
       depthH: 0,
       depthData: null,
@@ -7367,12 +7498,15 @@
 
     function createSpatial3dShaderMaterial(colorTex, depthTex, planeH) {
       const st = window.__RECTILINEAR_VIEWER_STATE__;
+      const initOverscan = st.depthEnabled ? (st.overscanScale || 1.075) : 1.0;
       return new THREE.ShaderMaterial({
         uniforms: {
           uColorMap: { value: colorTex },
           uDepthMap: { value: depthTex },
           uDepthScale: { value: Math.min(0.145, st.depthScale * st.depthStrength) },
           uDepthEnabled: { value: st.depthEnabled ? 1.0 : 0.0 },
+          uOverscanScale: { value: initOverscan },
+          uCamFitZ: { value: st.fitZ || 110.0 },
           uPlaneH: { value: planeH },
           uLightDir: { value: new THREE.Vector2(0.0, 0.0) }
         },
@@ -7380,28 +7514,48 @@
           uniform sampler2D uDepthMap;
           uniform float uDepthScale;
           uniform float uDepthEnabled;
+          uniform float uOverscanScale;
+          uniform float uCamFitZ;
           uniform float uPlaneH;
           varying vec2 vUv;
           varying float vDepth;
           void main() {
             vUv = uv;
-            // 5-tap depth smoothing inside vertex shader eliminates rubber-sheet cliff tearing at signage/ceiling edges
-            vec2 stepUv = vec2(0.011, 0.018);
+            // 9-tap Gaussian smoothing keeps real AI depth transitions silky smooth with zero tearing
+            vec2 stepUv = vec2(0.016, 0.022);
             float dC = texture2D(uDepthMap, uv).r;
             float dL = texture2D(uDepthMap, uv - vec2(stepUv.x, 0.0)).r;
             float dR = texture2D(uDepthMap, uv + vec2(stepUv.x, 0.0)).r;
             float dU = texture2D(uDepthMap, uv + vec2(0.0, stepUv.y)).r;
             float dD = texture2D(uDepthMap, uv - vec2(0.0, stepUv.y)).r;
-            float d = dC * 0.40 + (dL + dR + dU + dD) * 0.15;
-            // Smooth S-curve keeps midground stable while foreground & background breathe gracefully
-            d = mix(d, smoothstep(0.04, 0.96, d), 0.35);
-            // Soft taper near frame borders so 3D camera orbit NEVER clips top signage or exposes dark corners
-            float edgeX = smoothstep(0.0, 0.08, min(uv.x, 1.0 - uv.x));
-            float edgeY = smoothstep(0.0, 0.09, min(uv.y, 1.0 - uv.y));
-            float edgeMask = mix(0.12, 1.0, edgeX * edgeY);
+            float dUL = texture2D(uDepthMap, uv + vec2(-stepUv.x, stepUv.y)).r;
+            float dUR = texture2D(uDepthMap, uv + vec2(stepUv.x, stepUv.y)).r;
+            float dDL = texture2D(uDepthMap, uv + vec2(-stepUv.x, -stepUv.y)).r;
+            float dDR = texture2D(uDepthMap, uv + vec2(stepUv.x, -stepUv.y)).r;
+            float d = dC * 0.24 + (dL + dR + dU + dD) * 0.12 + (dUL + dUR + dDL + dDR) * 0.07;
+
+            // Upper-fascia gentle horizontal flatten stabilizes overhead booth signage during ±7.5° orbit
+            float fasciaWeight = smoothstep(0.68, 0.84, uv.y);
+            if (fasciaWeight > 0.001) {
+              float rowSum = d;
+              rowSum += texture2D(uDepthMap, vec2(clamp(uv.x - 0.16, 0.0, 1.0), uv.y)).r;
+              rowSum += texture2D(uDepthMap, vec2(clamp(uv.x - 0.08, 0.0, 1.0), uv.y)).r;
+              rowSum += texture2D(uDepthMap, vec2(clamp(uv.x + 0.08, 0.0, 1.0), uv.y)).r;
+              rowSum += texture2D(uDepthMap, vec2(clamp(uv.x + 0.16, 0.0, 1.0), uv.y)).r;
+              d = mix(d, rowSum * 0.2, fasciaWeight * 0.70);
+            }
+
+            // Smooth S-curve keeps midground stable while foreground & background separate cleanly
+            d = mix(d, smoothstep(0.04, 0.96, d), 0.30);
             vDepth = d;
             vec3 pos = position;
-            pos.z += (d - 0.5) * uDepthScale * uPlaneH * uDepthEnabled * edgeMask;
+            float zOff = (d - 0.5) * uDepthScale * 0.85 * uPlaneH * uDepthEnabled;
+            // Exact pinhole-camera projection compensation: ZERO distortion at (0°, 0°) center,
+            // every pillar & fascia light strip stays 100% razor-straight while orbiting reveals TRUE 3D parallax!
+            float fitZ = max(20.0, uCamFitZ);
+            float perspScale = clamp((fitZ - zOff) / fitZ, 0.65, 1.35);
+            pos.xy *= perspScale * mix(1.0, uOverscanScale, uDepthEnabled);
+            pos.z += zOff;
             gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
           }
         `,
@@ -7430,18 +7584,34 @@
 
     function ensureSpatial3dControls(container) {
       if (!container) return;
-      let bar = container.querySelector('#spatial3dControlBar');
+      const dock = document.getElementById('spatial3dControlDock');
+      const mountTarget = dock || container;
+      if (dock) {
+        dock.style.justifyContent = 'space-between';
+        const navBar = container.querySelector('.viewer-controls-bar');
+        if (navBar && navBar.parentElement !== dock) {
+          navBar.style.position = 'static';
+          navBar.style.top = 'auto';
+          navBar.style.right = 'auto';
+          navBar.style.left = 'auto';
+          navBar.style.marginLeft = 'auto';
+          dock.appendChild(navBar);
+        }
+      }
+      let bar = document.getElementById('spatial3dControlBar');
       if (!bar) {
         bar = document.createElement('div');
         bar.id = 'spatial3dControlBar';
-        bar.style.cssText = 'position:absolute; top:12px; left:12px; z-index:26; display:flex; align-items:center; gap:5px; background:rgba(8,14,26,0.86); backdrop-filter:blur(8px); border:1px solid rgba(56,189,248,0.4); border-radius:999px; padding:4px 8px; font-family:"Plus Jakarta Sans",sans-serif; font-size:10.5px; color:#e2e8f0; box-shadow:0 4px 16px rgba(0,0,0,0.45);';
+        bar.style.cssText = (dock
+          ? 'display:flex; align-items:center; gap:6px; background:rgba(8,14,26,0.92); border:1px solid rgba(56,189,248,0.4); border-radius:999px; padding:4px 10px; font-family:"Plus Jakarta Sans",sans-serif; font-size:10.5px; color:#e2e8f0;'
+          : 'position:absolute; bottom:52px; left:12px; z-index:26; display:flex; align-items:center; gap:5px; background:rgba(8,14,26,0.86); backdrop-filter:blur(8px); border:1px solid rgba(56,189,248,0.4); border-radius:999px; padding:4px 8px; font-family:"Plus Jakarta Sans",sans-serif; font-size:10.5px; color:#e2e8f0; box-shadow:0 4px 16px rgba(0,0,0,0.45);');
         bar.innerHTML = `
           <span id="spatial3dBadge" style="font-weight:800; color:#38bdf8; letter-spacing:0.03em; white-space:nowrap;">3D DEPTH</span>
           <button type="button" id="btnSpatial3dToggle" style="padding:2px 8px; border-radius:999px; border:1px solid rgba(56,189,248,0.5); background:#0284c7; color:#fff; font-weight:700; font-size:10px; cursor:pointer;">3D ON</button>
           <button type="button" id="btnSpatial3dStrength" style="padding:2px 7px; border-radius:999px; border:1px solid rgba(255,255,255,0.2); background:rgba(255,255,255,0.08); color:#e2e8f0; font-weight:700; font-size:10px; cursor:pointer;">Normal</button>
           <button type="button" id="btnSpatial3dReset" title="Reset 3D View" style="padding:2px 6px; border-radius:999px; border:1px solid rgba(255,255,255,0.2); background:rgba(255,255,255,0.06); color:#cbd5e1; font-size:10px; cursor:pointer;"><i class="fa-solid fa-rotate-left"></i></button>
         `;
-        container.appendChild(bar);
+        mountTarget.appendChild(bar);
         bar.querySelector('#btnSpatial3dToggle').onclick = (e) => {
           e.stopPropagation();
           window.setSpatial3dEnabled(!window.__RECTILINEAR_VIEWER_STATE__.depthEnabled);
@@ -7459,6 +7629,8 @@
           st.zoom = 1.0; st.panX = 0; st.panY = 0;
           updateRectilinearCameraTransform();
         };
+      } else if (dock && bar.parentElement !== dock) {
+        dock.appendChild(bar);
       }
       syncSpatial3dControlBar();
     }
@@ -7466,8 +7638,23 @@
     function syncSpatial3dControlBar() {
       const st = window.__RECTILINEAR_VIEWER_STATE__;
       const bar = document.getElementById('spatial3dControlBar');
+      const dock = document.getElementById('spatial3dControlDock');
+      const container = document.getElementById('viewer-container');
       if (!bar || !st) return;
       const is360 = window.__PHOTO_VIEWER_PROJECTION_MODE__ !== 'RECTILINEAR_WIDE';
+      if (dock) {
+        dock.style.display = 'flex';
+        const navBar = dock.querySelector('.viewer-controls-bar') || (container && container.querySelector('.viewer-controls-bar'));
+        if (is360 && container && navBar && navBar.parentElement === dock) {
+          navBar.style.position = '';
+          navBar.style.top = '';
+          navBar.style.right = '';
+          navBar.style.left = '';
+          navBar.style.marginLeft = '';
+          container.appendChild(navBar);
+          dock.style.display = 'none';
+        }
+      }
       bar.style.display = is360 ? 'none' : 'flex';
       const badge = bar.querySelector('#spatial3dBadge');
       const toggle = bar.querySelector('#btnSpatial3dToggle');
@@ -7499,6 +7686,9 @@
       }
       if (st.depthMaterial && st.depthMaterial.uniforms) {
         st.depthMaterial.uniforms.uDepthEnabled.value = st.depthEnabled ? 1.0 : 0.0;
+        if (st.depthMaterial.uniforms.uOverscanScale) {
+          st.depthMaterial.uniforms.uOverscanScale.value = st.depthEnabled ? (st.overscanScale || 1.075) : 1.0;
+        }
       }
       syncSpatial3dControlBar();
       updateRectilinearCameraTransform();
@@ -7534,9 +7724,14 @@
       if (!st || !photoPlane) return;
       const tok = (st.depthLoadToken = (st.depthLoadToken || 0) + 1);
       const activeBg = getActiveBoothBackground(projectData || window.activeProjectData);
-      const s3d = activeBg?.spatial3d || projectData?.freeBoothQualityReport?.spatial3d || null;
-      const geom = activeBg?.geometryCorrection || projectData?.freeBoothQualityReport?.geometryCorrection || null;
+      // Version-bound depth lookup: NEVER allow ORIGINAL or an unrelated version to inherit CLEANED's depth map!
+      const bgIsOriginal = Boolean(activeBg && (activeBg.isOriginal === true || /original/i.test(String(activeBg.sourceType || activeBg.label || ''))));
+      const cleanedReportUrl = projectData?.freeBoothQualityReport?.cleaned?.url || projectData?.freeBoothQualityReport?.masterUrl || null;
+      const bgMatchesReport = Boolean(!bgIsOriginal && activeBg && cleanedReportUrl && activeBg.url === cleanedReportUrl);
+      const s3d = activeBg?.spatial3d || (bgMatchesReport ? projectData?.freeBoothQualityReport?.spatial3d : null) || null;
+      const geom = activeBg?.geometryCorrection || (bgMatchesReport ? projectData?.freeBoothQualityReport?.geometryCorrection : null) || null;
       st.horizonTiltCorrectedDeg = Number(s3d?.horizonTiltCorrectedDeg ?? geom?.tiltDeg ?? 0);
+      st.depthFallbackReason = s3d?.fallbackReason ? String(s3d.fallbackReason).replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 64) : (bgIsOriginal ? 'VERSION_ORIGINAL_NO_AI_DEPTH' : null);
       if (s3d?.optimalDepthScale) st.depthScale = Math.min(0.115, Number(s3d.optimalDepthScale));
       if (s3d?.optimalCameraZFactor) st.optimalCameraZFactor = Math.max(0.96, Math.min(1.06, Number(s3d.optimalCameraZFactor)));
       if (s3d?.optimalFov) st.baseFov = Number(s3d.optimalFov);
@@ -7544,7 +7739,7 @@
 
       // Apply immediate client-estimated depth so 3D works on Frame 1 even for older booths or slow downloads
       const est = buildEstimatedDepthDataFromImage(img);
-      const installDepth = (texObj, dataArr, dw, dh, srcLabel) => {
+      const installDepth = (texObj, dataArr, dw, dh, srcLabel, fbReason) => {
         if (st.depthLoadToken !== tok) { try { texObj.dispose(); } catch (e) {} return; }
         if (st.depthTex && st.depthTex !== texObj) { try { st.depthTex.dispose(); } catch (e) {} }
         st.depthTex = texObj;
@@ -7552,19 +7747,23 @@
         st.depthW = dw;
         st.depthH = dh;
         st.depthSource = srcLabel;
+        if (fbReason !== undefined) st.depthFallbackReason = fbReason;
         if (st.depthMaterial && st.depthMaterial.uniforms) {
           st.depthMaterial.uniforms.uDepthMap.value = texObj;
           st.depthMaterial.uniforms.uDepthScale.value = Math.min(0.145, st.depthScale * st.depthStrength);
           st.depthMaterial.uniforms.uDepthEnabled.value = st.depthEnabled ? 1.0 : 0.0;
+          if (st.depthMaterial.uniforms.uOverscanScale) {
+            st.depthMaterial.uniforms.uOverscanScale.value = st.depthEnabled ? (st.overscanScale || 1.075) : 1.0;
+          }
           st.depthMaterial.needsUpdate = true;
         }
         syncSpatial3dControlBar();
         updateRectilinearCameraTransform();
       };
-      installDepth(est.tex, est.data, est.width, est.height, est.source);
+      installDepth(est.tex, est.data, est.width, est.height, est.source, st.depthFallbackReason || 'DEPTH_URL_MISSING');
 
-      // Upgrade seamlessly to server AI Depth Anything V2 Small PNG (authenticated V7 asset!) if available
-      const depthUrl = activeBg?.depthMapUrl || s3d?.depthUrl || null;
+      // Upgrade seamlessly to server AI Depth Anything V2 Small PNG (authenticated V7 asset, strictly bound to activeBg!)
+      const depthUrl = bgIsOriginal ? null : (activeBg?.depthMapUrl || s3d?.depthUrl || null);
       if (depthUrl) {
         try {
           const dImg = await loadBoothImageElement(depthUrl, { projectId: projectData?.id || window.activeProjectId || null, projectData });
@@ -7581,7 +7780,7 @@
           dTex.encoding = THREE.LinearEncoding;
           dTex.needsUpdate = true;
           const sampled = extractDepthArrayFromImage(dImg);
-          installDepth(dTex, sampled.data, sampled.width, sampled.height, s3d?.source || 'DEPTH_ANYTHING_V2_SMALL');
+          installDepth(dTex, sampled.data, sampled.width, sampled.height, s3d?.source || 'DEPTH_ANYTHING_V2_SMALL', null);
           if (window.__VSHOW_TEST_DIAG__) {
             window.__VSHOW_TEST_DIAG__.record('VIEWER', 'SPATIAL_3D_DEPTH_LOADED', {
               severity: 'INFO', result: 'OK', projectId: projectData?.id || window.activeProjectId || null,
@@ -7589,7 +7788,14 @@
             });
           }
         } catch (e) {
-          // Keep clean client-estimated 3D depth fallback honestly labeled
+          const rawCode = String((e && (e.status || e.code || e.name)) || 'FETCH_ERR').replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, 40);
+          st.depthFallbackReason = 'DEPTH_ASSET_' + rawCode;
+          if (window.__VSHOW_TEST_DIAG__) {
+            window.__VSHOW_TEST_DIAG__.record('VIEWER', 'SPATIAL_3D_DEPTH_FALLBACK', {
+              severity: 'WARN', result: 'DEGRADED', projectId: projectData?.id || window.activeProjectId || null,
+              meta: { reason: st.depthFallbackReason, source: st.depthSource }
+            });
+          }
         }
       }
     }
@@ -7641,6 +7847,12 @@
       camera.updateMatrixWorld(true);
       if (st.depthMaterial && st.depthMaterial.uniforms) {
         st.depthMaterial.uniforms.uLightDir.value.set(Math.sin(yawRad) * 2.2, Math.sin(pitchRad) * 2.2);
+        if (st.depthMaterial.uniforms.uCamFitZ) {
+          st.depthMaterial.uniforms.uCamFitZ.value = st.fitZ || 110.0;
+        }
+        if (st.depthMaterial.uniforms.uOverscanScale) {
+          st.depthMaterial.uniforms.uOverscanScale.value = st.depthEnabled ? (st.overscanScale || 1.075) : 1.0;
+        }
       }
       if (controls) {
         controls.enabled = false;
@@ -7686,7 +7898,9 @@
           orbitPitchDeg: Number((st.orbitPitchDeg || 0).toFixed(2)),
           horizonTiltCorrectedDeg: Number((st.horizonTiltCorrectedDeg || 0).toFixed(3)),
           depthWidth: st.depthW,
-          depthHeight: st.depthH
+          depthHeight: st.depthH,
+          fallbackReason: st.depthFallbackReason || null,
+          overscanScale: st.depthEnabled ? (st.overscanScale || 1.075) : 1.0
         }
       };
       if (typeof updateFovButtonLabel === 'function') updateFovButtonLabel();
@@ -7715,7 +7929,21 @@
         st.dragStartPanY = st.panY;
         st.dragStartYaw = st.orbitYawDeg || 0;
         st.dragStartPitch = st.orbitPitchDeg || 0;
+        st.dragStartTs = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+        st.dragPointerType = e.pointerType || 'unknown';
         try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+        if (window.__VSHOW_TEST_DIAG__) {
+          window.__VSHOW_TEST_DIAG__.record('VIEWER', 'DRAG_START', {
+            meta: {
+              pointerType: st.dragPointerType,
+              mode: window.__PHOTO_VIEWER_PROJECTION_MODE__,
+              depthEnabled: Boolean(st.depthEnabled),
+              zoom: Number((st.zoom || 1).toFixed(2)),
+              startYaw: Number(st.dragStartYaw.toFixed(2)),
+              startPitch: Number(st.dragStartPitch.toFixed(2))
+            }
+          });
+        }
       });
 
       canvas.addEventListener('pointermove', (e) => {
@@ -7756,7 +7984,30 @@
         }
       });
 
-      const endDrag = () => { st.isDragging = false; };
+      const endDrag = (ev) => {
+        if (!st.isDragging) return;
+        st.isDragging = false;
+        if (window.__VSHOW_TEST_DIAG__) {
+          const endYaw = Number((st.orbitYawDeg || 0).toFixed(2));
+          const endPitch = Number((st.orbitPitchDeg || 0).toFixed(2));
+          window.__VSHOW_TEST_DIAG__.record('VIEWER', 'DRAG_END', {
+            durationMs: st.dragStartTs ? Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - st.dragStartTs) : null,
+            meta: {
+              pointerType: st.dragPointerType || 'unknown',
+              mode: window.__PHOTO_VIEWER_PROJECTION_MODE__,
+              depthEnabled: Boolean(st.depthEnabled),
+              zoomedPan: Boolean(!st.depthEnabled || st.zoom > 1.08),
+              startYaw: Number((st.dragStartYaw || 0).toFixed(2)),
+              endYaw,
+              deltaYaw: Number((endYaw - (st.dragStartYaw || 0)).toFixed(2)),
+              startPitch: Number((st.dragStartPitch || 0).toFixed(2)),
+              endPitch,
+              deltaPitch: Number((endPitch - (st.dragStartPitch || 0)).toFixed(2)),
+              cancelledBy: ev && ev.type ? ev.type : 'pointerup'
+            }
+          });
+        }
+      };
       canvas.addEventListener('pointerup', endDrag);
       canvas.addEventListener('pointercancel', endDrag);
       canvas.addEventListener('lostpointercapture', endDrag);
@@ -11684,6 +11935,10 @@
             maskUrl: v.maskUrl || null,
             overlayUrl: v.overlayUrl || null,
             peopleRemoval: v.peopleRemoval || null,
+            geometryCorrection: v.geometryCorrection || null,
+            depthMapUrl: v.depthMapUrl || v.spatial3d?.depthUrl || null,
+            depthMap: v.depthMap || null,
+            spatial3d: v.spatial3d || null,
             qualityWarnings: v.qualityWarnings || [],
             normalFov: v.normalFov || 50,
             wideFov: v.wideFov || 60,
@@ -11711,6 +11966,10 @@
           maskUrl: project.activeBackground.maskUrl || null,
           overlayUrl: project.activeBackground.overlayUrl || null,
           peopleRemoval: project.activeBackground.peopleRemoval || null,
+          geometryCorrection: project.activeBackground.geometryCorrection || null,
+          depthMapUrl: project.activeBackground.depthMapUrl || project.activeBackground.spatial3d?.depthUrl || null,
+          depthMap: project.activeBackground.depthMap || null,
+          spatial3d: project.activeBackground.spatial3d || null,
           qualityWarnings: project.activeBackground.qualityWarnings || [],
           normalFov: project.activeBackground.normalFov || 50,
           wideFov: project.activeBackground.wideFov || 60,

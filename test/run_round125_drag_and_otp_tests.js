@@ -1,8 +1,8 @@
 // Standalone Node regression test for the actual free-booth handlers. No outbound calls.
 const fs = require('node:fs'), path = require('node:path');
 const root = path.resolve(__dirname, '../virtual-tradeshow-commercial-v1/app_build');
-const html = fs.readFileSync(path.join(root,'client/index.html'),'utf8');
-const server = fs.readFileSync(path.join(root,'server/index.js'),'utf8');
+const html = fs.readFileSync(path.join(root,'client/index.html'),'utf8').replace(/\r\n/g,'\n');
+const server = fs.readFileSync(path.join(root,'server/index.js'),'utf8').replace(/\r\n/g,'\n');
 const patched = true;
 const functions = ['handleFreeBoothSubmit','initiateCleanEmailVerification','handleResendOtp','bindRectilinearViewerInteractions','applyCameraViewPreset'].map(name=>{
   const start = html.search(new RegExp('^    (?:async )?function '+name+'\\(', 'm'));
