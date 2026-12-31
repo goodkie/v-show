@@ -1,0 +1,53 @@
+{
+  "checkedAt": "2026-12-30T06:36:31.373Z",
+  "previewOrigin": "https://3d2r-dark-minimal-flow-preview-production.up.railway.app",
+  "previewGitCommit": "b7b1aaa262fe514e2d0fbce9d284368d969bac82",
+  "prodGitCommit": "ab7c13f62aee54ab6f55dd4ffae08857db695949",
+  "prodTestDiagScriptStatus": 200,
+  "prodTestDiagIsJavaScript": false,
+  "prodTestDiagContentType": "text/html; charset=UTF-8",
+  "coldLoadTimingsMs": {
+    "pillLoadedMs": 40203,
+    "recAutoStartedMs": 86686
+  },
+  "enrollmentParamStripped": true,
+  "locationSearchAfterEnroll": "?testDiagAutoStart=1",
+  "recordingActiveBeforePhotoSelection": true,
+  "pillPosition": {
+    "left": 10,
+    "bottomGap": 10,
+    "width": 151,
+    "height": 30
+  },
+  "initialPillText": "REC · 2 ev · SYNCED",
+  "afterSnapshotPillText": "REC · 3 ev · SYNCED",
+  "syncState": "SYNCED",
+  "queuedCount": 0,
+  "eventSeqCount": 3,
+  "syncedCount": 3,
+  "exportJsonCheck": {
+    "httpStatus": 200,
+    "schema": "vshow.testdiag.v1",
+    "eventCount": 3,
+    "hasViewerSnapshot": true,
+    "droppedEvents": 0,
+    "containsEnrollCode": false,
+    "containsSessionToken": false
+  },
+  "copyErrorReportCheck": {
+    "ok": true,
+    "lineCount": 6,
+    "hasHeader": true,
+    "showsSyncedZeroQueued": true,
+    "containsEnrollCode": false
+  },
+  "reportPreviewCheck": {
+    "httpStatus": 200,
+    "canAutoPost": false,
+    "previewOnlyConfirmFalse": true,
+    "issueUrl": "https://github.com/goodkie/v-show/issues/4",
+    "containsEnrollCode": false
+  },
+  "postDeleteStatus": 404,
+  "overallStatus": "PASS"
+}

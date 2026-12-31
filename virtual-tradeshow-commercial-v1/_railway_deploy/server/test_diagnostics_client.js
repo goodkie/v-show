@@ -388,11 +388,32 @@
 
   function snapshotViewer(label) {
     var v = window.__FREE_BOOTH_VIEWER_STATE__ || {};
+    var rs = window.__RECTILINEAR_VIEWER_STATE__ || {};
+    var s3 = v.spatial3d || {};
+    var reducedMotion = false;
+    try { reducedMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) {}
+    var depthEnabled = rs.depthEnabled != null ? Boolean(rs.depthEnabled) : (s3.enabled != null ? Boolean(s3.enabled) : null);
+    var depthSource = rs.depthSource || s3.source || null;
+    var depthFallbackReason = rs.depthFallbackReason || s3.fallbackReason || (v.renderEngine === '2D_RECTILINEAR_FALLBACK' ? 'WEBGL_FALLBACK' : null);
+    if (typeof depthFallbackReason === 'string') depthFallbackReason = redact(depthFallbackReason.replace(/[^A-Za-z0-9_.:-]/g, '_'), 64);
     record('VIEWER', 'VIEWER_SNAPSHOT', { projectId: window.activeProjectId || null, meta: {
-      label: label || 'MANUAL', readyState: window.__BOOTH_VIEWER_READY_STATE__ || null, renderEngine: v.renderEngine || null, projectionMode: v.projectionMode || null,
+      label: label || 'MANUAL', readyState: window.__BOOTH_VIEWER_READY_STATE__ || null, renderEngine: v.renderEngine || null, projectionMode: v.projectionMode || window.__PHOTO_VIEWER_PROJECTION_MODE__ || null,
       decodedWidth: v.decodedWidth || null, decodedHeight: v.decodedHeight || null, firstFrameVerified: Boolean(v.firstFrameVerified),
       canvasNonBlackRatio: v.canvasNonBlackRatio == null ? null : v.canvasNonBlackRatio, maxTextureSize: v.maxTextureSize || null,
-      viewerMode: window.VIEWER_MODE || null, navLabel: window.NAV_ACCOUNT_ACTION_LABEL || null
+      viewerMode: window.VIEWER_MODE || null, navLabel: window.NAV_ACCOUNT_ACTION_LABEL || null,
+      depthEnabled: depthEnabled, depthSource: depthSource, depthStrength: rs.depthStrength == null ? null : Number(rs.depthStrength),
+      depthScale: s3.depthScale == null ? (rs.depthScale == null ? null : Number(rs.depthScale)) : Number(s3.depthScale),
+      cameraZFactor: s3.cameraZFactor == null ? (rs.optimalCameraZFactor == null ? null : Number(rs.optimalCameraZFactor)) : Number(s3.cameraZFactor),
+      depthWidth: s3.depthWidth == null ? (rs.depthW || null) : s3.depthWidth, depthHeight: s3.depthHeight == null ? (rs.depthH || null) : s3.depthHeight,
+      orbitYawDeg: rs.orbitYawDeg == null ? (s3.orbitYawDeg == null ? null : Number(s3.orbitYawDeg)) : Number(Number(rs.orbitYawDeg).toFixed(2)),
+      orbitPitchDeg: rs.orbitPitchDeg == null ? (s3.orbitPitchDeg == null ? null : Number(s3.orbitPitchDeg)) : Number(Number(rs.orbitPitchDeg).toFixed(2)),
+      targetYawDeg: rs.targetYawDeg == null ? null : Number(Number(rs.targetYawDeg).toFixed(2)),
+      targetPitchDeg: rs.targetPitchDeg == null ? null : Number(Number(rs.targetPitchDeg).toFixed(2)),
+      maxParallaxDeg: rs.maxParallaxDeg == null ? null : Number(rs.maxParallaxDeg),
+      horizonTiltCorrectedDeg: rs.horizonTiltCorrectedDeg == null ? null : Number(Number(rs.horizonTiltCorrectedDeg).toFixed(3)),
+      reducedMotion: reducedMotion, autoSway: rs.autoSway == null ? null : Boolean(rs.autoSway),
+      depthFallbackReason: depthFallbackReason, zoom: rs.zoom == null ? null : Number(Number(rs.zoom).toFixed(3)),
+      isDragging: Boolean(rs.isDragging)
     } });
   }
 
@@ -435,6 +456,8 @@
   // ── UI ──────────────────────────────────────────────────────────────────────────────────────────
   function el(tag, css, html) { var e = document.createElement(tag); if (css) e.style.cssText = css; if (html != null) e.innerHTML = html; return e; }
   function buildUi() {
+    var bootPill = document.getElementById('vshowTestDiagBootPill');
+    if (bootPill && bootPill.parentNode) bootPill.parentNode.removeChild(bootPill);
     if (document.getElementById('vshowTestDiagRoot')) return;
     var root = el('div', 'position:fixed; left:10px; bottom:10px; z-index:2147483000; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:11px; color:#e2e8f0;');
     root.id = 'vshowTestDiagRoot'; root.setAttribute('data-testid', 'test-diag-root');
@@ -511,10 +534,23 @@
     renderList();
   }
 
+  function enrollWithCode(code, autoStart) {
+    if (!code) return Promise.resolve(false);
+    return origFetch('/api/test-diag/enroll', { method: 'POST', headers: authHeaders(), body: JSON.stringify({ code: String(code) }) })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (d && d.enrollToken) {
+          sessionStorage.setItem(LS_ENROLL, d.enrollToken);
+          return autoStart ? start() : Promise.resolve(true);
+        }
+        return false;
+      }).catch(function () { return false; });
+  }
+
   // ── boot ────────────────────────────────────────────────────────────────────────────────────────
   var api = {
     __loaded: true, schema: SCHEMA, record: record, start: start, stop: stop, deleteAll: deleteAll, flush: flush, newTrace: newTrace, snapshotViewer: snapshotViewer,
-    exportJson: exportJson, localSummaryText: localSummaryText, isRecording: function () { return S.recording; },
+    enrollWithCode: enrollWithCode, exportJson: exportJson, localSummaryText: localSummaryText, isRecording: function () { return S.recording; },
     state: function () { return { recording: S.recording, sessionId: S.sessionId, traceId: S.traceId, seq: S.seq, sync: S.sync, queued: S.queued, synced: S.synced, failedStep: S.failedStep, lastCritical: S.lastCritical, events: S.ring.slice() }; },
     sanitizeMeta: cleanMeta, redact: redact,
     // test hook: lets the QA harness read the session token without UI (still test-build only)

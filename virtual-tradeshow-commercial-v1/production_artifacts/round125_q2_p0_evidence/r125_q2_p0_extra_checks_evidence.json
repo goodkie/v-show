@@ -1,0 +1,64 @@
+{
+  "executedAt": "2026-12-31T00:46:24.773Z",
+  "mode": "LOCAL_TEST_EXTRA_CHECKS",
+  "comparableNavigationToRecMs": {
+    "environmentNote": "Local 127.0.0.1 + SwiftShader headless Chrome (network RTT ~1ms vs remote Railway Preview RTT in Q1; both load full 5.2MB homepage with lazy demo iframes deferred)",
+    "coldNavToBootPillMs": 1296,
+    "coldNavToDiagPillMs": 1309,
+    "coldNavToRecMs": 3599,
+    "coldNavToSyncedMs": 3844,
+    "coldUrlParamStripped": true,
+    "warmNavToBootPillMs": 1039,
+    "warmNavToDiagPillMs": 1178,
+    "warmNavToRecMs": 1196
+  },
+  "visibleOtpUiAndRace": {
+    "visiblePanelOpened": true,
+    "resendRotatedPollSecret": true,
+    "oldCodeRejectedHttpStatus": 400,
+    "verifyToFirstFrameMs": 30010,
+    "serverProjectsCreatedCount": 1,
+    "otpVerifiedEventCount": 1,
+    "transitionVerifiedEventCount": 1,
+    "sameLoggedInAccountForcedVisibleOtpAgain": true
+  },
+  "sphere360ContinuousSeam": {
+    "mode": "SPHERE_360",
+    "unrestrictedAzimuth": true,
+    "startAzDeg": 0,
+    "heldDragAzDeg": -75.67,
+    "heldDragCanvasDiff": 58.502,
+    "seamAzTraceDeg": [
+      0,
+      -75.67,
+      166.98,
+      53.52,
+      -63.53,
+      -180.92
+    ],
+    "crossed180Seam": true,
+    "resetAzDeg": -7.1,
+    "reentryDragAzDeg": -111.73
+  },
+  "panoramicImmersiveContinuousSeam": {
+    "rendererType": "PANORAMIC_IMMERSIVE",
+    "textureDimensions": "4096x2048",
+    "startYawDeg": 0,
+    "heldDragYawDeg": 144.99,
+    "heldDragPointerActive": true,
+    "heldDragCanvasDiff": 105.15,
+    "seamYawTraceDeg": [
+      0,
+      144.99,
+      289.97,
+      74.96,
+      219.95,
+      4.93
+    ],
+    "crossed180Seam": true,
+    "wrapped360Modulus": true,
+    "resetYawDeg": 0,
+    "reentryDragYawDeg": 144.99
+  },
+  "overallStatus": "PASS"
+}

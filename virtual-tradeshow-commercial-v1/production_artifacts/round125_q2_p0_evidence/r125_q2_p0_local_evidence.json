@@ -1,0 +1,92 @@
+{
+  "executedAt": "2026-12-31T00:45:31.624Z",
+  "port": 9341,
+  "mode": "LOCAL_TEST_NO_DEPLOY",
+  "otpServerMatrix": {
+    "guestFreshSent": true,
+    "sameAccountFreshForcedOtp": true,
+    "oldClientCompatPreserved": true,
+    "expiredSessionFreshSent": true,
+    "diffEmailFreshSent": true,
+    "dupClickWithin5sIdempotent": true,
+    "resendAfter5sRotatedPollSecret": true,
+    "stalePollRejected": true
+  },
+  "depthAssetIsolation": {
+    "unauth": 401,
+    "owner": 200,
+    "crossAccountNonOwner": 403,
+    "source": "DEPTH_ANYTHING_V2_SMALL"
+  },
+  "diagnosticsColdWarm": {
+    "homepageReadyMs": 1893,
+    "lazyDemoIframesDeferred": true,
+    "coldModalToRecMs": 1748,
+    "urlContainsSecret": false,
+    "offlineQueuedBeforeReconnect": 4,
+    "reconnectedSyncedZeroQueued": true,
+    "warmPillVisibleMs": 934,
+    "warmFullDiagLoadedMs": 943
+  },
+  "hudPlacement": {
+    "barBottom": 51,
+    "navBottom": 58,
+    "viewerTop": 78,
+    "barOverlapsViewer": false,
+    "navOverlapsViewer": false
+  },
+  "centerLabelsAndOverscan": {
+    "resPillText": "3840×1985 · 4K MASTER (PEOPLE KEPT)",
+    "fbqBadgeText": "3877×2004 · Master (Removal Skipped)",
+    "fbqMetaText": "Original 4000×2250 retained immutably · Included Free (0 tokens) · Showing 3840×1985 master (people kept)",
+    "centerOverscanScale": 1,
+    "orbitOverscanScale": 1.0515
+  },
+  "livePointerDrag": {
+    "mouseHoldYawDeg": -4.936335403726708,
+    "mouseHoldPitchDeg": 0.9612616559233995,
+    "mouseHoldStillDragging": true,
+    "mouseHoldCanvasDiff": 27.201,
+    "touchHoldYawDeg": -4.611801242236025,
+    "touchHoldPitchDeg": 0.7209462419425496,
+    "touchHoldCanvasDiff": 26.485,
+    "zoomed2dPan": {
+      "yaw": 0,
+      "panX": 13.350856332269435
+    },
+    "pinEditLocked": {
+      "yaw": 0,
+      "dragging": false
+    }
+  },
+  "cornerMargins": {
+    "centerBorderBlackRatio": 0,
+    "leftOrbitBorderBlackRatio": 0.172,
+    "rightOrbitBorderBlackRatio": 0.188,
+    "nonBlackCenter": 0.9923,
+    "nonBlackLeft": 0.9861,
+    "nonBlackRight": 0.983
+  },
+  "snapshotExportFieldsVerified": {
+    "label": "POST_DRAG_Q2",
+    "depthEnabled": true,
+    "depthSource": "DEPTH_ANYTHING_V2_SMALL",
+    "depthStrength": 1,
+    "depthScale": 0.103,
+    "reducedMotion": false,
+    "autoSway": false,
+    "depthFallbackReason": null,
+    "dragEndEventCount": 4
+  },
+  "versionBoundDepthCheck": {
+    "bgIsOriginal": true,
+    "bgMatchesReport": false,
+    "wouldInheritDepth": false
+  },
+  "sphere360Check": {
+    "minAzIsNegInf": true,
+    "maxAzIsInf": true,
+    "rotatedYaw": 120
+  },
+  "overallStatus": "PASS"
+}

@@ -880,13 +880,25 @@ def composite_inpaint_strictly_in_mask(orig_bgr: np.ndarray, inpaint_bgr: np.nda
     if mask_u8.shape[0] != h or mask_u8.shape[1] != w:
         mask_u8 = cv2.resize(mask_u8, (w, h), interpolation=cv2.INTER_LINEAR)
 
-    # Soft feathered alpha (Gaussian blur of binary mask) so transitions on floor/walls are seamless
-    feather_sigma = max(2.5, min(6.0, min(w, h) * 0.003))
+    # Soft feathered alpha (tighter edge feather + logo/text contrast preservation near mask rim)
+    feather_sigma = max(1.8, min(4.2, min(w, h) * 0.0022))
     alpha = cv2.GaussianBlur(mask_u8.astype(np.float32) / 255.0, (0, 0), sigmaX=feather_sigma)
-    # Keep core mask solid 1.0 where original binary mask is interior
+    # Keep core mask solid 1.0 where original binary mask is interior (bystanders still fully removed!)
     core_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
     core = cv2.erode(mask_u8, core_k, iterations=1) > 127
     alpha[core] = 1.0
+    # Strictly outside dilated rim, preserve bit-for-bit original printed logos/signage/text
+    rim_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    boundary_ring = (mask_u8 == 0) & (cv2.dilate(mask_u8, rim_k, iterations=1) > 0)
+    if np.any(boundary_ring):
+        orig_gray = cv2.cvtColor(orig_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        gx = cv2.Sobel(orig_gray, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(orig_gray, cv2.CV_32F, 0, 1, ksize=3)
+        grad_mag = np.sqrt(gx * gx + gy * gy)
+        # Sharp typography/logo edges right along the mask fringe keep original pixels cleanly
+        strong_edge = boundary_ring & (grad_mag > 42.0)
+        alpha[strong_edge] *= 0.25
+    alpha[mask_u8 == 0] = np.minimum(alpha[mask_u8 == 0], 0.35)
     alpha = np.clip(alpha, 0.0, 1.0)[:, :, np.newaxis]
 
     comp = orig_bgr.astype(np.float32) * (1.0 - alpha) + inpaint_bgr.astype(np.float32) * alpha
