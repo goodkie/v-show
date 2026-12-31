@@ -3773,7 +3773,7 @@ async function autoPromoteVerifiedBooth(result, clientIp, req = null, res = null
     try {
       const shared = await autoPromoteInFlightMap.get(inflightKey);
       if (shared) {
-        for (const k of ['project', 'projectId', 'previewUrl', 'originalUrl', 'customerToken', 'accountId', 'freeBoothQualityReport', 'assetReadiness']) {
+        for (const k of ['project', 'projectId', 'previewUrl', 'originalUrl', 'customerToken', 'accountId', 'freeBoothQualityReport', 'assetReadiness', 'challengeId', 'clientOperationId']) {
           if (shared[k] !== undefined) result[k] = shared[k];
         }
       }
@@ -3828,6 +3828,15 @@ async function autoPromoteVerifiedBooth(result, clientIp, req = null, res = null
           bypass: false
         });
 
+        // Immediately bind project to this exact authenticated challenge/operation before mastering
+        await db.bindProjectToChallengeOrOperation({
+          email: result.email,
+          verificationToken: result.verificationToken,
+          challengeId: result.challengeId || null,
+          clientOperationId: result.clientOperationId || null,
+          projectId: project.id
+        });
+
         // Tier 0 R2 Backup
         try {
           const { BackupManager } = require('./offsite_backup/backup_manager');
@@ -3858,12 +3867,13 @@ async function autoPromoteVerifiedBooth(result, clientIp, req = null, res = null
           skipAutoMastering: false
         });
 
-        // Update verification entry with project reference
-        await db.mutate(d => {
-          const entry = (d.emailVerifications || []).find(v => v.normalizedEmail === db.normalizeEmail(result.email) && v.status === 'VERIFIED');
-          if (entry) {
-            entry.projectId = finalized.updatedProject.id;
-          }
+        // Bind finalized project to the exact authenticated challenge/operation entry (NEVER first verified entry)
+        await db.bindProjectToChallengeOrOperation({
+          email: result.email,
+          verificationToken: result.verificationToken,
+          challengeId: result.challengeId || null,
+          clientOperationId: result.clientOperationId || null,
+          projectId: finalized.updatedProject.id
         });
 
         result.project = finalized.updatedProject;
@@ -3953,6 +3963,7 @@ app.post(['/api/free-funnel/email/send-code', '/api/free-funnel/email/send-verif
       verificationSent: true,
       emailDispatched: true,
       maskedEmail,
+      challengeId: result.challengeId || null,
       pollSecret: result.pollSecret || null,
       provider: emailDispatchResult?.provider || 'EMAIL_SERVICE',
       messageId: emailDispatchResult?.messageId,
@@ -4016,8 +4027,9 @@ app.get('/api/free-funnel/email/poll-status', async (req, res) => {
   try {
     const email = (req.query.email || '').trim();
     const pollSecret = (req.query.pollSecret || '').trim() || null;
+    const operationId = (req.query.operationId || req.query.clientOperationId || '').trim() || null;
     const clientIp = getClientIp(req);
-    let result = db.checkEmailVerificationStatus(email, pollSecret);
+    let result = db.checkEmailVerificationStatus(email, pollSecret, operationId);
     if (result && result.verified && result.cryptographicProof) {
       result = await autoPromoteVerifiedBooth(result, clientIp, req, res);
     }
@@ -4127,25 +4139,40 @@ app.get('/api/internal/dev/free-preview/ip-diagnostics', (req, res) => {
   }
 });
 
+// Single-flight map for POST /api/free-funnel/preview keyed by authenticated email + operation/challenge
+const previewOperationInFlightMap = new Map();
+
 // 1. Free Preview Generation (1 Photo + Business Name + Verified Email)
 app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) => {
+  let committedProjectId = null;
+  let clientOperationId = null;
+  let resolvedChallengeId = null;
+  let opInflightKey = null;
+  let resolveOpInflight = null;
+  let rejectOpInflight = null;
   try {
     const businessName = (req.body.businessName || '').trim();
     const email = (req.body.email || req.body.workEmail || '').trim();
     const confirmEmail = (req.body.confirmEmail || '').trim();
     const verificationToken = req.body.verificationToken || null;
+    const pollSecret = (req.body.pollSecret || '').trim() || null;
+    clientOperationId = (req.body.clientOperationId || req.headers['x-idempotency-key'] || '').trim() || null;
 
     if (!businessName) {
       return res.status(400).json({
         error: 'BUSINESS_NAME_REQUIRED',
-        message: 'Please enter your business name.'
+        message: 'Please enter your business name.',
+        projectCreated: false,
+        commitStage: 'PRE_CREATE'
       });
     }
 
     if (!email) {
       return res.status(400).json({
         error: 'EMAIL_REQUIRED',
-        message: 'Please enter your work email address.'
+        message: 'Please enter your work email address.',
+        projectCreated: false,
+        commitStage: 'PRE_CREATE'
       });
     }
 
@@ -4157,30 +4184,88 @@ app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) =>
       existingAuth.account.emailVerified === true &&
       existingAuth.account.emailNormalized === normEmail
     );
-    const hasCryptographicEmailProof = Boolean(
-      verificationToken && db.validateCryptographicVerificationToken(email, verificationToken)
-    );
+    const parsedVerificationToken = verificationToken ? db.parseCryptographicVerificationToken(email, verificationToken) : null;
+    const hasCryptographicEmailProof = Boolean(parsedVerificationToken);
+    resolvedChallengeId = parsedVerificationToken?.challengeId || (req.body.challengeId || '').trim() || null;
     const isSpecialDev = db.isSpecialDeveloperEmail(email) && (hasVerifiedCustomerSession || hasCryptographicEmailProof);
 
     // Strict fail-closed verification: require EITHER cryptographic OTP/magic-link token OR verified active session for this exact email
     if (confirmEmail && normEmail !== db.normalizeEmail(confirmEmail)) {
       return res.status(400).json({
         error: 'EMAILS_DO_NOT_MATCH',
-        message: 'The email addresses do not match.'
+        message: 'The email addresses do not match.',
+        projectCreated: false,
+        commitStage: 'PRE_CREATE'
       });
     }
     if (!hasVerifiedCustomerSession && !hasCryptographicEmailProof) {
       return res.status(400).json({
         error: 'EMAIL_NOT_VERIFIED',
-        message: 'Please verify your work email address before creating your booth.'
+        message: 'Please verify your work email address before creating your booth.',
+        projectCreated: false,
+        commitStage: 'PRE_CREATE'
       });
+    }
+
+    // Authenticated exactly-once operation/challenge deduplication BEFORE creation
+    const opScopeId = clientOperationId || resolvedChallengeId || null;
+    if (opScopeId) {
+      opInflightKey = `${normEmail}:${opScopeId}`;
+      if (previewOperationInFlightMap.has(opInflightKey)) {
+        const sharedPayload = await previewOperationInFlightMap.get(opInflightKey);
+        opInflightKey = null;
+        return res.status(200).json({ ...sharedPayload, idempotentReplay: true });
+      }
+      const existingBound = db.lookupProjectByChallengeOrOperation({
+        email,
+        verificationToken: hasCryptographicEmailProof ? verificationToken : null,
+        pollSecret,
+        challengeId: resolvedChallengeId,
+        clientOperationId
+      });
+      if (existingBound && existingBound.project) {
+        opInflightKey = null;
+        const p = existingBound.project;
+        return res.status(200).json({
+          success: true,
+          idempotentReplay: true,
+          projectCreated: true,
+          commitStage: 'COMMITTED',
+          message: 'YOUR FREE 3D BOOTH IS READY',
+          projectId: p.id,
+          challengeId: existingBound.challengeId || resolvedChallengeId,
+          clientOperationId: existingBound.clientOperationId || clientOperationId,
+          previewUrl: p.activeBackground?.url || p.sourceAsset?.previewUrl || p.photoUrl || null,
+          originalUrl: p.sourceAsset?.originalUrl || p.photoUrl || null,
+          businessName: p.businessName,
+          customerEmail: p.customerEmail,
+          experienceType: p.experienceType || 'PHOTO_IMMERSIVE',
+          coordinateSystem: p.coordinateSystem || 'NORMALIZED_2D',
+          environment: p.environment,
+          isTest: p.isTest,
+          includedInFreeBooth: true,
+          commercialTokensCharged: 0,
+          freeBoothQualityReport: p.freeBoothQualityReport || null,
+          activeBackground: p.activeBackground || null,
+          project: p
+        });
+      }
+      const flightPromise = new Promise((resolve, reject) => {
+        resolveOpInflight = resolve;
+        rejectOpInflight = reject;
+      });
+      flightPromise.catch(() => {});
+      previewOperationInFlightMap.set(opInflightKey, flightPromise);
     }
 
     // Photo quality and presence validation
     if (!req.file && !req.body.photoUrl) {
+      if (opInflightKey) { previewOperationInFlightMap.delete(opInflightKey); opInflightKey = null; }
       return res.status(400).json({
         error: 'BAD_IMAGE_QUALITY',
-        message: 'THIS PHOTO IS TOO SMALL OR BLURRY. Please upload another photo.'
+        message: 'THIS PHOTO IS TOO SMALL OR BLURRY. Please upload another photo.',
+        projectCreated: false,
+        commitStage: 'PRE_CREATE'
       });
     }
 
@@ -4199,10 +4284,13 @@ app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) =>
 
     const clientIp = getClientIp(req);
     if (!req.file && typeof req.body.photoUrl === 'string' && req.body.photoUrl.trim().startsWith('/uploads/')) {
+      if (opInflightKey) { previewOperationInFlightMap.delete(opInflightKey); opInflightKey = null; }
       return res.status(403).json({
         error: 'FOREIGN_ASSET_REFERENCE_FORBIDDEN',
         code: 'FOREIGN_ASSET_REFERENCE_FORBIDDEN',
-        message: 'Forbidden: cannot initialize a booth by referencing an existing private /uploads/ asset.'
+        message: 'Forbidden: cannot initialize a booth by referencing an existing private /uploads/ asset.',
+        projectCreated: false,
+        commitStage: 'PRE_CREATE'
       });
     }
     const photoUrl = req.file ? `/uploads/${req.file.filename}` : req.body.photoUrl;
@@ -4216,6 +4304,17 @@ app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) =>
       deviceId: req.body.deviceId || null,
       bypass: isBypass || hasVerifiedCustomerSession,
       bypassType: isBypass ? bypassType : (hasVerifiedCustomerSession ? 'AUTHENTICATED_CUSTOMER_SESSION' : 'NONE')
+    });
+    committedProjectId = project.id;
+
+    // Bind project immediately after commit so any post-commit timeout/error reconciles to THIS exact projectId
+    await db.bindProjectToChallengeOrOperation({
+      email,
+      verificationToken: hasCryptographicEmailProof ? verificationToken : null,
+      pollSecret,
+      challengeId: resolvedChallengeId,
+      clientOperationId,
+      projectId: project.id
     });
 
     // Real R2 Tier 0 Master Ingestion
@@ -4268,11 +4367,15 @@ app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) =>
       skipAutoMastering
     });
 
-    res.status(201).json({
+    const responsePayload = {
       success: true,
+      projectCreated: true,
+      commitStage: 'COMMITTED',
       message: 'YOUR FREE 3D BOOTH IS READY',
       r2Backup: r2BackupInfo,
       projectId: updatedProject.id,
+      challengeId: resolvedChallengeId,
+      clientOperationId,
       previewUrl: updatedProject.activeBackground?.url || updatedProject.sourceAsset?.previewUrl || photoUrl,
       originalUrl: photoUrl,
       businessName: updatedProject.businessName,
@@ -4290,35 +4393,64 @@ app.post('/api/free-funnel/preview', upload.single('photo'), async (req, res) =>
       activeBackground: updatedProject.activeBackground || null,
       assetReadiness,
       project: updatedProject
-    });
+    };
+    if (resolveOpInflight) resolveOpInflight(responsePayload);
+    if (opInflightKey) { previewOperationInFlightMap.delete(opInflightKey); opInflightKey = null; }
+    res.status(201).json(responsePayload);
   } catch (err) {
+    if (rejectOpInflight) rejectOpInflight(err);
+    if (opInflightKey) { previewOperationInFlightMap.delete(opInflightKey); opInflightKey = null; }
     if (err.code === 'BUSINESS_ALREADY_EXISTS') {
       return res.status(409).json({
         error: 'BUSINESS_ALREADY_EXISTS',
         message: 'A free booth already exists for this business.',
-        existingProjectId: err.existingProjectId
+        existingProjectId: err.existingProjectId,
+        projectCreated: false,
+        commitStage: 'CONFLICT'
       });
     }
     if (err.code === 'FREE_PREVIEW_EMAIL_ALREADY_USED') {
       return res.status(409).json({
         error: 'FREE_PREVIEW_EMAIL_ALREADY_USED',
         message: 'We found your existing booth created with this email.',
-        existingProjectId: err.existingProjectId
+        existingProjectId: err.existingProjectId,
+        projectCreated: false,
+        commitStage: 'CONFLICT'
       });
     }
     if (err.code === 'IP_RATE_LIMIT_EXCEEDED') {
       return res.status(429).json({
         error: 'IP_RATE_LIMIT_EXCEEDED',
-        message: err.message
+        message: err.message,
+        projectCreated: false,
+        commitStage: 'PRE_CREATE'
       });
     }
     if (err.code === 'EMAIL_NOT_VERIFIED') {
       return res.status(400).json({
         error: 'EMAIL_NOT_VERIFIED',
-        message: err.message
+        message: err.message,
+        projectCreated: false,
+        commitStage: 'PRE_CREATE'
       });
     }
-    res.status(400).json({ error: err.code || 'GENERATION_FAILED', message: err.message });
+    if (committedProjectId) {
+      return res.status(500).json({
+        error: err.code || 'POST_CREATE_PROCESSING_FAILED',
+        message: err.message,
+        projectCreated: true,
+        commitStage: 'POST_CREATE',
+        projectId: committedProjectId,
+        challengeId: resolvedChallengeId,
+        clientOperationId
+      });
+    }
+    res.status(400).json({
+      error: err.code || 'GENERATION_FAILED',
+      message: err.message,
+      projectCreated: false,
+      commitStage: 'PRE_CREATE'
+    });
   }
 });
 

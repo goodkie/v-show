@@ -3320,10 +3320,13 @@
 
       <div style="display: flex; flex-direction: column; gap: 10px;">
         <button class="btn-hero btn-hero-primary" id="btnDuplicateContinue" onclick="handleDuplicateContinue()" style="width: 100%; justify-content: center; padding: 13px; font-size: 14px;">
-          <i class="fa-solid fa-arrow-right"></i> CONTINUE MY BOOTH
+          <i class="fa-solid fa-arrow-right"></i> OPEN EXISTING BOOTH
         </button>
         <button class="btn-hero btn-hero-secondary" onclick="openPlanModal('duplicate_modal')" style="width: 100%; justify-content: center; padding: 13px; font-size: 14px;">
           <i class="fa-solid fa-rocket"></i> CHOOSE A COMMERCIAL PLAN
+        </button>
+        <button class="btn-hero btn-hero-secondary" id="btnDuplicateDismiss" onclick="closeDuplicateModal()" style="width: 100%; justify-content: center; padding: 11px; font-size: 13px; opacity: 0.85;">
+          <i class="fa-solid fa-pen-to-square"></i> KEEP CURRENT VIEW / CHANGE DETAILS
         </button>
       </div>
     </div>
@@ -6218,13 +6221,17 @@
       currentPollSecret = null;
       currentPendingEmail = null;
       const prevEpoch = Number(window.__VSHOW_OTP_CHALLENGE_STATE__?.epoch || 0);
+      const nextEpoch = prevEpoch + 1;
       window.__VSHOW_OTP_CHALLENGE_STATE__ = {
-        epoch: prevEpoch + 1,
+        epoch: nextEpoch,
         phase: 'IDLE',
         inFlight: false,
         activeKey: null,
         completedKey: null,
+        operationId: 'op-' + nextEpoch + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
+        challengeId: null,
         createdProjectData: null,
+        conflictProjectId: null,
         lastError: null
       };
       if (statusPollInterval) clearInterval(statusPollInterval);
@@ -6286,8 +6293,12 @@
         // Switch to Clean Inline Verification Panel
         currentPendingEmail = email;
         currentPollSecret = data.pollSecret || null;
+        if (window.__VSHOW_OTP_CHALLENGE_STATE__) {
+          window.__VSHOW_OTP_CHALLENGE_STATE__.challengeId = data.challengeId || null;
+          window.__VSHOW_OTP_CHALLENGE_STATE__.phase = 'PENDING';
+        }
         if (window.__VSHOW_TEST_DIAG__) {
-          window.__VSHOW_TEST_DIAG__.record('AUTH', 'OTP_DISPATCH_RESULT', { severity: 'INFO', result: 'OK', meta: { httpStatus: res.status, hasPollSecret: Boolean(currentPollSecret) } });
+          window.__VSHOW_TEST_DIAG__.record('AUTH', 'OTP_DISPATCH_RESULT', { severity: 'INFO', result: 'OK', meta: { httpStatus: res.status, hasPollSecret: Boolean(currentPollSecret), challengeId: data.challengeId || null } });
         }
         document.getElementById('form-initial-view').style.display = 'none';
         const panel = document.getElementById('inline-verify-panel');
@@ -6310,8 +6321,103 @@
       }
     }
 
-    async function completeBoothTransitionAndVerifyFirstFrame(data) {
-      if (!data || !data.project) {
+    function validateAuthorizedBoothPayload(payload, opts) {
+      const checkOpts = (opts && typeof opts === 'object') ? opts : {};
+      if (!payload || typeof payload !== 'object') {
+        return { valid: false, reason: 'EMPTY_PAYLOAD' };
+      }
+      const nestedData = (payload.data && typeof payload.data === 'object') ? payload.data : null;
+      const project =
+        (payload.project && typeof payload.project === 'object') ? payload.project :
+        (nestedData && nestedData.project && typeof nestedData.project === 'object') ? nestedData.project :
+        (nestedData && typeof nestedData.id === 'string' && nestedData.id.trim()) ? nestedData :
+        (typeof payload.id === 'string' && payload.id.trim() && !payload.project && !nestedData) ? payload : null;
+
+      if (!project || typeof project !== 'object') {
+        return { valid: false, reason: 'MISSING_PROJECT_OBJECT' };
+      }
+      const canonicalId = typeof project.id === 'string' ? project.id.trim() : '';
+      if (!canonicalId) {
+        return { valid: false, reason: 'MISSING_PROJECT_ID' };
+      }
+
+      const rawCandidates = [
+        payload.projectId,
+        payload.id,
+        project.id,
+        project.projectId,
+        nestedData?.projectId,
+        nestedData?.id,
+        nestedData?.project?.id,
+        nestedData?.project?.projectId,
+        project.data?.id,
+        project.data?.projectId
+      ];
+      const foundIds = [];
+      for (let i = 0; i < rawCandidates.length; i++) {
+        const v = rawCandidates[i];
+        if (v !== undefined && v !== null && String(v).trim() !== '') {
+          foundIds.push(String(v).trim());
+        }
+      }
+      if (foundIds.length === 0 || foundIds.some(id => id !== canonicalId)) {
+        return { valid: false, reason: 'PROJECT_ID_MISMATCH', canonicalId, foundIds };
+      }
+
+      if (checkOpts.expectedProjectId !== undefined && checkOpts.expectedProjectId !== null && String(checkOpts.expectedProjectId).trim() !== '') {
+        const expected = String(checkOpts.expectedProjectId).trim();
+        if (canonicalId !== expected) {
+          return { valid: false, reason: 'EXPECTED_PROJECT_ID_MISMATCH', expectedProjectId: expected, canonicalId };
+        }
+      }
+      if (checkOpts.expectedOperationId) {
+        const echoedOps = [payload.clientOperationId, payload.operationId, nestedData?.clientOperationId, nestedData?.operationId]
+          .filter(v => v !== undefined && v !== null && String(v).trim() !== '')
+          .map(v => String(v).trim());
+        if (echoedOps.some(op => op !== String(checkOpts.expectedOperationId).trim())) {
+          return { valid: false, reason: 'OPERATION_ID_MISMATCH', expectedOperationId: checkOpts.expectedOperationId, echoedOps };
+        }
+      }
+      if (checkOpts.expectedChallengeId) {
+        const echoedChallenges = [payload.challengeId, nestedData?.challengeId]
+          .filter(v => v !== undefined && v !== null && String(v).trim() !== '')
+          .map(v => String(v).trim());
+        if (echoedChallenges.some(ch => ch !== String(checkOpts.expectedChallengeId).trim())) {
+          return { valid: false, reason: 'CHALLENGE_ID_MISMATCH', expectedChallengeId: checkOpts.expectedChallengeId, echoedChallenges };
+        }
+      }
+
+      return { valid: true, projectId: canonicalId, project };
+    }
+
+    async function completeBoothTransitionAndVerifyFirstFrame(data, expectedProjectId) {
+      // Strict ID validation across top-level AND nested data BEFORE mutating active viewer state!
+      let validated = null;
+      if (typeof validateAuthorizedBoothPayload === 'function') {
+        validated = validateAuthorizedBoothPayload(data, { expectedProjectId });
+      } else {
+        const nested = (data && data.data && typeof data.data === 'object') ? data.data : null;
+        const proj = (data && data.project && typeof data.project === 'object') ? data.project : (nested && nested.project && typeof nested.project === 'object' ? nested.project : null);
+        const cid = proj && typeof proj.id === 'string' ? proj.id.trim() : '';
+        const ids = [data?.projectId, data?.id, proj?.id, proj?.projectId, nested?.projectId, nested?.id, nested?.project?.id, nested?.project?.projectId, proj?.data?.id, proj?.data?.projectId]
+          .filter(v => v !== undefined && v !== null && String(v).trim() !== '').map(v => String(v).trim());
+        const expOk = !expectedProjectId || cid === String(expectedProjectId).trim();
+        validated = (proj && cid && expOk && ids.every(id => id === cid))
+          ? { valid: true, projectId: cid, project: proj }
+          : { valid: false, reason: proj ? 'PROJECT_ID_MISMATCH' : 'MISSING_PROJECT_OBJECT' };
+      }
+
+      if (!validated || !validated.valid) {
+        hideProgress();
+        if (validated && (validated.reason === 'PROJECT_ID_MISMATCH' || validated.reason === 'EXPECTED_PROJECT_ID_MISMATCH')) {
+          return {
+            status: 'PROJECT_ID_MISMATCH',
+            ok: false,
+            retryable: false,
+            code: validated.reason,
+            message: 'Booth project identifier did not match the authorized operation. Current viewer preserved.'
+          };
+        }
         return {
           status: 'PRE_CREATE_FAILED',
           ok: false,
@@ -6320,6 +6426,10 @@
           message: 'Booth project payload missing during transition.'
         };
       }
+
+      const verifiedProjectId = validated.projectId;
+      const verifiedProject = validated.project;
+
       if (data.customerToken) {
         try { localStorage.setItem('3d2_customer_token', data.customerToken); } catch (e) {}
       }
@@ -6336,26 +6446,26 @@
         window.__VSHOW_TEST_DIAG__.record('AUTH', 'POST_GENERATION_AUTH_HYDRATE', {
           severity: authState?.authenticated ? 'INFO' : 'WARN',
           result: authState?.authenticated ? 'OK' : 'DEGRADED',
-          projectId: data.projectId || data.project?.id || null,
+          projectId: verifiedProjectId,
           meta: { authenticated: Boolean(authState?.authenticated), hasCustomerToken: Boolean(data.customerToken), accountEmailVerified: Boolean(data.assetReadiness?.accountEmailVerified) }
         });
       }
 
-      activeProjectId = data.projectId || data.project?.id;
-      activeProjectData = data.project;
+      activeProjectId = verifiedProjectId;
+      activeProjectData = verifiedProject;
       window.activeProjectId = activeProjectId;
-      window.activeProjectData = data.project;
+      window.activeProjectData = verifiedProject;
 
       try {
         const safeProject = {
-          id: activeProjectData?.id || activeProjectId,
-          businessName: activeProjectData?.businessName || '',
-          sourceAsset: activeProjectData?.sourceAsset || { previewUrl: data.previewUrl },
-          activeBackground: activeProjectData?.activeBackground || null,
-          activeBackgroundVersionId: activeProjectData?.activeBackgroundVersionId || null,
-          products: activeProjectData?.products || [],
-          pinpoints: activeProjectData?.pinpoints || [],
-          experienceType: activeProjectData?.experienceType || 'PHOTO_IMMERSIVE'
+          id: verifiedProjectId,
+          businessName: verifiedProject?.businessName || '',
+          sourceAsset: verifiedProject?.sourceAsset || { previewUrl: data.previewUrl },
+          activeBackground: verifiedProject?.activeBackground || null,
+          activeBackgroundVersionId: verifiedProject?.activeBackgroundVersionId || null,
+          products: verifiedProject?.products || [],
+          pinpoints: verifiedProject?.pinpoints || [],
+          experienceType: verifiedProject?.experienceType || 'PHOTO_IMMERSIVE'
         };
         localStorage.setItem('dna_free_booth_session', JSON.stringify({
           projectId: activeProjectId,
@@ -6372,14 +6482,14 @@
       updateProgressDisplay(95, 'VERIFYING BOOTH IMAGE', 'Rendering First Frame', 'Loading authorized booth asset and verifying visible pixels...');
       let renderRes = null;
       try {
-        renderRes = await renderStudioBooth(data.project);
+        renderRes = await renderStudioBooth(verifiedProject);
       } catch (renderErr) {
         hideProgress();
         return {
           status: 'PROJECT_CREATED_RENDER_FAILED',
           ok: false,
           projectId: activeProjectId,
-          project: data.project,
+          project: verifiedProject,
           code: 'RENDER_EXCEPTION',
           message: String(renderErr?.message || renderErr || 'Viewer render threw an error')
         };
@@ -6389,7 +6499,7 @@
         return { status: 'STALE', stale: true, ok: false, projectId: activeProjectId };
       }
       if (renderRes && renderRes.ok) {
-        const prMeta = data.project?.freeBoothQualityReport?.peopleRemoval || data.project?.activeBackground?.peopleRemoval || null;
+        const prMeta = verifiedProject?.freeBoothQualityReport?.peopleRemoval || verifiedProject?.activeBackground?.peopleRemoval || null;
         const removalSkipped = Boolean(prMeta && (prMeta.status === 'DISABLED_BY_USER' || prMeta.requested === false));
         if (window.__VSHOW_TEST_DIAG__) {
           window.__VSHOW_TEST_DIAG__.record('VIEWER', 'TRANSITION_VERIFIED', {
@@ -6407,7 +6517,7 @@
           status: 'COMPLETED',
           ok: true,
           projectId: activeProjectId,
-          project: data.project,
+          project: verifiedProject,
           renderEngine: renderRes.renderEngine || 'WEBGL',
           width: renderRes.width || null,
           height: renderRes.height || null,
@@ -6420,56 +6530,126 @@
         status: 'PROJECT_CREATED_RENDER_FAILED',
         ok: false,
         projectId: activeProjectId,
-        project: data.project,
+        project: verifiedProject,
         code: (renderRes && (renderRes.error || renderRes.code)) || 'FIRST_FRAME_FAILED',
         message: (renderRes && renderRes.message) || 'Booth was created, but the first frame could not render. Retry viewer without recreating.'
       };
     }
 
-    async function reconcileExistingBoothAfterAmbiguousError(email, pollSecret, bizName) {
+    async function reconcileExistingBoothAfterAmbiguousError(email, pollSecret, opts) {
+      // Strictly authenticated challenge/operation-to-project reconciliation ONLY.
+      // NEVER falls back to /api/customer/booths or matches by businessName.
+      const recOpts = (opts && typeof opts === 'object') ? opts : {};
+      const expectedProjectId = recOpts.expectedProjectId ? String(recOpts.expectedProjectId).trim() : null;
+      const operationId = recOpts.operationId ? String(recOpts.operationId).trim() : (window.__VSHOW_OTP_CHALLENGE_STATE__?.operationId || null);
+      const challengeId = recOpts.challengeId ? String(recOpts.challengeId).trim() : (window.__VSHOW_OTP_CHALLENGE_STATE__?.challengeId || null);
+
+      const checkPayload = (payload, expId) => {
+        if (typeof validateAuthorizedBoothPayload === 'function') {
+          return validateAuthorizedBoothPayload(payload, {
+            expectedProjectId: expId,
+            expectedOperationId: operationId,
+            expectedChallengeId: challengeId
+          });
+        }
+        const nested = (payload && payload.data && typeof payload.data === 'object') ? payload.data : null;
+        const proj = (payload && payload.project && typeof payload.project === 'object') ? payload.project : (nested && nested.project && typeof nested.project === 'object' ? nested.project : null);
+        const cid = proj && typeof proj.id === 'string' ? proj.id.trim() : '';
+        const ids = [payload?.projectId, payload?.id, proj?.id, proj?.projectId, nested?.projectId, nested?.id, nested?.project?.id, nested?.project?.projectId, proj?.data?.id, proj?.data?.projectId]
+          .filter(v => v !== undefined && v !== null && String(v).trim() !== '').map(v => String(v).trim());
+        const expOk = !expId || cid === String(expId).trim();
+        const opEcho = payload?.clientOperationId || payload?.operationId || nested?.clientOperationId || nested?.operationId || null;
+        const chEcho = payload?.challengeId || nested?.challengeId || null;
+        const opOk = !operationId || !opEcho || String(opEcho).trim() === operationId;
+        const chOk = !challengeId || !chEcho || String(chEcho).trim() === challengeId;
+        return (proj && cid && expOk && opOk && chOk && ids.every(id => id === cid))
+          ? { valid: true, projectId: cid, project: proj }
+          : { valid: false, reason: 'PROJECT_ID_MISMATCH' };
+      };
+
       try {
-        if (email && pollSecret) {
-          const pollUrl = '/api/free-funnel/email/poll-status?email=' + encodeURIComponent(email) + '&pollSecret=' + encodeURIComponent(pollSecret);
-          const pr = await fetch(pollUrl);
-          if (pr && pr.ok) {
-            const pd = await pr.json();
-            if (pd && pd.project) {
-              return { found: true, source: 'POLL_STATUS', data: pd };
-            }
-            if (pd && pd.projectId) {
-              const tok = pd.customerToken || localStorage.getItem('3d2_customer_token') || localStorage.getItem('token');
-              const headers = tok ? { Authorization: 'Bearer ' + tok } : {};
-              const pjRes = await fetch('/api/free-funnel/projects/' + encodeURIComponent(pd.projectId), { headers });
-              if (pjRes && pjRes.ok) {
-                const pjJson = await pjRes.json();
-                if (pjJson && pjJson.project) {
-                  return { found: true, source: 'POLL_PROJECT_FETCH', data: { ...pd, project: pjJson.project, projectId: pjJson.project.id } };
-                }
-              }
-            }
-          }
+        if (!email || !pollSecret) {
+          return { found: false, reason: 'MISSING_AUTH_CHALLENGE' };
         }
+        const pollUrl = '/api/free-funnel/email/poll-status?email=' + encodeURIComponent(email) +
+          '&pollSecret=' + encodeURIComponent(pollSecret) +
+          (operationId ? '&operationId=' + encodeURIComponent(operationId) : '');
         const tok = localStorage.getItem('3d2_customer_token') || localStorage.getItem('token');
-        if (tok) {
-          const br = await fetch('/api/customer/booths', { headers: { Authorization: 'Bearer ' + tok } });
-          if (br && br.ok) {
-            const bd = await br.json();
-            const booths = bd.booths || bd.projects || [];
-            const normBiz = String(bizName || '').trim().toLowerCase();
-            const match = booths.slice().reverse().find(b => b && (!normBiz || String(b.businessName || '').trim().toLowerCase() === normBiz));
-            if (match && match.id) {
-              const pjRes = await fetch('/api/free-funnel/projects/' + encodeURIComponent(match.id), { headers: { Authorization: 'Bearer ' + tok } });
-              if (pjRes && pjRes.ok) {
-                const pjJson = await pjRes.json();
-                if (pjJson && pjJson.project) {
-                  return { found: true, source: 'CUSTOMER_BOOTHS', data: { projectId: pjJson.project.id, project: pjJson.project } };
-                }
-              }
-            }
-          }
+        const pollInit = tok ? { headers: { Authorization: 'Bearer ' + tok } } : undefined;
+        const pr = pollInit ? await fetch(pollUrl, pollInit) : await fetch(pollUrl);
+        if (!pr || !pr.ok) {
+          return { found: false, reason: 'POLL_STATUS_UNAVAILABLE' };
         }
-      } catch (e) {}
-      return { found: false };
+        const pd = await pr.json();
+        if (!pd || typeof pd !== 'object') {
+          return { found: false, reason: 'EMPTY_POLL_RESPONSE' };
+        }
+        const nestedPd = (pd.data && typeof pd.data === 'object') ? pd.data : null;
+        const opEcho = pd.clientOperationId || pd.operationId || nestedPd?.clientOperationId || nestedPd?.operationId || null;
+        if (operationId && opEcho && String(opEcho).trim() !== operationId) {
+          return { found: false, reason: 'OPERATION_ID_MISMATCH' };
+        }
+        const chEcho = pd.challengeId || nestedPd?.challengeId || null;
+        if (challengeId && chEcho && String(chEcho).trim() !== challengeId) {
+          return { found: false, reason: 'CHALLENGE_ID_MISMATCH' };
+        }
+
+        const boundCandidates = [
+          pd.projectId,
+          pd.project?.id,
+          pd.project?.projectId,
+          nestedPd?.projectId,
+          nestedPd?.id,
+          nestedPd?.project?.id,
+          nestedPd?.project?.projectId,
+          pd.project?.data?.id,
+          pd.project?.data?.projectId
+        ].filter(v => v !== undefined && v !== null && String(v).trim() !== '').map(v => String(v).trim());
+
+        if (boundCandidates.length === 0) {
+          return { found: false, reason: 'NO_BOUND_PROJECT_YET', verified: Boolean(pd.verified) };
+        }
+        const boundId = boundCandidates[0];
+        if (boundCandidates.some(id => id !== boundId)) {
+          return { found: false, reason: 'PROJECT_ID_MISMATCH' };
+        }
+        if (expectedProjectId && boundId !== expectedProjectId) {
+          return { found: false, reason: 'EXPECTED_PROJECT_ID_MISMATCH' };
+        }
+
+        if (pd.project || nestedPd?.project) {
+          const v = checkPayload(pd, boundId);
+          if (!v || !v.valid) {
+            return { found: false, reason: v?.reason || 'PROJECT_ID_MISMATCH' };
+          }
+          return {
+            found: true,
+            source: 'POLL_STATUS_BOUND',
+            projectId: v.projectId,
+            data: { ...pd, projectId: v.projectId, project: v.project }
+          };
+        }
+
+        const fetchTok = pd.customerToken || tok;
+        const headers = fetchTok ? { Authorization: 'Bearer ' + fetchTok } : {};
+        const pjRes = await fetch('/api/free-funnel/projects/' + encodeURIComponent(boundId), { headers });
+        if (!pjRes || !pjRes.ok) {
+          return { found: false, reason: 'BOUND_PROJECT_FETCH_FAILED' };
+        }
+        const pjJson = await pjRes.json();
+        const vFetch = checkPayload(pjJson, boundId);
+        if (!vFetch || !vFetch.valid) {
+          return { found: false, reason: vFetch?.reason || 'PROJECT_FETCH_ID_MISMATCH' };
+        }
+        return {
+          found: true,
+          source: 'POLL_BOUND_PROJECT_FETCH',
+          projectId: vFetch.projectId,
+          data: { ...pd, projectId: vFetch.projectId, project: vFetch.project }
+        };
+      } catch (e) {
+        return { found: false, reason: 'RECONCILE_EXCEPTION' };
+      }
     }
 
     async function onVerificationSuccess(data) {
@@ -6480,7 +6660,10 @@
         inFlight: false,
         activeKey: null,
         completedKey: null,
+        operationId: null,
+        challengeId: null,
         createdProjectData: null,
+        conflictProjectId: null,
         lastError: null
       });
       const startEpoch = st.epoch;
@@ -6492,25 +6675,96 @@
       }
       if (challengeKey && st.activeKey && st.activeKey !== challengeKey) {
         st.createdProjectData = null;
+        st.conflictProjectId = null;
+        st.operationId = null;
+        st.challengeId = null;
         st.phase = 'IDLE';
       }
 
       st.inFlight = true;
       st.activeKey = challengeKey;
       st.lastError = null;
+      if (!st.operationId) {
+        st.operationId = (data && (data.clientOperationId || data.operationId))
+          ? String(data.clientOperationId || data.operationId).trim()
+          : ('op-' + st.epoch + '-' + (challengeKey || 'ch'));
+      }
+      if (data?.challengeId) st.challengeId = String(data.challengeId).trim();
       if (st.phase === 'IDLE') st.phase = 'PENDING';
 
       if (statusPollInterval) clearInterval(statusPollInterval);
       if (data?.verificationToken) verifiedEmailToken = data.verificationToken;
       if (currentPendingEmail) verifiedEmailAddress = currentPendingEmail.toLowerCase();
 
-      if (data?.project) {
+      // If caller delivered an already-promoted project, validate its IDs (including nested data) BEFORE accepting!
+      if (data?.project || data?.data?.project) {
+        const expectedFromData = data.projectId || data.data?.projectId || null;
+        let vPromoted = null;
+        if (typeof validateAuthorizedBoothPayload === 'function') {
+          vPromoted = validateAuthorizedBoothPayload(data, {
+            expectedProjectId: expectedFromData,
+            expectedOperationId: st.operationId,
+            expectedChallengeId: st.challengeId
+          });
+        } else {
+          const nested = (data.data && typeof data.data === 'object') ? data.data : null;
+          const proj = data.project || nested?.project || null;
+          const cid = proj && typeof proj.id === 'string' ? proj.id.trim() : '';
+          const ids = [data?.projectId, data?.id, proj?.id, proj?.projectId, nested?.projectId, nested?.id, nested?.project?.id, nested?.project?.projectId, proj?.data?.id, proj?.data?.projectId]
+            .filter(v => v !== undefined && v !== null && String(v).trim() !== '').map(v => String(v).trim());
+          vPromoted = (proj && cid && (!expectedFromData || cid === String(expectedFromData).trim()) && ids.every(id => id === cid))
+            ? { valid: true, projectId: cid, project: proj }
+            : { valid: false, reason: 'PROJECT_ID_MISMATCH' };
+        }
+        if (!vPromoted || !vPromoted.valid) {
+          st.inFlight = false;
+          st.lastError = vPromoted?.reason || 'PROJECT_ID_MISMATCH';
+          if (typeof showOtpInlineError === 'function') {
+            showOtpInlineError('Received mismatched booth project identifier. Current viewer preserved.');
+          }
+          return {
+            status: 'PROJECT_ID_MISMATCH',
+            ok: false,
+            retryable: false,
+            code: vPromoted?.reason || 'PROJECT_ID_MISMATCH',
+            message: 'Received mismatched booth project identifier.'
+          };
+        }
         st.createdProjectData = {
           ...(st.createdProjectData || {}),
           ...data,
-          projectId: data.projectId || data.project.id
+          projectId: vPromoted.projectId,
+          project: vPromoted.project
         };
         st.phase = 'PROJECT_CREATED';
+      } else if (!st.createdProjectData && (data?.projectId || data?.data?.projectId)) {
+        // Server already bound a projectId to this challenge without embedding full project: fetch & validate strictly instead of recreating!
+        const boundId = String(data.projectId || data.data.projectId).trim();
+        if (boundId) {
+          const recEmail = currentPendingEmail || verifiedEmailAddress || (document.getElementById('work-email-input')?.value || '').trim();
+          const recBound = await reconcileExistingBoothAfterAmbiguousError(recEmail, currentPollSecret, {
+            operationId: st.operationId,
+            challengeId: st.challengeId,
+            expectedProjectId: boundId
+          });
+          if (recBound && recBound.found && recBound.data && recBound.data.project) {
+            st.createdProjectData = recBound.data;
+            st.phase = 'PROJECT_CREATED';
+          } else {
+            st.inFlight = false;
+            const isMismatch = Boolean(recBound && /MISMATCH/i.test(String(recBound.reason || '')));
+            st.phase = 'AMBIGUOUS_PENDING';
+            st.lastError = recBound?.reason || 'BOUND_PROJECT_FETCH_FAILED';
+            return {
+              status: isMismatch ? 'PROJECT_ID_MISMATCH' : 'AMBIGUOUS_PENDING',
+              ok: false,
+              pendingReconciliation: !isMismatch,
+              retryable: false,
+              code: recBound?.reason || 'BOUND_PROJECT_FETCH_FAILED',
+              message: isMismatch ? 'Bound booth project ID validation failed. Current viewer preserved.' : 'Booth project was bound on server but could not be loaded yet. Click "Check Creation Status".'
+            };
+          }
+        }
       }
 
       if (window.__VSHOW_TEST_DIAG__) {
@@ -6518,7 +6772,7 @@
           severity: 'INFO',
           result: 'OK',
           projectId: st.createdProjectData?.projectId || data?.projectId || data?.project?.id || null,
-          meta: { autoPromoted: Boolean(st.createdProjectData?.project), hasCustomerToken: Boolean(data?.customerToken), retryPhase: st.phase }
+          meta: { autoPromoted: Boolean(st.createdProjectData?.project), hasCustomerToken: Boolean(data?.customerToken), retryPhase: st.phase, operationId: st.operationId }
         });
       }
 
@@ -6528,16 +6782,56 @@
           // Project already created on server — retry viewer transition directly WITHOUT recreating or charging!
           showProgress();
           updateProgressDisplay(82, 'PREPARING VERIFIED BOOTH', 'Activating Booth Session', 'Finalizing verified private session and loading booth image...');
-          outcome = await completeBoothTransitionAndVerifyFirstFrame(st.createdProjectData);
+          outcome = await completeBoothTransitionAndVerifyFirstFrame(st.createdProjectData, st.createdProjectData.projectId);
+        } else if (st.phase === 'CONFLICT') {
+          if (typeof openDuplicateModal === 'function') {
+            openDuplicateModal(
+              'Existing Free 3D Booth Found',
+              'A free 3D booth already exists. Choose whether to open your existing booth or update your details.',
+              st.conflictProjectId
+            );
+          }
+          outcome = {
+            status: 'PROJECT_EXISTS_CONFLICT',
+            ok: false,
+            retryable: false,
+            existingProjectId: st.conflictProjectId || null,
+            choicePresented: true,
+            code: 'CONFLICT',
+            message: 'A free 3D booth already exists. Please choose whether to open it or change details.'
+          };
+        } else if (st.phase === 'AMBIGUOUS_PENDING') {
+          // Uncertain server commit: reconcile ONLY via authenticated challenge/operation binding; NEVER blindly resubmit POST /preview!
+          const recEmail = currentPendingEmail || verifiedEmailAddress || (document.getElementById('work-email-input')?.value || '').trim();
+          const rec = await reconcileExistingBoothAfterAmbiguousError(recEmail, currentPollSecret, {
+            operationId: st.operationId,
+            challengeId: st.challengeId
+          });
+          if (rec && rec.found && rec.data && rec.data.project) {
+            st.createdProjectData = rec.data;
+            st.phase = 'PROJECT_CREATED';
+            showProgress();
+            outcome = await completeBoothTransitionAndVerifyFirstFrame(rec.data, rec.projectId);
+          } else {
+            outcome = {
+              status: 'AMBIGUOUS_PENDING',
+              ok: false,
+              pendingReconciliation: true,
+              retryable: false,
+              code: rec?.reason || 'NO_BOUND_PROJECT_YET',
+              message: 'Still confirming booth creation status with the server. Click "Check Creation Status" again in a moment without duplicating.'
+            };
+          }
         } else {
           outcome = await executeBoothGeneration();
         }
       } catch (err) {
         hideProgress();
         outcome = {
-          status: 'PRE_CREATE_FAILED',
+          status: (err && err.ambiguous) ? 'AMBIGUOUS_PENDING' : 'PRE_CREATE_FAILED',
           ok: false,
-          retryable: true,
+          retryable: !(err && err.ambiguous),
+          pendingReconciliation: Boolean(err && err.ambiguous),
           code: 'VERIFICATION_HANDLER_EXCEPTION',
           message: String(err?.message || err || 'Booth generation failed')
         };
@@ -6551,14 +6845,14 @@
       }
 
       if (!outcome || typeof outcome !== 'object') {
-        outcome = { status: 'PRE_CREATE_FAILED', ok: false, retryable: true, code: 'EMPTY_OUTCOME', message: 'Booth generation returned no completion status. Please retry.' };
+        outcome = { status: 'AMBIGUOUS_PENDING', ok: false, pendingReconciliation: true, retryable: false, code: 'EMPTY_OUTCOME', message: 'Booth generation returned no confirmation. Click "Check Creation Status" to verify before retrying.' };
       }
 
-      if (outcome.project && !st.createdProjectData) {
+      if (outcome.project && outcome.projectId && !st.createdProjectData && outcome.status !== 'PROJECT_ID_MISMATCH') {
         st.createdProjectData = {
           ...(data || {}),
           project: outcome.project,
-          projectId: outcome.projectId || outcome.project.id
+          projectId: outcome.projectId
         };
       }
 
@@ -6574,6 +6868,34 @@
         // Keep createdProjectData and do NOT set completedKey so safe viewer-only retry works without recreating!
         if (typeof showOtpInlineError === 'function') {
           showOtpInlineError('Your booth was created, but the image could not render yet. Click Verify / Retry to reopen your booth without recreating.');
+        }
+      } else if (outcome.status === 'PROJECT_EXISTS_CONFLICT') {
+        st.phase = 'CONFLICT';
+        st.conflictProjectId = outcome.existingProjectId || st.conflictProjectId || null;
+        st.lastError = outcome.message || 'PROJECT_EXISTS_CONFLICT';
+        if (typeof showOtpInlineError === 'function') {
+          showOtpInlineError(outcome.message || 'An existing free 3D booth was found. Choose "Open Existing Booth" or update your details.');
+        }
+      } else if (outcome.status === 'AMBIGUOUS_PENDING') {
+        st.phase = 'AMBIGUOUS_PENDING';
+        st.lastError = outcome.message || outcome.code || 'AMBIGUOUS_PENDING';
+        const verifyPanel = document.getElementById('inline-verify-panel');
+        if (verifyPanel) verifyPanel.style.display = 'block';
+        const checkBtn = document.getElementById('btn-check-verify-status');
+        if (checkBtn) {
+          checkBtn.disabled = false;
+          checkBtn.style.display = 'inline-flex';
+          checkBtn.innerHTML = '<i class="fa-solid fa-arrows-rotate"></i> CHECK CREATION STATUS';
+        }
+        if (typeof showOtpStatusMsg === 'function') {
+          showOtpStatusMsg(outcome.message || 'Creation status pending server confirmation. Click "Check Creation Status" to verify without creating a duplicate.');
+        }
+      } else if (outcome.status === 'PROJECT_ID_MISMATCH') {
+        st.phase = 'AMBIGUOUS_PENDING';
+        st.createdProjectData = null;
+        st.lastError = outcome.message || 'PROJECT_ID_MISMATCH';
+        if (typeof showOtpInlineError === 'function') {
+          showOtpInlineError(outcome.message || 'Booth identifier verification failed. Current viewer preserved.');
         }
       } else if (outcome.status === 'EXPIRED_CHALLENGE') {
         st.phase = 'IDLE';
@@ -6595,7 +6917,7 @@
           showOtpInlineError(outcome.message || 'Your confirmation code expired. Please click "REQUEST FRESH CODE" to continue.');
         }
       } else if (outcome.status !== 'STALE') {
-        // Definite pre-create failure or unresolved ambiguous timeout: keep phase PENDING & do NOT set completedKey!
+        // Definite pre-create failure: keep phase PENDING & do NOT set completedKey so safe retry works!
         st.phase = st.createdProjectData ? 'PROJECT_CREATED' : 'PENDING';
         st.lastError = outcome.message || outcome.code || 'RETRYABLE_FAILURE';
         if (typeof showOtpInlineError === 'function') {
@@ -6617,12 +6939,15 @@
         try {
           const pendingSecret = currentPollSecret;
           if (!pendingSecret) return;
-          const pollUrl = '/api/free-funnel/email/poll-status?email=' + encodeURIComponent(email) + (currentPollSecret ? '&pollSecret=' + encodeURIComponent(currentPollSecret) : '');
+          const opId = window.__VSHOW_OTP_CHALLENGE_STATE__?.operationId || '';
+          const pollUrl = '/api/free-funnel/email/poll-status?email=' + encodeURIComponent(email) +
+            (currentPollSecret ? '&pollSecret=' + encodeURIComponent(currentPollSecret) : '') +
+            (opId ? '&operationId=' + encodeURIComponent(opId) : '');
           const res = await fetch(pollUrl);
           if (res.ok) {
             const data = await res.json();
             if (Number(window.__VSHOW_OTP_CHALLENGE_STATE__?.epoch || 0) !== pollEpoch || pendingSecret !== currentPollSecret || currentPendingEmail !== email) return;
-            if (data && data.verified && (data.verificationToken || data.project)) {
+            if (data && data.verified && (data.verificationToken || data.project || data.projectId)) {
               await onVerificationSuccess(data);
             }
           }
@@ -6689,7 +7014,10 @@
         inFlight: false,
         activeKey: null,
         completedKey: null,
+        operationId: 'op-' + resendEpoch + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
+        challengeId: null,
         createdProjectData: null,
+        conflictProjectId: null,
         lastError: null
       };
       verifiedEmailToken = null;
@@ -6719,6 +7047,7 @@
         }
 
         currentPollSecret = data.pollSecret;
+        window.__VSHOW_OTP_CHALLENGE_STATE__.challengeId = data.challengeId || null;
         window.__VSHOW_OTP_CHALLENGE_STATE__.phase = 'PENDING';
         startVerificationStatusPolling(currentPendingEmail);
         clearOtpInputs();
@@ -6736,9 +7065,14 @@
 
     async function handleCheckVerificationStatus() {
       if (!currentPendingEmail) return;
-      const reqEpoch = Number(window.__VSHOW_OTP_CHALLENGE_STATE__?.epoch || 0);
+      const st = window.__VSHOW_OTP_CHALLENGE_STATE__;
+      if (st && st.phase === 'RENDER_FAILED' && st.createdProjectData && st.createdProjectData.project) {
+        return await onVerificationSuccess(st.createdProjectData);
+      }
+      const reqEpoch = Number(st?.epoch || 0);
       const reqEmail = currentPendingEmail;
       const reqSecret = currentPollSecret;
+      const reqOpId = st?.operationId || '';
       const btn = document.getElementById('btn-check-verify-status');
       const originalText = btn ? btn.innerHTML : '';
       if (btn) {
@@ -6747,7 +7081,28 @@
       }
 
       try {
-        const pollUrl = '/api/free-funnel/email/poll-status?email=' + encodeURIComponent(reqEmail) + (reqSecret ? '&pollSecret=' + encodeURIComponent(reqSecret) : '');
+        if (st && st.phase === 'AMBIGUOUS_PENDING') {
+          const rec = await reconcileExistingBoothAfterAmbiguousError(reqEmail, reqSecret, {
+            operationId: reqOpId || null,
+            challengeId: st.challengeId || null
+          });
+          if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = originalText || '<i class="fa-solid fa-arrows-rotate"></i> CHECK CREATION STATUS';
+          }
+          if (Number(window.__VSHOW_OTP_CHALLENGE_STATE__?.epoch || 0) !== reqEpoch || currentPendingEmail !== reqEmail || (reqSecret && currentPollSecret !== reqSecret)) {
+            return { status: 'STALE', stale: true };
+          }
+          if (rec && rec.found && rec.data && rec.data.project) {
+            return await onVerificationSuccess(rec.data);
+          }
+          showOtpStatusMsg('Still confirming booth creation with the server. Please check again in a moment without creating a duplicate.');
+          return { status: 'AMBIGUOUS_PENDING', ok: false, pendingReconciliation: true, code: rec?.reason || 'NO_BOUND_PROJECT_YET' };
+        }
+
+        const pollUrl = '/api/free-funnel/email/poll-status?email=' + encodeURIComponent(reqEmail) +
+          (reqSecret ? '&pollSecret=' + encodeURIComponent(reqSecret) : '') +
+          (reqOpId ? '&operationId=' + encodeURIComponent(reqOpId) : '');
         const res = await fetch(pollUrl);
         const data = await res.json();
         if (btn) {
@@ -6759,7 +7114,7 @@
           return { status: 'STALE', stale: true };
         }
 
-        if (data && data.verified && (data.verificationToken || data.project)) {
+        if (data && data.verified && (data.verificationToken || data.project || data.projectId)) {
           return await onVerificationSuccess(data);
         } else {
           showOtpStatusMsg('Verification pending. Please enter the 6-digit code or click the link in your email.');
@@ -6780,13 +7135,17 @@
 
     function handleChangeEmail() {
       const prevEpoch = Number(window.__VSHOW_OTP_CHALLENGE_STATE__?.epoch || 0);
+      const nextEpoch = prevEpoch + 1;
       window.__VSHOW_OTP_CHALLENGE_STATE__ = {
-        epoch: prevEpoch + 1,
+        epoch: nextEpoch,
         phase: 'IDLE',
         inFlight: false,
         activeKey: null,
         completedKey: null,
+        operationId: 'op-' + nextEpoch + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8),
+        challengeId: null,
         createdProjectData: null,
+        conflictProjectId: null,
         lastError: null
       };
       currentPendingEmail = null;
@@ -6803,10 +7162,27 @@
     async function handleVerifyOtpClick() {
       const btn = document.getElementById('btn-verify-otp');
       if (btn && btn.disabled) return;
-      const st = (window.__VSHOW_OTP_CHALLENGE_STATE__ = window.__VSHOW_OTP_CHALLENGE_STATE__ || { epoch: 0, phase: 'IDLE', inFlight: false, activeKey: null, completedKey: null, createdProjectData: null, lastError: null });
+      const st = (window.__VSHOW_OTP_CHALLENGE_STATE__ = window.__VSHOW_OTP_CHALLENGE_STATE__ || {
+        epoch: 0, phase: 'IDLE', inFlight: false, activeKey: null, completedKey: null, operationId: null, challengeId: null, createdProjectData: null, conflictProjectId: null, lastError: null
+      });
       // If project was already created on this exact challenge and only viewer rendering failed, retry viewer directly!
       if (st.phase === 'RENDER_FAILED' && st.createdProjectData && st.createdProjectData.project) {
         return await onVerificationSuccess(st.createdProjectData);
+      }
+      // If server commit status is uncertain, check authenticated status instead of blindly resubmitting creation!
+      if (st.phase === 'AMBIGUOUS_PENDING') {
+        return await handleCheckVerificationStatus();
+      }
+      // If genuine duplicate conflict exists, re-present choice modal instead of blindly resubmitting!
+      if (st.phase === 'CONFLICT') {
+        if (typeof openDuplicateModal === 'function') {
+          openDuplicateModal(
+            'Existing Free 3D Booth Found',
+            'A free 3D booth already exists. Choose whether to open your existing booth or update your details.',
+            st.conflictProjectId
+          );
+        }
+        return { status: 'PROJECT_EXISTS_CONFLICT', ok: false, existingProjectId: st.conflictProjectId || null, choicePresented: true };
       }
       const code = getEnteredOtp();
       if (code.length < 6) {
@@ -6877,6 +7253,10 @@
     async function executeBoothGeneration() {
       const bizName = (document.getElementById('business-name-input')?.value || '').trim();
       const workEmail = (document.getElementById('work-email-input')?.value || '').trim();
+      const st = window.__VSHOW_OTP_CHALLENGE_STATE__ || null;
+      const operationId = (st && st.operationId) ? st.operationId : ('op-' + Number(st?.epoch || 0) + '-' + String(currentPollSecret || verifiedEmailToken || 'ch'));
+      if (st && !st.operationId) st.operationId = operationId;
+      const challengeId = st?.challengeId || null;
 
       showProgress();
       logAnalyticsEvent('free_booth_started', { businessName: bizName });
@@ -6884,6 +7264,9 @@
       const formData = new FormData();
       formData.append('businessName', bizName);
       formData.append('email', workEmail);
+      formData.append('clientOperationId', operationId);
+      if (currentPollSecret) formData.append('pollSecret', currentPollSecret);
+      if (challengeId) formData.append('challengeId', challengeId);
       if (verifiedEmailToken) {
         formData.append('verificationToken', verifiedEmailToken);
       }
@@ -6912,7 +7295,7 @@
 
       try {
         const token = localStorage.getItem('3d2_customer_token') || localStorage.getItem('token');
-        const headers = {};
+        const headers = { 'X-Idempotency-Key': operationId };
         if (token) headers['Authorization'] = 'Bearer ' + token;
 
         if (window.__VSHOW_TEST_DIAG__) {
@@ -6922,7 +7305,8 @@
             meta: {
               fileBytes: selectedFile ? selectedFile.size : 0,
               fileMime: selectedFile ? selectedFile.type : null,
-              removePeople: chkInitPeople ? Boolean(chkInitPeople.checked) : true
+              removePeople: chkInitPeople ? Boolean(chkInitPeople.checked) : true,
+              operationId
             }
           });
         }
@@ -6933,7 +7317,12 @@
           body: formData
         });
 
-        const data = await res.json();
+        let data = {};
+        try {
+          data = await res.json();
+        } catch (jsonErr) {
+          data = {};
+        }
         clearInterval(progressInterval);
 
         if (!res.ok) {
@@ -6942,7 +7331,7 @@
             window.__VSHOW_TEST_DIAG__.record('UPLOAD', 'UPLOAD_RESULT', {
               severity: 'ERROR',
               result: 'FAIL',
-              meta: { httpStatus: res.status, errorCode: data.error || 'UPLOAD_FAILED' }
+              meta: { httpStatus: res.status, errorCode: data.error || 'UPLOAD_FAILED', commitStage: data.commitStage || null }
             });
           }
           const errStr = String(data.error || '') + ' ' + String(data.message || '');
@@ -6956,39 +7345,104 @@
             };
           }
           if (res.status === 409) {
-            if (data.existingProjectId) {
-              const rec = await reconcileExistingBoothAfterAmbiguousError(workEmail, currentPollSecret, bizName);
-              if (rec && rec.found && rec.data && rec.data.project) {
-                const st = window.__VSHOW_OTP_CHALLENGE_STATE__;
-                if (st) { st.createdProjectData = rec.data; st.phase = 'PROJECT_CREATED'; }
-                showProgress();
-                return await completeBoothTransitionAndVerifyFirstFrame(rec.data);
-              }
+            // Genuine conflict: present explicit duplicate / open-existing choice.
+            // NEVER silently treat as newly created, NEVER call name-based recovery, NEVER mutate current viewer!
+            const conflictProjectId = (typeof data.existingProjectId === 'string' && data.existingProjectId.trim())
+              ? data.existingProjectId.trim()
+              : null;
+            if (st) {
+              st.phase = 'CONFLICT';
+              st.conflictProjectId = conflictProjectId;
             }
             if (typeof openDuplicateModal === 'function') {
               openDuplicateModal(
-                data.error === 'BUSINESS_ALREADY_EXISTS' ? 'Business Free 3D Booth Already Created' : 'Email Already Used',
-                data.message || 'Your free 3D virtual booth preview has already been created.',
-                data.existingProjectId
+                data.error === 'BUSINESS_ALREADY_EXISTS' ? 'Business Free 3D Booth Already Created' : 'Existing Free 3D Booth Found',
+                data.message || 'A free 3D virtual booth preview already exists. Choose whether to open your existing booth or use different details.',
+                conflictProjectId
               );
             }
             return {
               status: 'PROJECT_EXISTS_CONFLICT',
               ok: false,
+              retryable: false,
               httpStatus: 409,
-              existingProjectId: data.existingProjectId || null,
+              existingProjectId: conflictProjectId,
+              choicePresented: true,
               code: data.error || 'CONFLICT',
-              message: data.message || 'Your free 3D virtual booth preview has already been created.'
+              message: data.message || 'A free 3D virtual booth preview already exists. Choose whether to open it or change details.'
             };
           }
-          if (typeof alert === 'function') alert(data.message || 'Booth generation failed. Please try again.');
+
+          // Treat server errors (5xx) as AMBIGUOUS unless the server explicitly proves no project was created!
+          const serverProvedNoCreation = Boolean(
+            data && (data.projectCreated === false || data.created === false || data.commitStage === 'PRE_CREATE')
+          );
+          const isDefinitePreCreate = [400, 413, 415, 422, 429].includes(res.status) || serverProvedNoCreation;
+          if (isDefinitePreCreate) {
+            if (typeof alert === 'function') alert(data.message || 'Booth generation failed. Please try again.');
+            return {
+              status: 'PRE_CREATE_FAILED',
+              ok: false,
+              retryable: true,
+              httpStatus: res.status,
+              code: data.error || 'UPLOAD_FAILED',
+              message: data.message || 'Booth generation failed. Please try again.'
+            };
+          }
+
+          // Ambiguous 5xx after potential commit: reconcile strictly via authenticated challenge/operation binding!
+          const expectedPostId = (data && data.projectCreated === true && typeof data.projectId === 'string' && data.projectId.trim())
+            ? data.projectId.trim()
+            : null;
+          const recErr = await reconcileExistingBoothAfterAmbiguousError(workEmail, currentPollSecret, {
+            operationId,
+            challengeId,
+            expectedProjectId: expectedPostId
+          });
+          if (recErr && recErr.found && recErr.data && recErr.data.project) {
+            if (st) {
+              st.createdProjectData = recErr.data;
+              st.phase = 'PROJECT_CREATED';
+            }
+            showProgress();
+            return await completeBoothTransitionAndVerifyFirstFrame(recErr.data, recErr.projectId);
+          }
           return {
-            status: 'PRE_CREATE_FAILED',
+            status: 'AMBIGUOUS_PENDING',
             ok: false,
-            retryable: true,
+            pendingReconciliation: true,
+            retryable: false,
             httpStatus: res.status,
-            code: data.error || 'UPLOAD_FAILED',
-            message: data.message || 'Booth generation failed. Please try again.'
+            code: data.error || 'AMBIGUOUS_SERVER_ERROR',
+            message: 'Server returned an unconfirmed response after submit. Click "Check Creation Status" to verify your booth without creating a duplicate.'
+          };
+        }
+
+        // Validate every returned project ID (including nested data) BEFORE accepting created payload!
+        let vCreated = null;
+        if (typeof validateAuthorizedBoothPayload === 'function') {
+          vCreated = validateAuthorizedBoothPayload(data, {
+            expectedOperationId: operationId,
+            expectedChallengeId: challengeId
+          });
+        } else {
+          const nested = (data && data.data && typeof data.data === 'object') ? data.data : null;
+          const proj = (data && data.project && typeof data.project === 'object') ? data.project : (nested && nested.project && typeof nested.project === 'object' ? nested.project : null);
+          const cid = proj && typeof proj.id === 'string' ? proj.id.trim() : '';
+          const ids = [data?.projectId, data?.id, proj?.id, proj?.projectId, nested?.projectId, nested?.id, nested?.project?.id, nested?.project?.projectId, proj?.data?.id, proj?.data?.projectId]
+            .filter(v => v !== undefined && v !== null && String(v).trim() !== '').map(v => String(v).trim());
+          vCreated = (proj && cid && ids.every(id => id === cid))
+            ? { valid: true, projectId: cid, project: proj }
+            : { valid: false, reason: 'PROJECT_ID_MISMATCH' };
+        }
+        if (!vCreated || !vCreated.valid) {
+          hideProgress();
+          return {
+            status: 'PROJECT_ID_MISMATCH',
+            ok: false,
+            retryable: false,
+            code: vCreated?.reason || 'PROJECT_ID_MISMATCH',
+            message: 'Booth creation response contained an inconsistent project ID. Current viewer preserved.'
           };
         }
 
@@ -6997,10 +7451,11 @@
           window.__VSHOW_TEST_DIAG__.record('PROCESS', 'UPLOAD_AND_MASTER_COMPLETE', {
             severity: 'INFO',
             result: 'OK',
-            projectId: data.projectId || null,
+            projectId: vCreated.projectId,
             assetVersionId: data.activeBackground?.versionId || null,
             meta: {
               httpStatus: res.status,
+              idempotentReplay: Boolean(data.idempotentReplay),
               originalWidth: rep.original?.width || null,
               originalHeight: rep.original?.height || null,
               masterWidth: rep.master?.width || null,
@@ -7013,37 +7468,41 @@
           });
         }
 
+        const normalizedCreated = { ...data, projectId: vCreated.projectId, project: vCreated.project };
         // Record created project BEFORE viewer transition so first-frame failures retry viewer WITHOUT recreating!
-        if (window.__VSHOW_OTP_CHALLENGE_STATE__ && data.project) {
-          window.__VSHOW_OTP_CHALLENGE_STATE__.createdProjectData = data;
-          window.__VSHOW_OTP_CHALLENGE_STATE__.phase = 'PROJECT_CREATED';
+        if (st) {
+          st.createdProjectData = normalizedCreated;
+          st.phase = 'PROJECT_CREATED';
         }
 
         // Atomic verified transition: hydrate auth, load & decode asset, verify visible first frame BEFORE declaring READY!
-        return await completeBoothTransitionAndVerifyFirstFrame(data);
+        return await completeBoothTransitionAndVerifyFirstFrame(normalizedCreated, vCreated.projectId);
 
       } catch (err) {
         clearInterval(progressInterval);
         if (window.__VSHOW_TEST_DIAG__) {
           window.__VSHOW_TEST_DIAG__.record('UPLOAD', 'UPLOAD_ERROR', { severity: 'ERROR', result: 'FAIL', meta: { message: String(err?.message || err).slice(0, 180) } });
         }
-        // Ambiguous timeout / lost response after submit: reconcile existing server project FIRST before allowing recreation!
-        const rec = await reconcileExistingBoothAfterAmbiguousError(workEmail, currentPollSecret, bizName);
+        // Ambiguous timeout / lost response after submit: reconcile strictly via authenticated challenge/operation binding!
+        const rec = await reconcileExistingBoothAfterAmbiguousError(workEmail, currentPollSecret, {
+          operationId,
+          challengeId
+        });
         if (rec && rec.found && rec.data && rec.data.project) {
-          if (window.__VSHOW_OTP_CHALLENGE_STATE__) {
-            window.__VSHOW_OTP_CHALLENGE_STATE__.createdProjectData = rec.data;
-            window.__VSHOW_OTP_CHALLENGE_STATE__.phase = 'PROJECT_CREATED';
+          if (st) {
+            st.createdProjectData = rec.data;
+            st.phase = 'PROJECT_CREATED';
           }
-          return await completeBoothTransitionAndVerifyFirstFrame(rec.data);
+          return await completeBoothTransitionAndVerifyFirstFrame(rec.data, rec.projectId);
         }
         hideProgress();
-        if (typeof alert === 'function') alert('Network error while creating 3D booth: ' + (err?.message || err));
         return {
-          status: 'AMBIGUOUS_TIMEOUT',
+          status: 'AMBIGUOUS_PENDING',
           ok: false,
-          retryable: true,
+          pendingReconciliation: true,
+          retryable: false,
           code: 'NETWORK_OR_TIMEOUT',
-          message: String(err?.message || err || 'Network error while creating 3D booth')
+          message: 'Connection was interrupted before confirmation arrived. Click "Check Creation Status" to verify your booth without creating a duplicate.'
         };
       }
     }
@@ -8117,10 +8576,10 @@
         syncSpatial3dControlBar();
         updateRectilinearCameraTransform();
       };
-      installDepth(est.tex, est.data, est.width, est.height, est.source, st.depthFallbackReason || 'DEPTH_URL_MISSING');
-
-      // Upgrade seamlessly to server AI Depth Anything V2 Small PNG (authenticated V7 asset, strictly bound to activeBg!)
+      // Upgrade target: server AI Depth Anything V2 Small PNG (authenticated V7 asset, strictly bound to activeBg!)
       const depthUrl = bgIsOriginal ? null : (activeBg?.depthMapUrl || s3d?.depthUrl || null);
+      installDepth(est.tex, est.data, est.width, est.height, est.source, st.depthFallbackReason || (depthUrl ? 'DEPTH_LOADING' : 'DEPTH_URL_MISSING'));
+
       if (depthUrl) {
         try {
           const dImg = await loadBoothImageElement(depthUrl, { projectId: projectData?.id || window.activeProjectId || null, projectData });
@@ -14809,27 +15268,62 @@
 
     async function handleDuplicateContinue() {
       closeDuplicateModal();
-      if (existingDuplicateProjectId) {
-        showProgress();
-        updateProgressDisplay(50, 'LOADING EXISTING 3D BOOTH', 'Loading Your 3D Booth', 'Retrieving your interactive 3D virtual booth preview...');
-        try {
-          const res = await fetch('/api/projects/' + existingDuplicateProjectId);
-          if (res.ok) {
-            const data = await res.json();
-            updateProgressDisplay(100, 'YOUR 3D BOOTH IS READY', '3D Virtual Booth Ready!', '3 Product Pinpoint Slots Initialized!');
-            setTimeout(() => {
-              hideProgress();
-              activeProjectId = existingDuplicateProjectId;
-              activeProjectData = data.project || data;
-              renderStudioBooth(activeProjectData);
-            }, 300);
-            return;
-          }
-        } catch(e) {}
-        hideProgress();
+      const targetId = (typeof existingDuplicateProjectId === 'string' && existingDuplicateProjectId.trim())
+        ? existingDuplicateProjectId.trim()
+        : null;
+      if (!targetId) {
+        return { status: 'MISSING_EXISTING_PROJECT_ID', ok: false };
       }
-      const studio = document.getElementById('freeStudioSection');
-      if (studio) studio.scrollIntoView({ behavior: 'smooth' });
+      showProgress();
+      updateProgressDisplay(50, 'LOADING EXISTING 3D BOOTH', 'Loading Your Existing Booth', 'Retrieving your verified existing 3D virtual booth...');
+      try {
+        const tok = localStorage.getItem('3d2_customer_token') || localStorage.getItem('token');
+        const headers = tok ? { Authorization: 'Bearer ' + tok } : {};
+        let res = await fetch('/api/free-funnel/projects/' + encodeURIComponent(targetId), { headers });
+        if (!res || !res.ok) {
+          res = await fetch('/api/projects/' + encodeURIComponent(targetId), { headers });
+        }
+        if (res && res.ok) {
+          const data = await res.json();
+          let validated = null;
+          if (typeof validateAuthorizedBoothPayload === 'function') {
+            validated = validateAuthorizedBoothPayload(data, { expectedProjectId: targetId });
+          } else {
+            const nested = (data && data.data && typeof data.data === 'object') ? data.data : null;
+            const proj = (data && data.project && typeof data.project === 'object') ? data.project : (nested && nested.project && typeof nested.project === 'object' ? nested.project : (data && data.id ? data : null));
+            const cid = proj && typeof proj.id === 'string' ? proj.id.trim() : '';
+            const ids = [data?.projectId, data?.id, proj?.id, proj?.projectId, nested?.projectId, nested?.id, nested?.project?.id, nested?.project?.projectId, proj?.data?.id, proj?.data?.projectId]
+              .filter(v => v !== undefined && v !== null && String(v).trim() !== '').map(v => String(v).trim());
+            validated = (proj && cid === targetId && ids.every(id => id === targetId))
+              ? { valid: true, projectId: cid, project: proj }
+              : { valid: false, reason: 'EXPECTED_PROJECT_ID_MISMATCH' };
+          }
+          if (!validated || !validated.valid) {
+            hideProgress();
+            if (typeof showOtpInlineError === 'function') {
+              showOtpInlineError('Existing booth identifier did not match the requested project. Current viewer preserved.');
+            }
+            return { status: 'PROJECT_ID_MISMATCH', ok: false, expectedProjectId: targetId };
+          }
+          updateProgressDisplay(100, 'EXISTING 3D BOOTH LOADED', 'Existing 3D Booth Ready!', 'Opened your existing verified booth.');
+          hideProgress();
+          activeProjectId = validated.projectId;
+          activeProjectData = validated.project;
+          window.activeProjectId = activeProjectId;
+          window.activeProjectData = activeProjectData;
+          const renderRes = await renderStudioBooth(activeProjectData);
+          return {
+            status: (renderRes && renderRes.ok === false) ? 'PROJECT_CREATED_RENDER_FAILED' : 'EXISTING_OPENED',
+            ok: !(renderRes && renderRes.ok === false),
+            projectId: activeProjectId
+          };
+        }
+      } catch (e) {}
+      hideProgress();
+      if (typeof showOtpInlineError === 'function') {
+        showOtpInlineError('Could not load the existing booth. Please try again.');
+      }
+      return { status: 'EXISTING_LOAD_FAILED', ok: false, expectedProjectId: targetId };
     }
 
     function openSaveEmailModal() {

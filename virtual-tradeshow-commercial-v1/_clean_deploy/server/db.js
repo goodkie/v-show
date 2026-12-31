@@ -6242,6 +6242,7 @@ return event;
           success: true,
           verificationSent: true,
           email: normEmail,
+          challengeId: lastActive.id,
           pollSecret: lastActive.pollSecret || null,
           _rawCode: lastActive._rawCode,
           _rawMagicToken: lastActive._rawMagicToken,
@@ -6290,6 +6291,7 @@ return event;
         success: true,
         verificationSent: true,
         email: normEmail,
+        challengeId: entry.id,
         pollSecret,
         _rawCode: code,
         _rawMagicToken: magicToken,
@@ -6350,24 +6352,36 @@ return event;
         verified: true,
         cryptographicProof: true,
         email: normEmail,
+        challengeId: entry.id,
         verificationToken,
         businessName: entry.businessName,
         tempPhotoPath: entry.tempPhotoPath,
         originalFilename: entry.originalFilename,
         photoSha256: entry.photoSha256,
         removePeople: entry.removePeople !== false,
+        clientOperationId: entry.clientOperationId || null,
         projectId: entry.projectId || null
       };
     });
   }
 
-  checkEmailVerificationStatus(email, pollSecret = null) {
+  checkEmailVerificationStatus(email, pollSecret = null, clientOperationId = null) {
     const normEmail = this.normalizeEmail(email);
     if (!normEmail) return { success: false, verified: false };
 
     const db = this.read();
     db.emailVerifications = db.emailVerifications || [];
-    const entry = db.emailVerifications.slice().reverse().find(v => v.normalizedEmail === normEmail && v.status === 'VERIFIED');
+    const safeEq = (a, b) => Boolean(
+      a && b && typeof a === 'string' && typeof b === 'string' &&
+      a.length === b.length && crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'))
+    );
+    // Prefer exact pollSecret-matched verified challenge; fall back to latest verified entry only for legacy secret-required check
+    let entry = pollSecret
+      ? db.emailVerifications.slice().reverse().find(v => v.normalizedEmail === normEmail && v.status === 'VERIFIED' && safeEq(pollSecret, v.pollSecret))
+      : null;
+    if (!entry) {
+      entry = db.emailVerifications.slice().reverse().find(v => v.normalizedEmail === normEmail && v.status === 'VERIFIED');
+    }
     if (!entry || !entry.verifiedAt) {
       return { success: true, verified: false, status: 'PENDING', email: normEmail };
     }
@@ -6378,13 +6392,7 @@ return event;
     }
 
     // Require matching initiating-tab pollSecret before releasing verificationToken or promoted session
-    const secretMatched = Boolean(
-      pollSecret &&
-      entry.pollSecret &&
-      typeof pollSecret === 'string' &&
-      pollSecret.length === entry.pollSecret.length &&
-      crypto.timingSafeEqual(Buffer.from(pollSecret, 'utf8'), Buffer.from(entry.pollSecret, 'utf8'))
-    );
+    const secretMatched = safeEq(pollSecret, entry.pollSecret);
     if (!secretMatched) {
       return { success: true, verified: true, status: 'VERIFIED_POLL_SECRET_REQUIRED', email: normEmail };
     }
@@ -6399,18 +6407,36 @@ return event;
       sig: tokenSignature
     })).toString('base64');
 
+    // Strictly resolve authenticated operation/challenge-bound projectId (NEVER by businessName)
+    let boundProjectId = entry.projectId || null;
+    let boundOpId = entry.clientOperationId || null;
+    const normOp = typeof clientOperationId === 'string' && clientOperationId.trim() ? clientOperationId.trim() : null;
+    if (normOp) {
+      const ops = db.freePreviewOperations || [];
+      const opRec = ops.slice().reverse().find(o =>
+        o && o.normalizedEmail === normEmail && o.clientOperationId === normOp &&
+        (!o.challengeId || o.challengeId === entry.id || safeEq(pollSecret, o.pollSecret))
+      );
+      if (opRec && opRec.projectId) {
+        boundProjectId = opRec.projectId;
+        boundOpId = opRec.clientOperationId;
+      }
+    }
+
     return {
       success: true,
       verified: true,
       cryptographicProof: true,
       email: normEmail,
+      challengeId: entry.id,
       verificationToken,
       businessName: entry.businessName,
       tempPhotoPath: entry.tempPhotoPath,
       originalFilename: entry.originalFilename,
       photoSha256: entry.photoSha256,
       removePeople: entry.removePeople !== false,
-      projectId: entry.projectId || null
+      clientOperationId: boundOpId || normOp || null,
+      projectId: boundProjectId
     };
   }
 
@@ -6473,41 +6499,164 @@ return event;
         verified: true,
         cryptographicProof: true,
         email: normEmail,
+        challengeId: entry.id,
         verificationToken,
         businessName: entry.businessName,
         tempPhotoPath: entry.tempPhotoPath,
         originalFilename: entry.originalFilename,
         photoSha256: entry.photoSha256,
         removePeople: entry.removePeople !== false,
+        clientOperationId: entry.clientOperationId || null,
         projectId: entry.projectId || null
       };
     });
   }
 
-  validateCryptographicVerificationToken(email, token) {
+  parseCryptographicVerificationToken(email, token) {
     const normEmail = this.normalizeEmail(email);
-    if (!normEmail || !token || typeof token !== 'string') return false;
-    if (token === 'internal_dev_pass' || token.startsWith('dev_bypass_token_')) return false;
+    if (!normEmail || !token || typeof token !== 'string') return null;
+    if (token === 'internal_dev_pass' || token.startsWith('dev_bypass_token_')) return null;
 
     try {
       const parsed = JSON.parse(Buffer.from(token, 'base64').toString('utf8'));
-      if (parsed.email !== normEmail || !parsed.verifiedAt || !parsed.id || !parsed.sig) return false;
+      if (parsed.email !== normEmail || !parsed.verifiedAt || !parsed.id || !parsed.sig) return null;
       const verifiedTime = new Date(parsed.verifiedAt).getTime();
-      if (!Number.isFinite(verifiedTime) || Date.now() - verifiedTime > 30 * 60 * 1000) return false;
+      if (!Number.isFinite(verifiedTime) || Date.now() - verifiedTime > 30 * 60 * 1000) return null;
 
       const secret = process.env.FREE_PREVIEW_HMAC_SECRET || process.env.HMAC_SECRET;
       if (!secret) throw new Error('PRODUCTION_HMAC_SECRET_REQUIRED: FREE_PREVIEW_HMAC_SECRET env var is missing');
       const tokenPayload = `${parsed.email}:${parsed.verifiedAt}:${parsed.id}`;
       const expectedSig = crypto.createHmac('sha256', secret).update(tokenPayload).digest('hex');
-      if (typeof parsed.sig !== 'string' || parsed.sig.length !== expectedSig.length) return false;
-      return crypto.timingSafeEqual(Buffer.from(parsed.sig, 'utf8'), Buffer.from(expectedSig, 'utf8'));
+      if (typeof parsed.sig !== 'string' || parsed.sig.length !== expectedSig.length) return null;
+      if (!crypto.timingSafeEqual(Buffer.from(parsed.sig, 'utf8'), Buffer.from(expectedSig, 'utf8'))) return null;
+      return { email: parsed.email, verifiedAt: parsed.verifiedAt, challengeId: parsed.id };
     } catch (e) {
-      return false;
+      return null;
     }
+  }
+
+  validateCryptographicVerificationToken(email, token) {
+    return Boolean(this.parseCryptographicVerificationToken(email, token));
   }
 
   validateVerificationToken(email, token) {
     return this.validateCryptographicVerificationToken(email, token);
+  }
+
+  bindProjectToChallengeOrOperation({ email, verificationToken = null, pollSecret = null, challengeId = null, clientOperationId = null, projectId }) {
+    const normEmail = this.normalizeEmail(email);
+    const normProjId = typeof projectId === 'string' && projectId.trim() ? projectId.trim() : null;
+    if (!normEmail || !normProjId) return null;
+
+    const parsedTok = verificationToken ? this.parseCryptographicVerificationToken(normEmail, verificationToken) : null;
+    const resolvedChallengeId = (typeof challengeId === 'string' && challengeId.trim()) ? challengeId.trim() : (parsedTok?.challengeId || null);
+    const normPoll = (typeof pollSecret === 'string' && pollSecret.trim()) ? pollSecret.trim() : null;
+    const normOp = (typeof clientOperationId === 'string' && clientOperationId.trim()) ? clientOperationId.trim() : null;
+
+    const safeEq = (a, b) => Boolean(
+      a && b && typeof a === 'string' && typeof b === 'string' &&
+      a.length === b.length && crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'))
+    );
+
+    return this.mutate((d) => {
+      d.emailVerifications = d.emailVerifications || [];
+      d.freePreviewOperations = d.freePreviewOperations || [];
+
+      let matchedEntry = null;
+      if (resolvedChallengeId) {
+        matchedEntry = d.emailVerifications.slice().reverse().find(v => v.normalizedEmail === normEmail && v.id === resolvedChallengeId);
+      }
+      if (!matchedEntry && normPoll) {
+        matchedEntry = d.emailVerifications.slice().reverse().find(v => v.normalizedEmail === normEmail && safeEq(normPoll, v.pollSecret));
+      }
+      if (matchedEntry) {
+        matchedEntry.projectId = normProjId;
+        if (normOp) matchedEntry.clientOperationId = normOp;
+        matchedEntry.projectBoundAt = new Date().toISOString();
+      }
+
+      const finalChallengeId = resolvedChallengeId || matchedEntry?.id || null;
+      const finalPollSecret = normPoll || matchedEntry?.pollSecret || null;
+      if (normOp || finalChallengeId) {
+        const existingOp = d.freePreviewOperations.find(o =>
+          o.normalizedEmail === normEmail &&
+          ((normOp && o.clientOperationId === normOp) || (finalChallengeId && o.challengeId === finalChallengeId))
+        );
+        if (existingOp) {
+          existingOp.projectId = normProjId;
+          if (normOp) existingOp.clientOperationId = normOp;
+          if (finalChallengeId) existingOp.challengeId = finalChallengeId;
+          if (finalPollSecret) existingOp.pollSecret = finalPollSecret;
+          existingOp.updatedAt = new Date().toISOString();
+        } else {
+          d.freePreviewOperations.push({
+            normalizedEmail: normEmail,
+            clientOperationId: normOp,
+            challengeId: finalChallengeId,
+            pollSecret: finalPollSecret,
+            projectId: normProjId,
+            createdAt: new Date().toISOString()
+          });
+          if (d.freePreviewOperations.length > 5000) {
+            d.freePreviewOperations = d.freePreviewOperations.slice(-3000);
+          }
+        }
+      }
+      return { projectId: normProjId, challengeId: finalChallengeId, clientOperationId: normOp };
+    });
+  }
+
+  lookupProjectByChallengeOrOperation({ email, verificationToken = null, pollSecret = null, challengeId = null, clientOperationId = null }) {
+    const normEmail = this.normalizeEmail(email);
+    if (!normEmail) return null;
+
+    const parsedTok = verificationToken ? this.parseCryptographicVerificationToken(normEmail, verificationToken) : null;
+    const resolvedChallengeId = (typeof challengeId === 'string' && challengeId.trim()) ? challengeId.trim() : (parsedTok?.challengeId || null);
+    const normPoll = (typeof pollSecret === 'string' && pollSecret.trim()) ? pollSecret.trim() : null;
+    const normOp = (typeof clientOperationId === 'string' && clientOperationId.trim()) ? clientOperationId.trim() : null;
+
+    if (!resolvedChallengeId && !normPoll && !normOp) return null;
+
+    const safeEq = (a, b) => Boolean(
+      a && b && typeof a === 'string' && typeof b === 'string' &&
+      a.length === b.length && crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'))
+    );
+
+    const d = this.read();
+    const ops = d.freePreviewOperations || [];
+    let bound = null;
+    if (normOp) {
+      bound = ops.slice().reverse().find(o =>
+        o && o.normalizedEmail === normEmail && o.clientOperationId === normOp &&
+        (!resolvedChallengeId || !o.challengeId || o.challengeId === resolvedChallengeId) &&
+        (!normPoll || !o.pollSecret || safeEq(normPoll, o.pollSecret))
+      );
+    }
+    if (!bound && resolvedChallengeId) {
+      bound = ops.slice().reverse().find(o => o && o.normalizedEmail === normEmail && o.challengeId === resolvedChallengeId);
+    }
+    if (!bound && normPoll) {
+      bound = ops.slice().reverse().find(o => o && o.normalizedEmail === normEmail && safeEq(normPoll, o.pollSecret));
+    }
+    if (!bound) {
+      const ev = (d.emailVerifications || []).slice().reverse().find(v =>
+        v && v.normalizedEmail === normEmail && v.projectId &&
+        ((resolvedChallengeId && v.id === resolvedChallengeId) || (normPoll && safeEq(normPoll, v.pollSecret)))
+      );
+      if (ev && ev.projectId) {
+        bound = { projectId: ev.projectId, challengeId: ev.id, clientOperationId: ev.clientOperationId || null };
+      }
+    }
+    if (!bound || !bound.projectId) return null;
+
+    const project = (d.projects || []).find(p => p && p.id === bound.projectId) || null;
+    if (!project) return null;
+    return {
+      projectId: project.id,
+      challengeId: bound.challengeId || resolvedChallengeId || null,
+      clientOperationId: bound.clientOperationId || normOp || null,
+      project
+    };
   }
 
   checkFreePreviewEligibility({ businessName, email, ip, isVerified = false, bypass = false, bypassType = 'NONE' }) {

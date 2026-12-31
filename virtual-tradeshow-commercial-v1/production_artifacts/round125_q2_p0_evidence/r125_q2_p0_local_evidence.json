@@ -1,5 +1,5 @@
 {
-  "executedAt": "2026-12-31T00:13:06.636Z",
+  "executedAt": "2026-12-31T00:45:31.624Z",
   "port": 9341,
   "mode": "LOCAL_TEST_NO_DEPLOY",
   "otpServerMatrix": {
@@ -19,14 +19,14 @@
     "source": "DEPTH_ANYTHING_V2_SMALL"
   },
   "diagnosticsColdWarm": {
-    "homepageReadyMs": 2598,
+    "homepageReadyMs": 1893,
     "lazyDemoIframesDeferred": true,
-    "coldModalToRecMs": 1945,
+    "coldModalToRecMs": 1748,
     "urlContainsSecret": false,
     "offlineQueuedBeforeReconnect": 4,
     "reconnectedSyncedZeroQueued": true,
-    "warmPillVisibleMs": 1420,
-    "warmFullDiagLoadedMs": 1449
+    "warmPillVisibleMs": 934,
+    "warmFullDiagLoadedMs": 943
   },
   "hudPlacement": {
     "barBottom": 51,

@@ -1,0 +1,72 @@
+{
+  "executedAt": "2026-12-31T00:42:59.789Z",
+  "mode": "LOCAL_SANDBOX_NO_DEPLOY_ZERO_PAID_APIS",
+  "serverIdentityMatrix": {
+    "preCreateMissingPhotoStatus": 400,
+    "preCreateProvedNoCreation": true,
+    "firstCreateStatus": 201,
+    "idempotentReplayStatus": 200,
+    "idempotentReplayFlag": true,
+    "idempotentReplaySameProjectId": true,
+    "twoIdenticallyNamedBoothsCount": 2,
+    "poll1MatchedExactProject1": true,
+    "poll2MatchedExactProject2": true,
+    "unboundPoll3ReturnedNullProjectId": true,
+    "commercialTokensCharged": 0
+  },
+  "localNeuralRemovePeopleRun": {
+    "status": "PASS",
+    "fixture": "test_fixture_booth_with_bystanders_final_1798222875840.jpg (synthetic AI-generated fixture)",
+    "zeroPaidApiCalls": true,
+    "replicateTokenPresent": false,
+    "timeoutBudgetMs": 210000,
+    "elapsedMs": 127790,
+    "httpStatus": 201,
+    "commercialTokensCharged": 0,
+    "modelManifestKeys": [
+      "maskrcnn",
+      "mobilesam",
+      "lama",
+      "realesrgan",
+      "depth_anything_v2_small"
+    ],
+    "peopleRemoval": {
+      "requested": true,
+      "status": "PEOPLE_REMOVED_REVIEW_RECOMMENDED",
+      "provider": "LOCAL_ONNX",
+      "initialDetectedCount": 10,
+      "removedCount": 10,
+      "protectedCount": null
+    },
+    "finalMasterResidualCheck": {
+      "passed": true,
+      "confirmedResidualCount": 0,
+      "preservedMediaHitCount": 1
+    },
+    "qualityStatus": "COMPLETED_REVIEW_RECOMMENDED",
+    "masterDimensions": "4096x2235",
+    "depthMapUrlPresent": true,
+    "depthSource": "DEPTH_ANYTHING_V2_SMALL",
+    "depthEnabled": true,
+    "depthFallbackReason": null,
+    "centerOverscanScale": 1,
+    "viewerLabels": {
+      "resPillText": "3840×2095 · 4K CLEANED MASTER",
+      "fbqBadgeText": "REVIEW RECOMMENDED · Occluded Fixture",
+      "fbqMetaText": "Original 1344×756 retained immutably · Included Free (0 tokens) · Showing 3840×2095 cleaned",
+      "modeBadgeText": "",
+      "showsCleanedNotPeopleKept": true
+    },
+    "heldMouseDrag": {
+      "yawHeld": -4.782608695652174,
+      "pitchHeld": 1.092914319596798,
+      "stillDragging": true,
+      "orbitOverscanScale": 1.0507,
+      "frameChangedDuringHold": true,
+      "moved": true
+    },
+    "neuralProviderDetected": true,
+    "screenshot": "r125q2_remove_people_true_cleaned_3d.png"
+  },
+  "overallStatus": "PASS"
+}
