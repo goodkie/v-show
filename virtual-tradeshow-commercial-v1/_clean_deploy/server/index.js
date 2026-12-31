@@ -3904,6 +3904,31 @@ async function autoPromoteVerifiedBooth(result, clientIp, req = null, res = null
   }
 }
 
+function isLocalLoopbackSandboxAllowed(req) {
+  // Local-only sandbox tooling MUST NEVER be exposed on hosted services or production.
+  const isHostedEnv = Boolean(
+    process.env.RAILWAY_PUBLIC_DOMAIN ||
+    process.env.RAILWAY_SERVICE_ID ||
+    process.env.RAILWAY_DEPLOYMENT_ID ||
+    process.env.RAILWAY_ENVIRONMENT_ID ||
+    process.env.RAILWAY_SERVICE_NAME ||
+    process.env.VERCEL ||
+    process.env.RENDER ||
+    process.env.FLY_APP_NAME
+  );
+  if (isHostedEnv) return false;
+  if (process.env.NODE_ENV === 'production') return false;
+  const hostHeader = String(req?.headers?.host || '').trim().toLowerCase();
+  if (hostHeader && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(hostHeader)) {
+    return false;
+  }
+  const remoteAddr = String(req?.socket?.remoteAddress || req?.connection?.remoteAddress || '').trim().toLowerCase();
+  if (remoteAddr && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remoteAddr)) {
+    return false;
+  }
+  return true;
+}
+
 // 0b. Send Email Verification Code with Outbound Email Dispatcher (with optional upfront photo ingestion)
 app.post(['/api/free-funnel/email/send-code', '/api/free-funnel/email/send-verification'], upload.single('photo'), async (req, res) => {
   try {
@@ -3935,7 +3960,7 @@ app.post(['/api/free-funnel/email/send-code', '/api/free-funnel/email/send-verif
 
     const result = await db.issueEmailVerificationCode(email, businessName, clientIp, photoMetadata);
 
-    // Outbound real email delivery
+    // Outbound email delivery (strictly separates challenge issuance from real provider acceptance)
     let emailDispatchResult = null;
     try {
       emailDispatchResult = await mailer.sendVerificationEmail({
@@ -3947,8 +3972,41 @@ app.post(['/api/free-funnel/email/send-code', '/api/free-funnel/email/send-verif
       });
     } catch (deliverErr) {
       return res.status(503).json({
+        success: false,
+        challengeIssued: false,
+        verificationSent: false,
+        emailDispatched: false,
+        deliveryMode: 'DELIVERY_FAILED',
+        deliveryStatus: 'DELIVERY_FAILED',
         error: deliverErr.code || 'EMAIL_DELIVERY_FAILED',
         message: deliverErr.message || "WE COULDN'T SEND YOUR CONFIRMATION EMAIL. Please try again.",
+        deliveryReady: false
+      });
+    }
+
+    const isLiveProviderAccepted = Boolean(
+      emailDispatchResult &&
+      emailDispatchResult.emailDispatched === true &&
+      emailDispatchResult.deliveryStatus === 'PROVIDER_ACCEPTED' &&
+      emailDispatchResult.provider &&
+      emailDispatchResult.provider !== 'DEV_SANDBOX'
+    );
+    const isLocalSandbox = Boolean(
+      !isLiveProviderAccepted &&
+      emailDispatchResult &&
+      (emailDispatchResult.deliveryMode === 'LOCAL_SANDBOX' || emailDispatchResult.provider === 'DEV_SANDBOX') &&
+      isLocalLoopbackSandboxAllowed(req)
+    );
+    if (!isLiveProviderAccepted && !isLocalSandbox) {
+      return res.status(503).json({
+        success: false,
+        challengeIssued: false,
+        verificationSent: false,
+        emailDispatched: false,
+        deliveryMode: 'DELIVERY_FAILED',
+        deliveryStatus: 'DELIVERY_FAILED',
+        error: 'EMAIL_DELIVERY_REJECTED',
+        message: "WE COULDN'T SEND YOUR CONFIRMATION EMAIL. No live email provider accepted delivery.",
         deliveryReady: false
       });
     }
@@ -3960,13 +4018,18 @@ app.post(['/api/free-funnel/email/send-code', '/api/free-funnel/email/send-verif
 
     res.json({
       success: true,
+      challengeIssued: true,
       verificationSent: true,
-      emailDispatched: true,
+      emailDispatched: isLiveProviderAccepted,
+      deliveryMode: isLiveProviderAccepted ? 'LIVE_PROVIDER' : 'LOCAL_SANDBOX',
+      deliveryStatus: isLiveProviderAccepted ? 'PROVIDER_ACCEPTED' : 'LOCAL_SANDBOX_ONLY',
+      sandboxOnly: !isLiveProviderAccepted,
+      sandboxLookupAvailable: isLocalSandbox,
       maskedEmail,
       challengeId: result.challengeId || null,
       pollSecret: result.pollSecret || null,
-      provider: emailDispatchResult?.provider || 'EMAIL_SERVICE',
-      messageId: emailDispatchResult?.messageId,
+      provider: emailDispatchResult?.provider || (isLiveProviderAccepted ? 'EMAIL_SERVICE' : 'DEV_SANDBOX'),
+      messageId: emailDispatchResult?.messageId || null,
       expiresInSeconds: 600
     });
   } catch (err) {
@@ -3977,10 +4040,10 @@ app.post(['/api/free-funnel/email/send-code', '/api/free-funnel/email/send-verif
   }
 });
 
-// 0b-2. Retrieve Latest Sent Link (For Non-Production Local Sandbox Testing ONLY)
+// 0b-2. Retrieve Latest Sent Link (Strictly Local Loopback Sandbox ONLY — unavailable on hosted/production services)
 app.get('/api/free-funnel/email/latest-link', (req, res) => {
   try {
-    if (process.env.NODE_ENV === 'production' && process.env.DEV_SANDBOX_ALLOW !== '1') {
+    if (!isLocalLoopbackSandboxAllowed(req)) {
       return res.status(404).json({ error: 'API_ROUTE_NOT_FOUND' });
     }
     const email = (req.query.email || '').trim();

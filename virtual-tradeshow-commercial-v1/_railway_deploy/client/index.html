@@ -3171,11 +3171,19 @@
           <div style="width: 56px; height: 56px; border-radius: 50%; background: rgba(56, 189, 248, 0.15); color: #38bdf8; display: inline-flex; align-items: center; justify-content: center; font-size: 24px; margin-bottom: 14px; border: 1px solid rgba(56, 189, 248, 0.3);">
             <i class="fa-solid fa-envelope-open-text"></i>
           </div>
-          <div style="font-size: 20px; font-weight: 800; color: #fff; margin-bottom: 6px; letter-spacing: -0.5px;">CHECK YOUR EMAIL</div>
-          <p style="font-size: 13px; color: var(--text-muted); line-height: 1.5; margin-bottom: 16px;">
-            We sent a 6-digit confirmation code &amp; 1-click link to:<br>
+          <div id="verify-panel-title" style="font-size: 20px; font-weight: 800; color: #fff; margin-bottom: 6px; letter-spacing: -0.5px;">CHECK YOUR EMAIL</div>
+          <p style="font-size: 13px; color: var(--text-muted); line-height: 1.5; margin-bottom: 14px;">
+            <span id="verify-panel-subtitle-lead">We sent a 6-digit confirmation code &amp; 1-click link to:</span><br>
             <span id="verify-target-email" style="color: #38bdf8; font-weight: 700; font-size: 14px;"></span>
           </p>
+
+          <!-- Explicit Local Sandbox Notice (shown ONLY when server confirms LOCAL_SANDBOX delivery; NEVER exposes OTP or links) -->
+          <div id="otp-sandbox-notice" style="display: none; background: rgba(245, 158, 11, 0.14); border: 1.5px solid rgba(245, 158, 11, 0.5); color: #fde68a; padding: 10px 12px; border-radius: 10px; font-size: 12px; line-height: 1.55; margin-bottom: 14px; text-align: left;">
+            <div style="font-weight: 800; color: #fbbf24; margin-bottom: 4px;"><i class="fa-solid fa-flask"></i> LOCAL SANDBOX MODE — NO EMAIL WAS SENT</div>
+            <div id="otp-sandbox-notice-body" style="color: #fef3c7;">
+              No external email was sent to your inbox. Check your local sandbox OTP helper window or local server console on <code>127.0.0.1</code> to read your 6-digit code, then enter it manually below.
+            </div>
+          </div>
 
           <div id="otp-loading-status" style="display: none; color: #38bdf8; font-size: 13px; font-weight: 700; margin-bottom: 12px;">
             <i class="fa-solid fa-spinner fa-spin"></i> Verifying code &amp; creating 3D booth...
@@ -6290,20 +6298,55 @@
           return showFormInlineError(data.message || "We couldn't send your confirmation email. Please try again.");
         }
 
-        // Switch to Clean Inline Verification Panel
+        // Switch to Clean Inline Verification Panel (reflect actual mailer delivery result honestly)
+        const isLocalSandboxDelivery = Boolean(
+          data.sandboxOnly === true ||
+          data.deliveryMode === 'LOCAL_SANDBOX' ||
+          data.deliveryStatus === 'LOCAL_SANDBOX_ONLY' ||
+          data.provider === 'DEV_SANDBOX' ||
+          data.emailDispatched === false
+        );
         currentPendingEmail = email;
         currentPollSecret = data.pollSecret || null;
         if (window.__VSHOW_OTP_CHALLENGE_STATE__) {
           window.__VSHOW_OTP_CHALLENGE_STATE__.challengeId = data.challengeId || null;
           window.__VSHOW_OTP_CHALLENGE_STATE__.phase = 'PENDING';
+          window.__VSHOW_OTP_CHALLENGE_STATE__.deliveryMode = isLocalSandboxDelivery ? 'LOCAL_SANDBOX' : 'LIVE_PROVIDER';
         }
         if (window.__VSHOW_TEST_DIAG__) {
-          window.__VSHOW_TEST_DIAG__.record('AUTH', 'OTP_DISPATCH_RESULT', { severity: 'INFO', result: 'OK', meta: { httpStatus: res.status, hasPollSecret: Boolean(currentPollSecret), challengeId: data.challengeId || null } });
+          window.__VSHOW_TEST_DIAG__.record('AUTH', 'OTP_DISPATCH_RESULT', {
+            severity: 'INFO',
+            result: 'OK',
+            meta: {
+              httpStatus: res.status,
+              hasPollSecret: Boolean(currentPollSecret),
+              challengeIssued: Boolean(data.challengeIssued ?? data.verificationSent),
+              emailDispatched: Boolean(data.emailDispatched === true && !isLocalSandboxDelivery),
+              deliveryMode: isLocalSandboxDelivery ? 'LOCAL_SANDBOX' : 'LIVE_PROVIDER',
+              provider: String(data.provider || (isLocalSandboxDelivery ? 'DEV_SANDBOX' : 'LIVE_PROVIDER')),
+              isResend: false
+            }
+          });
         }
         document.getElementById('form-initial-view').style.display = 'none';
         const panel = document.getElementById('inline-verify-panel');
         panel.style.display = 'block';
         panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const titleEl = document.getElementById('verify-panel-title');
+        const subLeadEl = document.getElementById('verify-panel-subtitle-lead');
+        const sandboxNoticeEl = document.getElementById('otp-sandbox-notice');
+        if (isLocalSandboxDelivery) {
+          if (titleEl) titleEl.textContent = 'LOCAL SANDBOX VERIFICATION';
+          if (subLeadEl) subLeadEl.textContent = 'No external email was sent. Local sandbox challenge issued for:';
+          if (sandboxNoticeEl) sandboxNoticeEl.style.display = 'block';
+          if (typeof showOtpStatusMsg === 'function') {
+            showOtpStatusMsg('Local sandbox mode: no email was sent. Read your 6-digit code from the local sandbox helper or server console and enter it below.');
+          }
+        } else {
+          if (titleEl) titleEl.textContent = 'CHECK YOUR EMAIL';
+          if (subLeadEl) subLeadEl.textContent = 'We sent a 6-digit confirmation code & 1-click link to:';
+          if (sandboxNoticeEl) sandboxNoticeEl.style.display = 'none';
+        }
         document.getElementById('verify-target-email').textContent = data.maskedEmail || email;
 
         clearOtpInputs();
@@ -7046,13 +7089,50 @@
           return showOtpInlineError(data.message || "We couldn't resend your confirmation email. Please try again.");
         }
 
+        const isLocalSandboxResend = Boolean(
+          data.sandboxOnly === true ||
+          data.deliveryMode === 'LOCAL_SANDBOX' ||
+          data.deliveryStatus === 'LOCAL_SANDBOX_ONLY' ||
+          data.provider === 'DEV_SANDBOX' ||
+          data.emailDispatched === false
+        );
         currentPollSecret = data.pollSecret;
         window.__VSHOW_OTP_CHALLENGE_STATE__.challengeId = data.challengeId || null;
         window.__VSHOW_OTP_CHALLENGE_STATE__.phase = 'PENDING';
+        window.__VSHOW_OTP_CHALLENGE_STATE__.deliveryMode = isLocalSandboxResend ? 'LOCAL_SANDBOX' : 'LIVE_PROVIDER';
+        if (window.__VSHOW_TEST_DIAG__) {
+          window.__VSHOW_TEST_DIAG__.record('AUTH', 'OTP_DISPATCH_RESULT', {
+            severity: 'INFO',
+            result: 'OK',
+            meta: {
+              httpStatus: res.status,
+              hasPollSecret: Boolean(currentPollSecret),
+              challengeIssued: Boolean(data.challengeIssued ?? data.verificationSent),
+              emailDispatched: Boolean(data.emailDispatched === true && !isLocalSandboxResend),
+              deliveryMode: isLocalSandboxResend ? 'LOCAL_SANDBOX' : 'LIVE_PROVIDER',
+              provider: String(data.provider || (isLocalSandboxResend ? 'DEV_SANDBOX' : 'LIVE_PROVIDER')),
+              isResend: true
+            }
+          });
+        }
+        const titleEl = document.getElementById('verify-panel-title');
+        const subLeadEl = document.getElementById('verify-panel-subtitle-lead');
+        const sandboxNoticeEl = document.getElementById('otp-sandbox-notice');
+        if (isLocalSandboxResend) {
+          if (titleEl) titleEl.textContent = 'LOCAL SANDBOX VERIFICATION';
+          if (subLeadEl) subLeadEl.textContent = 'No external email was sent. Local sandbox challenge issued for:';
+          if (sandboxNoticeEl) sandboxNoticeEl.style.display = 'block';
+        } else {
+          if (titleEl) titleEl.textContent = 'CHECK YOUR EMAIL';
+          if (subLeadEl) subLeadEl.textContent = 'We sent a 6-digit confirmation code & 1-click link to:';
+          if (sandboxNoticeEl) sandboxNoticeEl.style.display = 'none';
+        }
         startVerificationStatusPolling(currentPendingEmail);
         clearOtpInputs();
         hideOtpInlineError();
-        showOtpStatusMsg('New confirmation code sent to your email.');
+        showOtpStatusMsg(isLocalSandboxResend
+          ? 'New local sandbox code generated (no external email was sent). Check your local sandbox helper for the updated 6-digit code.'
+          : 'New confirmation code sent to your email.');
         startOtpCountdown(data.expiresInSeconds || 600);
         startResendCooldown(60);
       } catch (err) {

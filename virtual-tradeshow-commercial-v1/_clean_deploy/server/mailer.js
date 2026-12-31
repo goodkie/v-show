@@ -5,6 +5,19 @@ class EmailService {
     this.sentEmails = [];
   }
 
+  isHostedEnvironment() {
+    return Boolean(
+      process.env.RAILWAY_PUBLIC_DOMAIN ||
+      process.env.RAILWAY_SERVICE_ID ||
+      process.env.RAILWAY_DEPLOYMENT_ID ||
+      process.env.RAILWAY_ENVIRONMENT_ID ||
+      process.env.RAILWAY_SERVICE_NAME ||
+      process.env.VERCEL ||
+      process.env.RENDER ||
+      process.env.FLY_APP_NAME
+    );
+  }
+
   isDeliveryReady() {
     return Boolean(process.env.RESEND_API_KEY || process.env.SENDGRID_API_KEY);
   }
@@ -39,9 +52,12 @@ class EmailService {
   }
 
   async sendVerificationEmail({ to, businessName, code, magicToken, verifyUrl, verificationRequestId }) {
-    const canonicalBase = process.env.PUBLIC_APP_URL || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : 'https://v-show-commercial-v1-production.up.railway.app');
-    const fullVerifyUrl = verifyUrl.startsWith('http') 
-      ? verifyUrl 
+    const hosted = this.isHostedEnvironment();
+    const canonicalBase = process.env.PUBLIC_APP_URL ||
+      (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` :
+      (process.env.NODE_ENV !== 'production' && !hosted ? `http://127.0.0.1:${process.env.PORT || 3000}` : 'https://v-show-commercial-v1-production.up.railway.app'));
+    const fullVerifyUrl = verifyUrl.startsWith('http')
+      ? verifyUrl
       : `${canonicalBase}${verifyUrl}`;
 
     const record = {
@@ -53,15 +69,20 @@ class EmailService {
       verifyUrl: fullVerifyUrl,
       sentAt: new Date().toISOString()
     };
-    this.sentEmails.push(record);
-    if (this.sentEmails.length > 200) this.sentEmails.shift();
+    if (!hosted && process.env.NODE_ENV !== 'production') {
+      this.sentEmails.push(record);
+      if (this.sentEmails.length > 200) this.sentEmails.shift();
+    }
 
-    // 1. Production Delivery via Resend
+    // 1. Live Delivery via Resend
     if (process.env.RESEND_API_KEY) {
       try {
         const result = await this.sendViaResend({ to, fullVerifyUrl, code, businessName });
         return {
           success: true,
+          emailDispatched: true,
+          sandboxOnly: false,
+          deliveryMode: 'LIVE_PROVIDER',
           verificationRequestId: record.verificationRequestId,
           provider: 'RESEND',
           providerEmailId: result?.id || null,
@@ -71,17 +92,6 @@ class EmailService {
         };
       } catch (err) {
         console.error('[³D₂ EMAIL DISPATCHER ERROR] Resend delivery rejected:', err.message);
-        if (process.env.NODE_ENV !== 'production') {
-          return {
-            success: true,
-            verificationRequestId: record.verificationRequestId,
-            provider: 'DEV_SANDBOX',
-            providerEmailId: `sandbox_${Date.now()}`,
-            messageId: `sandbox_${Date.now()}`,
-            deliveryStatus: 'PROVIDER_ACCEPTED',
-            verifyUrl: fullVerifyUrl
-          };
-        }
         const deliverErr = new Error("WE COULDN'T SEND YOUR CONFIRMATION EMAIL. Please check domain verification in Resend or try again.");
         deliverErr.code = 'EMAIL_DELIVERY_REJECTED';
         deliverErr.provider = 'RESEND';
@@ -90,12 +100,15 @@ class EmailService {
       }
     }
 
-    // 2. Secondary Delivery via SendGrid
+    // 2. Live Delivery via SendGrid
     if (process.env.SENDGRID_API_KEY) {
       try {
         const result = await this.sendViaSendGrid({ to, fullVerifyUrl, code, businessName });
         return {
           success: true,
+          emailDispatched: true,
+          sandboxOnly: false,
+          deliveryMode: 'LIVE_PROVIDER',
           verificationRequestId: record.verificationRequestId,
           provider: 'SENDGRID',
           providerEmailId: result?.messageId || null,
@@ -105,17 +118,6 @@ class EmailService {
         };
       } catch (err) {
         console.error('[³D₂ EMAIL DISPATCHER ERROR] SendGrid delivery rejected:', err.message);
-        if (process.env.NODE_ENV !== 'production') {
-          return {
-            success: true,
-            verificationRequestId: record.verificationRequestId,
-            provider: 'DEV_SANDBOX',
-            providerEmailId: `sandbox_${Date.now()}`,
-            messageId: `sandbox_${Date.now()}`,
-            deliveryStatus: 'PROVIDER_ACCEPTED',
-            verifyUrl: fullVerifyUrl
-          };
-        }
         const deliverErr = new Error("WE COULDN'T SEND YOUR CONFIRMATION EMAIL. Please try again.");
         deliverErr.code = 'EMAIL_DELIVERY_REJECTED';
         deliverErr.provider = 'SENDGRID';
@@ -124,9 +126,9 @@ class EmailService {
       }
     }
 
-    // 3. Fallback: In Production, fail closed; in dev/test allow sandbox
-    if (process.env.NODE_ENV === 'production') {
-      const deliverErr = new Error("NO LIVE EMAIL PROVIDER CONFIGURED. Please set RESEND_API_KEY in Railway environment.");
+    // 3. Fallback: Fail closed on Production or ANY hosted cloud environment; allow explicit local sandbox ONLY locally
+    if (process.env.NODE_ENV === 'production' || hosted) {
+      const deliverErr = new Error("NO LIVE EMAIL PROVIDER CONFIGURED. Please set RESEND_API_KEY in environment.");
       deliverErr.code = 'EMAIL_DELIVERY_REJECTED';
       deliverErr.provider = 'NONE';
       throw deliverErr;
@@ -134,11 +136,14 @@ class EmailService {
 
     return {
       success: true,
+      emailDispatched: false,
+      sandboxOnly: true,
+      deliveryMode: 'LOCAL_SANDBOX',
       verificationRequestId: record.verificationRequestId,
       provider: 'DEV_SANDBOX',
-      providerEmailId: `sandbox_${Date.now()}`,
+      providerEmailId: null,
       messageId: `sandbox_${Date.now()}`,
-      deliveryStatus: 'PROVIDER_ACCEPTED',
+      deliveryStatus: 'LOCAL_SANDBOX_ONLY',
       verifyUrl: fullVerifyUrl
     };
   }
