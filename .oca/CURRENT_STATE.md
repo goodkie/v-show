@@ -8,32 +8,31 @@
 - Authority: https://github.com/goodkie/v-show/issues/4
 - Branch: fix/panorama-capture-rotation-repair-round119
 - Review Candidate Branch (PR #32, non-deploying): fix/issue4-round125-live-drag-fresh-otp
-- State Rev: 1798618200
+- State Rev: 1798676200
 
 ## Current Gate & SHA Lineage
-- Phase: **Round 125-Q2-P0 — PR #32 Review Candidate Published on Remote + Extra Local Verification Complete (`ROUND125_Q2_P0_PUBLISHED_AWAITING_CHATGPT_REVIEW`)**
-- Review Candidate Remote Branch (`PR #32`, `fix/issue4-round125-live-drag-fresh-otp`, non-deploying): published fast-forward from `8a5bff090ac29e9cca4288d5b1dd97a0957af31f` -> `e0ea8007166ab80feeb49dfe8fa44cfd3cd711a6` -> latest commit (includes OTP single-flight server/client race fix + extra E2E evidence + OCA update)
+- Phase: **Round 125-Q2-RETRY — OTP Retry State Machine, Reconciliation, Late-Response Guards, Skipped-Removal Labels & Zero-Clip Center Overscan Published on PR #32 (`ROUND125_Q2_RETRY_PUBLISHED_AWAITING_CHATGPT_REVIEW`)**
+- Review Candidate Remote Branch (`PR #32`, `fix/issue4-round125-live-drag-fresh-otp`, non-deploying): fast-forward lineage `cd5209e1` -> `8a5bff09` -> `e0ea8007` -> `e82ccfc7` -> latest commit (strictly non-deploying)
 - Live Isolated Preview SHA (`3d2r-dark-minimal-flow-preview`, deployment `842f6af7-17f4-4f93-9f68-ec8121dc88eb` `[SUCCESS]`, PRESERVED / UNCHANGED): **`b7b1aaa262fe514e2d0fbce9d284368d969bac82`**
 - Frozen Production SHA (`v-show-commercial-v1`, deployment `9279f94d-248a-4d2c-9adb-3d3a9ae13ed8` `[SUCCESS]`, PROTECTED / FROZEN): **`ab7c13f62aee54ab6f55dd4ffae08857db695949`**
-- Audit Authority Cursor: `8214267157`
+- Audit Authority Cursor: `8238834109`
 
-## Round 125-Q2-P0 Deliverables Published to PR #32 Head (3 Mirrors Synced, Zero Deploy)
-1. **PR #32 Live Drag, Unrestricted `SPHERE_360` & Fresh OTP Restored + Hardened**:
-   - Fast-forward integrated `8a5bff09` + CRLF fix in `test/run_round125_drag_and_otp_tests.js`.
-   - Caught & fixed real **OTP + poll simultaneous 409 race**: added server-side `autoPromoteInFlightMap` single-flight promise lock in `autoPromoteVerifiedBooth` (`server/index.js`), client single-flight lock (`__VSHOW_OTP_CHALLENGE_LOCK__`), pause-poll + double-submit guard in `handleVerifyOtpClick`, `removePeople` preference retention in `handleResendOtp`, and `lostpointercapture` guard in `PanoramicImmersiveRenderer`.
-2. **Diagnostics Cold-Start Fix, POST Modal & Complete `VIEWER_SNAPSHOT`**:
-   - Deferred 4 below-the-fold demo iframes (`data-src`, `loading="lazy"`, `IntersectionObserver`), `#vfr-video-player preload="none"`, immediate `#vshowTestDiagBootPill` (`TD STARTING…` / `TD FAILED`), Preview-only footer POST code-entry modal (zero secret in URL, absent on Production).
-   - Comparable local `nav -> REC` timings (`/?testDiag=<code>&testDiagAutoStart=1`): cold `3,700ms` boot pill / `5,749ms` `REC` / `6,142ms` `SYNCED`; warm `1,439ms` boot pill / `1,442ms` `REC`.
-   - Extended `VIEWER_SNAPSHOT` + `DRAG_START`/`DRAG_END` + safe `depthFallbackReason` verified surviving server sanitization & `Export JSON`.
-3. **Geometry, Version-Bound AI Depth & HUD Fixes (`#8209548106`)**:
-   - Fixed root-cause stripping of `depthMapUrl`/`depthMap`/`spatial3d`/`geometryCorrection` in `server/db.js` AND `client/index.html` (`getActiveBoothBackground`) -> `3D AI · LVL` verified end-to-end (`DEPTH_ANYTHING_V2_SMALL`, `depthFallbackReason: null`), `ORIGINAL` blocked from inheriting `CLEANED` depth, `_depth.png` V7 isolation `401 / 200 / cross-account 403`.
-   - Exact pinhole-camera projection compensation (`perspScale = (fitZ - zOff) / fitZ`) + `overscanScale: 1.075` eliminates 3D center pillar/fascia distortion and `±7°` dark corners (`nonBlackLeft=1.00`, `nonBlackRight=0.99`).
-   - Moved both `.viewer-controls-bar` and `#spatial3dControlBar` into `#spatial3dControlDock` above `#viewer-container` (`0px` signage overlap).
-   - Tightened logo/text edge preservation in `composite_inpaint_strictly_in_mask` (`0.0` interior err, `0.006` logo outside-mask diff).
-   - Clear homepage copy distinguishing `3-STATION 360° DEMO` vs single-photo depth-parallax.
+## Round 125-Q2-RETRY Fixes (`#8238834109`)
+1. **Explicit Outcomes & Challenge State Machine (`client/index.html`, 3 Mirrors Synced)**:
+   - Replaced premature `completedKey` lock in `onVerificationSuccess` with explicit `window.__VSHOW_OTP_CHALLENGE_STATE__` (`epoch`, `phase: IDLE|PENDING|PROJECT_CREATED|RENDER_FAILED|COMPLETED`, `inFlight`, `activeKey`, `completedKey`, `createdProjectData`).
+   - `completeBoothTransitionAndVerifyFirstFrame` and `executeBoothGeneration` now return explicit typed outcome objects (`COMPLETED`, `PRE_CREATE_FAILED`, `EXPIRED_CHALLENGE`, `PROJECT_CREATED_RENDER_FAILED`, `AMBIGUOUS_TIMEOUT`, `PROJECT_EXISTS_CONFLICT`, `STALE`) — never swallowing errors or returning `undefined`.
+   - `completedKey` is set **ONLY** after verified `COMPLETED` outcome; definite pre-create failures allow safe retry on the same challenge.
+   - Ambiguous timeouts / lost responses reconcile existing server project via `reconcileExistingBoothAfterAmbiguousError` (`poll-status` / `/api/customer/booths`) before allowing recreation.
+   - First-frame render failures (`PROJECT_CREATED_RENDER_FAILED`) retain `createdProjectData` so retry recovers the viewer directly without recreating or charging.
+   - Expired challenges clear stale tokens and enable visible `#btn-resend-otp` (`REQUEST FRESH CODE`) inside `#inline-verify-panel`.
+   - Epoch + secret guards ignore late `handleVerifyOtpClick`, `handleCheckVerificationStatus`, and `poll-status` responses arriving after resend or change-email; async `onVerificationSuccess` callbacks are awaited cleanly.
+   - Added deterministic standalone Node regression suite `test/run_round125_q2_retry_tests.js` (**7/7 PASS**: `R1–R7`).
+2. **Truthful Skipped-Removal Labels & Dynamic Zero-Clip Center Overscan**:
+   - When `peopleRemoval.status === 'DISABLED_BY_USER' || peopleRemoval.requested === false`, UI displays **`3840×1985 · 4K MASTER (PEOPLE KEPT)`** (`#res-indicator`), **`Master (Removal Skipped)`** (`#fbqStatusBadge`), and **`Showing … master (people kept)`** — never falsely displaying `"CLEANED MASTER"`.
+   - Dynamic overscan (`computeDynamic3dOverscan`): **`1.000`** at default `(0°, 0°)` center (**100% of `APEX OPTICS · BOOTH 218` unclipped**, pixel-aligned with `2D FLAT`) ramping smoothly to `1.075` at `±7.5°` orbit (`1.0515` at held `-4.94°` drag).
 
 ## Pending / `NOT_RUN`
-- Full neural LaMa bystander removal E2E on live Preview (deferred until deployment authorization).
-- Physical mobile hardware (Android Chrome / iOS Safari) UAT.
-- Native Android / iOS apps (no native source in repository).
-- Ephemeral Preview preservation / isolated candidate hosting decision awaiting ChatGPT & Owner approval.
+- Full neural LaMa bystander removal E2E on live host (`NOT_RUN` until exercised).
+- Physical mobile hardware (Android Chrome / iOS Safari) UAT (`NOT_RUN`).
+- Native Android / iOS apps (`NOT_RUN` — no native source in repository).
+- Preferred hosting option once approved: separate temporary isolated candidate service after Owner cost authorization (keeping existing Preview `b7b1aaa2`, landing preview, and Production `ab7c13f6` untouched).
